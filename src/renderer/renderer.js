@@ -66,6 +66,7 @@ const state = {
   selectionReady: false,
   lastExecutionId: null,
   view: 'directory',
+  filter: 'all',
   records: [],
   indexes: [],
   exclusionRules: [],
@@ -643,14 +644,28 @@ function renderPreview() {
   $('count-conflict').textContent = String(counts.conflict)
   $('count-review').textContent = String(counts.needReview)
 
+  const filter = state.filter ?? 'all'
+  for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
+    chip.classList.toggle('active', (chip.dataset.filter ?? 'all') === filter)
+  }
+  const visible = state.proposals.filter((proposal) => {
+    if (filter === 'all') return true
+    if (filter === 'review') return proposal.confidenceTier === 'low'
+    return proposal.status === filter
+  })
+  if (filter !== 'all') {
+    const label = { pending: '待确认', confirmed: '已确认', conflict: '冲突', review: '需复核' }[filter] ?? filter
+    $('preview-summary').textContent += ` · 筛选：${label} ${visible.length} 条`
+  }
+
   const host = $('preview-groups')
   host.replaceChildren()
 
-  if (state.proposals.length === 0) {
-    host.append(el('div', 'empty', '没有建议：可能扫描结果为空，或全部命中排除项。'))
+  if (visible.length === 0) {
+    host.append(el('div', 'empty', filter === 'all' ? '没有建议：可能扫描结果为空，或全部命中排除项。' : '当前筛选条件下没有文件。'))
   } else {
     const groups = new Map()
-    for (const proposal of state.proposals) {
+    for (const proposal of visible) {
       const key = groupKeyOf(proposal)
       const list = groups.get(key) ?? []
       list.push(proposal)
@@ -1697,6 +1712,24 @@ $('clear-model-key').addEventListener('click', clearModelKey)
 $('test-model').addEventListener('click', testModel)
 $('preview-model').addEventListener('click', previewModelPayload)
 $('drawer-close').addEventListener('click', closeDrawer)
+for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
+  const activate = () => {
+    const next = chip.dataset.filter ?? 'all'
+    state.filter = state.filter === next ? 'all' : next
+    renderPreview()
+    if (state.filter === 'conflict') {
+      $('conflict-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }
+  chip.addEventListener('click', activate)
+  chip.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      activate()
+    }
+  })
+}
+
 $('refresh-preview').addEventListener('click', () => {
   if (state.taskId) void loadPreview(state.taskId).catch((error) => setStatus(`刷新失败：${error.message}`))
 })

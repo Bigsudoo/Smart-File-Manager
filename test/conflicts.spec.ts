@@ -273,3 +273,21 @@ describe('BR-02：未决冲突阻断执行（错误码带数量）', () => {
     }
   })
 })
+
+describe('执行后不再误判冲突（2026-11-18 实机问题）', () => {
+  it('已成功移动的文件重新检测时不应变成冲突', async () => {
+    const taskId = await scannedTask()
+    const proposal = findProposal(taskId)
+    service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [proposal.id] }])
+
+    const report = await service.execute(taskId)
+    assert.equal(report.counts.success, 1)
+    assert.equal(report.counts.failed, 0)
+
+    // 执行后目标位置已有同名文件（就是刚移入的那个），检测不能再把它当成冲突。
+    const detected = await service.detectConflicts(taskId)
+    assert.equal(detected.created, 0, '已移动的文件不应再创建冲突')
+    assert.equal(detected.unresolved, 0)
+    assert.equal(service.listConflicts(taskId).items.length, 0)
+  })
+})

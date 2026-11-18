@@ -781,6 +781,33 @@ export class TaskService {
       .all(taskId) as Array<{ proposal_id: string }>
     const unresolved = new Set(unresolvedRows.map((row) => row.proposal_id))
 
+    // 执行成功后源文件已不在原位：这类建议不能再参与冲突检测，旧的未决冲突也应消解（DC-07）。
+    // 否则目标目录里刚移入的文件会被误判为"既有同名文件"，把成功项全部标成冲突。
+    const staleRows = this.db
+      .prepare(
+        `SELECT c.id AS conflict_id, c.proposal_id AS proposal_id, f.abs_path AS abs_path
+         FROM conflicts c
+         JOIN proposals p ON p.id = c.proposal_id
+         JOIN files f ON f.id = p.file_id
+         WHERE c.task_id = ? AND c.resolved = 0`,
+      )
+      .all(taskId) as Array<{ conflict_id: string; proposal_id: string; abs_path: string }>
+    const stale: Array<{ conflict_id: string; proposal_id: string; abs_path: string }> = []
+    for (const row of staleRows) {
+      if ((await this.ops.statFile(row.abs_path)) === null) stale.push(row)
+    }
+    if (stale.length > 0) {
+      const resolve = this.db.prepare("UPDATE conflicts SET resolved = 1, strategy = 'skipFile' WHERE id = ?")
+      const exclude = this.db.prepare("UPDATE proposals SET status = 'excluded', conflict_id = NULL WHERE id = ?")
+      withTransaction(this.db, () => {
+        for (const row of stale) {
+          resolve.run(row.conflict_id)
+          exclude.run(row.proposal_id)
+        }
+      })
+      for (const row of stale) unresolved.delete(row.proposal_id)
+    }
+
     // DC-06：同一 targetPath 同一时刻只允许一条未完成建议占用；排序后保留第一条。
     const groups = new Map<string, string[]>()
     for (const row of rows) {
@@ -795,9 +822,11 @@ export class TaskService {
     }
 
     const existingByProposal = new Map<string, { size: number; mtimeMs: number } | null>()
+    const sourceExists = new Map<string, boolean>()
     for (const row of rows) {
       if (unresolved.has(row.proposal_id)) continue
       existingByProposal.set(row.proposal_id, await this.ops.statFile(row.target_path))
+      sourceExists.set(row.proposal_id, (await this.ops.statFile(row.abs_path)) !== null)
     }
 
     const insertConflict = this.db.prepare(
@@ -812,6 +841,8 @@ export class TaskService {
     withTransaction(this.db, () => {
       for (const row of rows) {
         if (unresolved.has(row.proposal_id)) continue
+        // 源文件已不在原位 = 已执行/已移走，不能再按"目标存在"判定冲突。
+        if (sourceExists.get(row.proposal_id) === false) continue
         const existing = existingByProposal.get(row.proposal_id) ?? null
         const isDuplicate = duplicated.has(row.proposal_id)
         if (existing === null && !isDuplicate) continue
