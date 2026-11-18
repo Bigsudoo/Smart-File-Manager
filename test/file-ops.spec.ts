@@ -10,10 +10,12 @@ describe('mapFsError', () => {
     assert.equal(error.code, 'E_NAME_CONFLICT')
   })
 
-  it('EPERM → E_PERMISSION_DENIED，并给出权限提示', () => {
+  it('EPERM → E_PERMISSION_DENIED，并给出路径与失败原因', () => {
     const error = mapFsError({ code: 'EPERM' }, 'a', 'b')
     assert.equal(error.code, 'E_PERMISSION_DENIED')
-    assert.match(error.message, /没有写入权限/)
+    assert.match(error.message, /系统拒绝写入/)
+    assert.match(error.message, /EPERM/)
+    assert.match(error.message, /b/)
   })
 
   it('EBUSY / EACCES → E_PERMISSION_DENIED', () => {
