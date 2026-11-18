@@ -739,6 +739,13 @@ async function resolveConflict(conflictId, strategy) {
 }
 
 async function loadPreview(taskId) {
+  // 先检测同名冲突：目标目录已有同名文件时，冲突清单必须出现在预览页（FR-08、BR-02）。
+  // 检测失败不阻塞预览；执行前服务端仍会阻断未决冲突。
+  try {
+    await invoke(`POST /v1/tasks/${taskId}/conflicts`, {})
+  } catch {
+    // 任务执行中（E_TASK_BUSY）等情况忽略
+  }
   const page = await invoke(`GET /v1/tasks/${taskId}/proposals`, { limit: 1000 })
   const conflicts = await invoke(`GET /v1/tasks/${taskId}/conflicts`)
   const task = await invoke(`GET /v1/tasks/${taskId}`)

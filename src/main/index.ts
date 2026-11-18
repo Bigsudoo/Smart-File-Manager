@@ -16,6 +16,7 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createDispatcher } from './dispatch.ts'
+import { detectIntegrityLevel } from './integrity.ts'
 import { pruneOldLogs } from './log-retention.ts'
 import { shouldNotify } from './notify-policy.ts'
 import { createAppContext } from './service-factory.ts'
@@ -50,6 +51,8 @@ function resolveLogPath(): string {
 async function bootstrap(): Promise<void> {
   logPath = resolveLogPath()
   log(`bootstrap start; userData=${app.getPath('userData')}; log=${logPath}`)
+  const integrity = detectIntegrityLevel()
+  log(`integrity level: ${integrity}`)
 
   const context = createAppContext(join(app.getPath('userData'), 'folio.db'))
   log('database opened')
@@ -160,8 +163,21 @@ async function bootstrap(): Promise<void> {
     },
   })
   mainWindow.once('ready-to-show', () => {
-    mainWindow?.show()
+    const win = mainWindow
+    win?.show()
     log('window shown')
+    if (integrity === 'low' && win) {
+      log('integrity warning: low integrity, file writes may be blocked')
+      void dialog.showMessageBox(win, {
+        type: 'warning',
+        title: '权限受限',
+        message: '当前以受限权限运行，可能无法写入目标目录',
+        detail:
+          '检测到进程处于 Low 完整性（常见于杀毒软件的「应用沙箱 / 文档保护」）。' +
+          '请以管理员身份运行 FolioMind，或在杀毒软件中将本程序加入信任区。',
+        buttons: ['知道了'],
+      })
+    }
   })
   await mainWindow.loadFile(join(import.meta.dirname, '..', 'renderer', 'index.html'))
   log('renderer loaded')

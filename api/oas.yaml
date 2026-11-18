@@ -409,6 +409,25 @@ paths:
                 $ref: '#/components/schemas/ConflictPage'
         '404':
           $ref: '#/components/responses/NotFound'
+    post:
+      tags: [conflicts]
+      operationId: detectConflicts
+      summary: 检测目标目录中的同名冲突（FR-08、BR-02）
+      description: |
+        对 pending / confirmed 建议逐个检查目标路径：目标位置已存在同名文件，或同批内多个建议
+        指向同一目标（DC-06）时，创建冲突记录并把建议标为 conflict。
+        幂等：已有未处理冲突的建议不重复创建；只改建议层，不写物理层（BR-01）。
+      responses:
+        '200':
+          description: 检测结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConflictDetectResult'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /v1/tasks/{taskId}/conflicts/{conflictId}:
     parameters:
@@ -1460,6 +1479,17 @@ components:
           type: boolean
           default: false
           description: replace 时必须为 true（BR-02）
+
+    ConflictDetectResult:
+      type: object
+      required: [created, unresolved]
+      properties:
+        created:
+          type: integer
+          description: 本次新创建的冲突条数
+        unresolved:
+          type: integer
+          description: 当前仍未处理的冲突总数
 
     StartExecutionRequest:
       type: object
