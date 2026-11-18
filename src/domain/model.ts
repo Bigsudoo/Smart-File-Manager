@@ -1,0 +1,244 @@
+/**
+ * 云端模型 Provider（OpenAI 兼容）与密钥存储抽象。
+ *
+ * ADR-004 决策：不再使用本地 sidecar，改为可配置的云端 Provider；
+ * 密钥由主进程的 safeStorage（Windows 下 DPAPI）加密后落库，领域层只接触密文。
+ * 所有请求都遵守 BR-08：仅在用户同意云端且已展示发送内容后才发起；失败降级由调用方处理（E06）。
+ */
+
+import type { ConfidenceTier } from './types.ts'
+
+export interface SecretStore {
+  /** 当前环境是否可用（Electron safeStorage / 测试替身）。 */
+  available(): boolean
+  encrypt(plain: string): string
+  decrypt(cipher: string): string
+}
+
+/** 未注入安全存储时的占位实现：明确不可用，避免把明文密钥写进数据库。 */
+export const UNAVAILABLE_SECRET_STORE: SecretStore = {
+  available: () => false,
+  encrypt: () => {
+    throw new Error('安全存储不可用')
+  },
+  decrypt: () => {
+    throw new Error('安全存储不可用')
+  },
+}
+
+export type ModelMode = 'rules' | 'local' | 'cloud'
+
+export interface ModelConfig {
+  mode: ModelMode
+  provider: 'openai-compatible'
+  baseUrl: string
+  model: string
+  /** BR-08：未同意云端时不得发起任何网络请求。 */
+  cloudConsent: boolean
+}
+
+export const DEFAULT_MODEL_CONFIG: ModelConfig = {
+  mode: 'rules',
+  provider: 'openai-compatible',
+  baseUrl: 'https://api.openai.com/v1',
+  model: 'gpt-4o-mini',
+  cloudConsent: false,
+}
+
+/**
+ * 分类提示词版本：参与缓存键计算。
+ * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
+ */
+export const CLASSIFY_PROMPT_VERSION = 'classify-v1'
+
+/** 发送给模型的单条文件信息：文件名、相对路径与最多 800 字正文片段（BR-08 预览可核对）。 */
+export interface ModelFilePayload {
+  fileName: string
+  relPath: string
+  fileType: string
+  snippet: string
+}
+
+export interface ModelSuggestion {
+  subdir: string
+  topic: string | null
+  keywords: string[]
+  confidenceTier: ConfidenceTier
+  reason: string
+}
+
+export interface ModelTestResult {
+  ok: boolean
+  latencyMs: number
+  error: string | null
+}
+
+export class ModelRequestError extends Error {
+  readonly kind: 'network' | 'http' | 'output' | 'config'
+  readonly status: number | null
+
+  constructor(message: string, kind: 'network' | 'http' | 'output' | 'config', status: number | null = null) {
+    super(message)
+    this.name = 'ModelRequestError'
+    this.kind = kind
+    this.status = status
+  }
+}
+
+export function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))
+  } catch {
+    return false
+  }
+}
+
+/** 本地模型端点：只允许 localhost / 127.0.0.1（Ollama、LM Studio、llama.cpp server 等）。 */
+export function isLocalUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return ['localhost', '127.0.0.1', '::1'].includes(url.hostname)
+  } catch {
+    return false
+  }
+}
+
+function stripFence(text: string): string {
+  const trimmed = text.trim()
+  const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(trimmed)
+  return fenced ? fenced[1]!.trim() : trimmed
+}
+
+/**
+ * OpenAI 兼容客户端。
+ *
+ * 只依赖 `chat/completions`（大多数国内兼容服务都实现了它），不假定 `/models` 可用。
+ * 超时通过 AbortController 控制，错误统一抛 ModelRequestError，由上层降级。
+ */
+export class OpenAIClient {
+  private readonly config: { baseUrl: string; model: string; apiKey: string }
+  private readonly fetchImpl: typeof fetch
+
+  constructor(config: { baseUrl: string; model: string; apiKey: string }, fetchImpl: typeof fetch = fetch) {
+    this.config = config
+    this.fetchImpl = fetchImpl
+  }
+
+  async test(timeoutMs = 15_000): Promise<ModelTestResult> {
+    const started = Date.now()
+    try {
+      await this.request(
+        [{ role: 'user', content: 'ping' }],
+        1,
+        timeoutMs,
+      )
+      return { ok: true, latencyMs: Date.now() - started, error: null }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, latencyMs: Date.now() - started, error: message }
+    }
+  }
+
+  async classify(files: ModelFilePayload[], timeoutMs = 30_000): Promise<ModelSuggestion[]> {
+    if (files.length === 0) return []
+    const prompt = [
+      '你是文件整理助手。根据文件名与相对路径判断文件应归入哪个用途子目录。',
+      '只输出 JSON，格式：{"items":[{"fileName":"...","subdir":"实验报告","topic":"实验报告","keywords":["实验"],"confidenceTier":"high","reason":"..."}]}',
+      'subdir 从以下词表中选择（无法判断用“未归类”）：实验报告、作业、课件、文献、笔记、报告、未归类。',
+      'confidenceTier 只能是 high / medium / low。reason 用一句中文说明，不得编造正文内容。',
+      '输入：',
+      JSON.stringify(
+        files.map((file) => ({
+          fileName: file.fileName,
+          relPath: file.relPath,
+          fileType: file.fileType,
+          snippet: file.snippet,
+        })),
+      ),
+    ].join('\n')
+
+    const content = await this.request(
+      [
+        { role: 'system', content: '你只输出 JSON，不输出解释。' },
+        { role: 'user', content: prompt },
+      ],
+      2000,
+      timeoutMs,
+    )
+    return parseSuggestions(content)
+  }
+
+  private async request(
+    messages: Array<{ role: string; content: string }>,
+    maxTokens: number,
+    timeoutMs: number,
+  ): Promise<string> {
+    const base = this.config.baseUrl.replace(/\/+$/, '')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const response = await this.fetchImpl(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${this.config.apiKey}`,
+        },
+        body: JSON.stringify({ model: this.config.model, messages, max_tokens: maxTokens, temperature: 0 }),
+        signal: controller.signal,
+      })
+      if (!response.ok) {
+        throw new ModelRequestError(`模型服务返回 HTTP ${response.status}`, 'http', response.status)
+      }
+      const body = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>
+      }
+      const content = body.choices?.[0]?.message?.content
+      if (typeof content !== 'string') throw new ModelRequestError('模型响应缺少 content', 'output')
+      return content
+    } catch (error) {
+      if (error instanceof ModelRequestError) throw error
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new ModelRequestError(`模型请求超时（${timeoutMs}ms）`, 'network')
+      }
+      throw new ModelRequestError(error instanceof Error ? error.message : String(error), 'network')
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
+/** 严格解析模型输出：任何字段不合格都整体判为无效（BR-07）。 */
+export function parseSuggestions(content: string): ModelSuggestion[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stripFence(content))
+  } catch {
+    throw new ModelRequestError('模型输出不是合法 JSON', 'output')
+  }
+  const items = (parsed as { items?: unknown }).items
+  if (!Array.isArray(items)) throw new ModelRequestError('模型输出缺少 items 数组', 'output')
+
+  const allowedSubdirs = new Set(['实验报告', '作业', '课件', '文献', '笔记', '报告', '未归类'])
+  const allowedTiers = new Set(['high', 'medium', 'low'])
+  const suggestions: ModelSuggestion[] = []
+
+  for (const raw of items) {
+    if (typeof raw !== 'object' || raw === null) throw new ModelRequestError('模型输出项不是对象', 'output')
+    const item = raw as Record<string, unknown>
+    const subdir = typeof item.subdir === 'string' ? item.subdir.trim() : ''
+    if (!allowedSubdirs.has(subdir)) throw new ModelRequestError(`模型给出的目标目录不在词表内：${subdir}`, 'output')
+    if (/[\\/]/.test(subdir) || subdir === '.' || subdir === '..') {
+      throw new ModelRequestError('模型给出的目标目录包含路径分隔符', 'output')
+    }
+    const tier = typeof item.confidenceTier === 'string' ? item.confidenceTier : ''
+    if (!allowedTiers.has(tier)) throw new ModelRequestError('模型给出的置信档非法', 'output')
+    const keywords = Array.isArray(item.keywords)
+      ? item.keywords.filter((value): value is string => typeof value === 'string').slice(0, 8)
+      : []
+    const reason = typeof item.reason === 'string' ? item.reason.trim().slice(0, 200) : ''
+    const topic = typeof item.topic === 'string' && item.topic.trim() !== '' ? item.topic.trim().slice(0, 60) : null
+    suggestions.push({ subdir, topic, keywords, confidenceTier: tier as ConfidenceTier, reason })
+  }
+  return suggestions
+}

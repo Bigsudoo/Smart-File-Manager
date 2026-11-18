@@ -1,0 +1,6 @@
+# electron 的运行时由 scripts/fetch-electron.mjs 安装（electron 自带 install.js 在 pnpm 布局下
+# 解析不到 @electron/get，且默认从 GitHub 下载），这里显式拒绝其构建脚本，
+# 避免每次 install 报 ERR_PNPM_IGNORED_BUILDS。
+allowBuilds:
+  electron: false
+  esbuild: true

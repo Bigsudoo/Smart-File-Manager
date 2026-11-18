@@ -1,0 +1,29 @@
+# DSH 会话数据与 persona 记忆（含个人暗号，禁止提交）
+.dsh/
+
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+out/
+target/
+coverage/
+.pnpm-store/
+*.log
+
+# 本地数据库与调试产物
+*.db
+*.db-wal
+*.db-shm
+.userdata-dev/
+.userdata-smoke/
+.electron-cache-tmp/
+.startup-smoke.log
+.gui-smoke.*.txt
+
+# 编辑器与系统
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

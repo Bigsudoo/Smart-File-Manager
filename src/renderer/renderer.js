@@ -1,0 +1,1799 @@
+/**
+ * 渲染层：整理工作台 / 规则 / 设置。
+ *
+ * 分层约束（AGENTS.md §2.1）：本文件不得使用任何 Node 能力，也不直接访问文件系统；
+ * 目录只能经系统选择器获得（FR-01）；勾选/确认/排除只写数据库，扫描与预览阶段
+ * 都不碰物理层（BR-01）。导航结构参照 docs/design 的信息架构设计。
+ */
+
+const $ = (id) => document.getElementById(id)
+
+const PAGE_META = {
+  organize: { title: '整理', sub: '授权目录 → 扫描 → 预览 → 执行 → 撤销' },
+  search: { title: '查找', sub: '已整理记录 / 已授权索引目录 · 本地检索' },
+  records: { title: '记录', sub: '任务历史 · 变更清单 · 就地撤销' },
+  rules: { title: '规则', sub: '冲突策略 · 命名模板 · 撤销窗口 · 保留期' },
+  settings: { title: '设置', sub: '模型与通知 · 运行状态' },
+}
+
+const TASK_LABEL = {
+  authorized: '已授权',
+  scanning: '扫描中',
+  analyzing: '分析中',
+  ready: '待确认',
+  executing: '执行中',
+  completed: '已完成',
+  partially_failed: '部分失败',
+  cancelled: '已取消',
+  reverted: '已撤销',
+  draft: '草稿',
+}
+
+const TIER_LABEL = { high: '依据充分', medium: '依据一般', low: '需复核' }
+const STATUS_LABEL = { pending: '待确认', confirmed: '已确认', excluded: '已排除', conflict: '同名冲突' }
+
+/** 错误码 → 人话（结果页展示「发生了什么」）。 */
+const ERROR_HINTS = {
+  E_NAME_CONFLICT: '目标已存在同名文件',
+  E_PERMISSION_DENIED: '没有写入权限（可能被杀毒软件、策略或受限环境拦截）',
+  E_FILE_OCCUPIED: '文件被其他程序占用',
+  E_HASH_MISMATCH: '复制后哈希不一致，已回滚',
+  E_UNDO_WINDOW_EXPIRED: '已超出撤销窗口',
+  E_UNDO_CONFLICT: '文件已被修改或被占用，无法安全撤销',
+  E_PATH_OUT_OF_SCOPE: '目标超出授权范围',
+  E_PATH_PROTECTED: '目标命中受保护目录',
+  E_PATH_EXCLUDED: '目标命中排除项',
+  E_TASK_STATE_INVALID: '任务状态不允许该操作',
+  E_FILE_LOST: '源文件不存在',
+  E_INTERNAL: '内部错误',
+}
+
+function explainError(code) {
+  return code ? ERROR_HINTS[code] ?? '' : ''
+}
+
+const state = {
+  dirs: [],
+  exclusions: { dirs: [], keywords: [], extensions: [] },
+  scanning: false,
+  busy: false,
+  taskId: null,
+  taskStatus: null,
+  proposals: [],
+  counts: null,
+  conflicts: [],
+  selected: new Set(),
+  selectionReady: false,
+  lastExecutionId: null,
+  view: 'directory',
+  records: [],
+  indexes: [],
+  exclusionRules: [],
+  collapsedGroups: new Set(),
+  proposalCursor: null,
+  recordItemFilter: 'all',
+  recordDetail: null,
+  scanJobStatus: null,
+}
+
+/* ---------------- 基础工具 ---------------- */
+
+async function invoke(action, payload) {
+  const result = await window.folio.invoke(action, payload)
+  if (result.status >= 400) {
+    const problem = result.body ?? {}
+    const details = problem.details ?? {}
+    const pathHint = typeof details.root === 'string' ? `（${details.root}）` : ''
+    throw new Error(`${problem.code ?? 'ERROR'}${pathHint}：${problem.message ?? '请求失败'}`)
+  }
+  return result.body
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text !== undefined) node.textContent = text
+  return node
+}
+
+function setStatus(text) {
+  $('status').textContent = text
+}
+
+/** FR-16：按 incrementalNotify 设置由主进程决定是否弹出；这里只发请求。 */
+async function notifyUser(title, body) {
+  try {
+    await invoke('POST /v1/system/notify', { title, body })
+  } catch {
+    // 通知失败不影响任务
+  }
+}
+
+function setRulesStatus(text) {
+  $('rules-status').textContent = text
+}
+
+function setExclusionStatus(text) {
+  $('exclusion-status').textContent = text
+}
+
+function setSettingsStatus(text) {
+  $('settings-status').textContent = text
+}
+
+/* ---------------- 导航 ---------------- */
+
+function showPage(name) {
+  for (const item of document.querySelectorAll('#nav .nav-item[data-page]')) {
+    item.classList.toggle('is-active', item.dataset.page === name)
+  }
+  for (const page of document.querySelectorAll('.page')) {
+    page.hidden = page.dataset.page !== name
+  }
+  const meta = PAGE_META[name]
+  if (meta) {
+    $('page-title').textContent = meta.title
+    $('page-sub').textContent = meta.sub
+  }
+  $('stepbar').hidden = name !== 'organize'
+  if (name === 'records') void loadRecords()
+  if (name === 'search') void loadIndexes()
+}
+
+function currentStep() {
+  if (!state.taskId) return 1
+  if (state.taskStatus === 'scanning') return 2
+  if (state.taskStatus === 'authorized') return 1
+  if (state.taskStatus === 'ready') return 3
+  return 4
+}
+
+function updateStepbar() {
+  const step = currentStep()
+  document.querySelectorAll('#stepbar .step').forEach((node, index) => {
+    node.classList.toggle('is-active', index + 1 === step)
+    node.classList.toggle('is-done', index + 1 < step)
+  })
+  $('task-status').textContent = state.taskStatus ? TASK_LABEL[state.taskStatus] ?? state.taskStatus : '—'
+}
+
+/* ---------------- 授权页：目录 / 类型 / 排除项 ---------------- */
+
+function renderDirs() {
+  const list = $('dir-list')
+  list.replaceChildren()
+  for (const path of state.dirs) {
+    const item = el('li', 'chip')
+    item.append(el('span', undefined, path))
+    const remove = el('button', undefined, '✕')
+    remove.type = 'button'
+    remove.dataset.kind = 'dir'
+    remove.dataset.value = path
+    remove.title = '移除'
+    item.append(remove)
+    list.append(item)
+  }
+}
+
+function renderExclusions() {
+  const host = $('exclude-lists')
+  host.replaceChildren()
+  const groups = [
+    ['dirs', '排除目录'],
+    ['keywords', '排除关键词'],
+    ['extensions', '排除后缀'],
+  ]
+  for (const [key, label] of groups) {
+    const values = state.exclusions[key]
+    if (values.length === 0) continue
+    const group = el('div', 'exclude-group')
+    group.append(el('strong', undefined, `${label}（${values.length}）`))
+    const chips = el('div', 'chips-inline')
+    for (const value of values) {
+      const pill = el('span', 'pill', value)
+      const remove = el('button', undefined, '✕')
+      remove.type = 'button'
+      remove.dataset.kind = key
+      remove.dataset.value = value
+      pill.append(remove)
+      chips.append(pill)
+    }
+    group.append(chips)
+    host.append(group)
+  }
+}
+
+function selectedTypes() {
+  return [...document.querySelectorAll('#type-row input:checked')].map((input) => input.value)
+}
+
+function updateScanButton() {
+  $('scan').disabled = state.dirs.length === 0 || selectedTypes().length === 0 || state.scanning
+}
+
+async function pickDirectory(title) {
+  const body = await invoke('POST /v1/system/pick-directory', { title })
+  if (body.canceled || !body.path) return null
+  return body.path
+}
+
+async function addDirectory() {
+  try {
+    const path = await pickDirectory('选择要整理的目录')
+    if (!path) return setStatus('已取消选择')
+    if (!state.dirs.includes(path)) state.dirs.push(path)
+    renderDirs()
+    updateScanButton()
+    setStatus(`已添加：${path}`)
+  } catch (error) {
+    setStatus(`选择目录失败：${error.message}`)
+  }
+}
+
+async function addExcludeDir() {
+  try {
+    const path = await pickDirectory('选择要排除的目录')
+    if (!path) return setStatus('已取消选择')
+    if (!state.exclusions.dirs.includes(path)) state.exclusions.dirs.push(path)
+    renderExclusions()
+    setStatus(`已添加排除目录：${path}`)
+  } catch (error) {
+    setStatus(`选择目录失败：${error.message}`)
+  }
+}
+
+function addExclusion(key) {
+  const input = key === 'keywords' ? $('exclude-keyword') : $('exclude-ext')
+  const value = input.value.trim()
+  if (!value) return
+  if (!state.exclusions[key].includes(value)) state.exclusions[key].push(value)
+  input.value = ''
+  renderExclusions()
+}
+
+function removeExclusion(kind, value) {
+  if (kind === 'dir') {
+    state.dirs = state.dirs.filter((item) => item !== value)
+    renderDirs()
+    updateScanButton()
+    return
+  }
+  const list = state.exclusions[kind]
+  if (!Array.isArray(list)) return
+  state.exclusions[kind] = list.filter((item) => item !== value)
+  renderExclusions()
+}
+
+/* ---------------- 扫描 ---------------- */
+
+function describeScanStatus(status) {
+  return { running: '扫描中', paused: '已暂停', cancelling: '取消中', cancelled: '已取消', completed: '扫描完成', failed: '扫描失败' }[status] ?? status
+}
+
+function updateProgress(job) {
+  const wrap = $('scan-progress')
+  const bar = $('scan-progress-bar')
+  if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'failed') {
+    wrap.hidden = true
+    wrap.classList.remove('is-indeterminate')
+    bar.style.width = '0%'
+    return
+  }
+  wrap.hidden = false
+  if (job.total > 0) {
+    wrap.classList.remove('is-indeterminate')
+    bar.style.width = `${Math.round((job.processed / job.total) * 100)}%`
+  } else {
+    wrap.classList.add('is-indeterminate')
+  }
+}
+
+async function pollScan(taskId) {
+  for (;;) {
+    const job = await invoke(`GET /v1/tasks/${taskId}/scan`)
+    const total = job.total > 0 ? job.total : '?'
+    state.scanJobStatus = job.status
+    updateScanControls(job.status)
+    setStatus(`${describeScanStatus(job.status)}（${job.phase}）：${job.processed}/${total} · 匹配 ${job.stats.succeeded} · 跳过 ${job.stats.skipped} · 失败 ${job.stats.failed}` + (job.truncated ? ' · 已达 10 万文件上限，结果被截断' : ''))
+    updateProgress(job)
+    if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'failed') return job
+    await new Promise((resolve) => setTimeout(resolve, 400))
+  }
+}
+
+/** FR-19：扫描控制按钮——运行中可暂停/取消，暂停后可继续。 */
+function updateScanControls(status) {
+  const visible = status === 'running' || status === 'paused' || status === 'cancelling'
+  $('pause-scan').hidden = !visible
+  $('resume-scan').hidden = !visible
+  $('cancel-scan').hidden = !visible
+  $('pause-scan').disabled = status !== 'running'
+  $('resume-scan').disabled = status !== 'paused'
+  $('cancel-scan').disabled = status !== 'running' && status !== 'paused'
+}
+
+async function pauseScan() {
+  if (!state.taskId) return
+  try {
+    await invoke(`POST /v1/tasks/${state.taskId}/scan/pause`)
+    setStatus('已请求暂停（不再发起新的读取）…')
+  } catch (error) {
+    setStatus(`暂停失败：${error.message}`)
+  }
+}
+
+async function resumeScan() {
+  if (!state.taskId) return
+  try {
+    await invoke(`POST /v1/tasks/${state.taskId}/scan/resume`)
+    setStatus('已请求继续…')
+  } catch (error) {
+    setStatus(`继续失败：${error.message}`)
+  }
+}
+
+async function cancelScan() {
+  if (!state.taskId) return
+  const ok = await askConfirm({
+    title: '取消扫描？',
+    lines: ['取消后停止后续读取，已生成的建议全部丢弃；整个过程不写物理层（BR-01）。', '重新整理需要新建任务。'],
+    okText: '取消扫描',
+  })
+  if (!ok) return
+  try {
+    await invoke(`POST /v1/tasks/${state.taskId}/scan/cancel`)
+    setStatus('正在停止（不再发起新的读取）…')
+  } catch (error) {
+    setStatus(`取消失败：${error.message}`)
+  }
+}
+
+async function startScan() {
+  if (state.scanning) return
+  state.scanning = true
+  state.scanJobStatus = null
+  updateScanButton()
+  $('pause-scan').hidden = true
+  $('resume-scan').hidden = true
+  $('cancel-scan').hidden = true
+  setStatus('正在创建任务…')
+  try {
+    const task = await invoke('POST /v1/tasks', {
+      rangeRoots: state.dirs,
+      includeTypes: selectedTypes(),
+      exclusions: state.exclusions,
+    })
+    state.taskId = task.id
+    state.lastExecutionId = null
+    state.selectionReady = false
+    $('result-card').hidden = true
+    setStatus('任务已创建，正在启动扫描…')
+    await invoke(`POST /v1/tasks/${task.id}/scan`)
+    const job = await pollScan(task.id)
+    if (job.status !== 'completed') {
+      const cancelled = job.status === 'cancelled'
+      setStatus(cancelled ? '扫描已取消：已生成的建议全部丢弃（未写物理层）' : `扫描结束：${describeScanStatus(job.status)}`)
+      if (cancelled) {
+        state.taskId = null
+        state.taskStatus = null
+        state.proposals = []
+        state.counts = null
+        state.conflicts = []
+        state.selected.clear()
+        $('preview-groups').replaceChildren()
+        $('conflict-section').hidden = true
+        $('preview-card').hidden = true
+        $('result-card').hidden = true
+        updateStepbar()
+      }
+      return
+    }
+    await loadPreview(task.id)
+    setStatus(`扫描完成：${job.stats.succeeded} 个文件，建议见下方预览`)
+    void notifyUser('扫描完成', `${job.stats.succeeded} 个文件，${state.counts?.pending ?? 0} 条建议待确认`)
+    $('preview-card').scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } catch (error) {
+    setStatus(`失败：${error.message}`)
+  } finally {
+    state.scanning = false
+    state.scanJobStatus = null
+    updateScanControls(null)
+    updateScanButton()
+    updateStepbar()
+  }
+}
+
+/* ---------------- 预览 ---------------- */
+
+function pendingIds() {
+  return state.proposals.filter((item) => item.status === 'pending').map((item) => item.id)
+}
+
+function confirmedIds() {
+  return state.proposals.filter((item) => item.status === 'confirmed').map((item) => item.id)
+}
+
+function selectedPending() {
+  const pending = new Set(pendingIds())
+  return [...state.selected].filter((id) => pending.has(id))
+}
+
+function selectedConfirmed() {
+  const confirmed = new Set(confirmedIds())
+  return [...state.selected].filter((id) => confirmed.has(id))
+}
+
+function updatePreviewToolbar() {
+  const pending = pendingIds().length
+  $('confirm-selected').disabled = selectedPending().length === 0 || state.busy
+  $('exclude-selected').disabled = state.selected.size === 0 || state.busy
+  $('unconfirm-selected').disabled = selectedConfirmed().length === 0 || state.busy
+  $('retarget-selected').disabled = selectedPending().length === 0 || state.busy
+  const confirmed = state.counts?.confirmed ?? 0
+  // BR-02：未决冲突必须显式提示，并在处理完之前禁用「执行」（后端也会阻断）。
+  const unresolved = state.conflicts.filter((item) => !item.resolved).length
+  const conflictNote = $('preview-conflict-note')
+  if (conflictNote) {
+    conflictNote.hidden = unresolved === 0
+    conflictNote.textContent =
+      unresolved > 0
+        ? `未决冲突 ${unresolved} 条：请先在下方冲突清单处理（跳过 / 保留两份），处理完才能执行。`
+        : ''
+  }
+  $('execute-confirmed').disabled =
+    state.busy || confirmed === 0 || state.taskStatus !== 'ready' || unresolved > 0
+  const canRevert =
+    !state.busy &&
+    state.lastExecutionId !== null &&
+    (state.taskStatus === 'completed' || state.taskStatus === 'partially_failed')
+  $('revert-all').disabled = !canRevert
+  $('revert-recoverable').disabled = !canRevert
+  $('refresh-preview').disabled = state.busy
+  $('find-duplicates').disabled = state.busy || state.proposals.length === 0
+  $('load-more').hidden = !state.proposalCursor || state.busy
+  document.querySelectorAll('#view-tabs .view-tab').forEach((tab) => {
+    tab.classList.toggle('is-active', tab.dataset.view === state.view)
+  })
+}
+
+/** 分页加载更多建议（10k 级任务不再只显示前 1000 条）。 */
+async function loadMoreProposals() {
+  if (!state.taskId || !state.proposalCursor || state.busy) return
+  state.busy = true
+  updatePreviewToolbar()
+  try {
+    const page = await invoke(`GET /v1/tasks/${state.taskId}/proposals`, {
+      limit: 1000,
+      cursor: state.proposalCursor,
+    })
+    const existing = new Set(state.proposals.map((item) => item.id))
+    for (const item of page.items) if (!existing.has(item.id)) state.proposals.push(item)
+    state.proposalCursor = page.nextCursor
+    renderPreview()
+    setStatus(`已加载 ${state.proposals.length} 条建议`)
+  } catch (error) {
+    setStatus(`加载更多失败：${error.message}`)
+  } finally {
+    state.busy = false
+    updatePreviewToolbar()
+  }
+}
+
+/** P1 重复检测：只读 + 只出建议（BR-03）。 */
+async function findDuplicates() {
+  if (!state.taskId || state.busy) return
+  const section = $('duplicate-section')
+  const host = $('duplicate-list')
+  section.hidden = false
+  host.replaceChildren(el('div', 'empty', '正在计算哈希…'))
+  try {
+    const page = await invoke(`GET /v1/tasks/${state.taskId}/duplicates`)
+    renderDuplicates(page)
+    $('duplicate-section').scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } catch (error) {
+    host.replaceChildren(el('div', 'empty', `检测失败：${error.message}`))
+  }
+}
+
+function renderDuplicates(page) {
+  const summary = $('duplicate-summary')
+  const host = $('duplicate-list')
+  host.replaceChildren()
+  summary.textContent =
+    `扫描 ${page.scannedFiles} 个文件 · 哈希 ${page.hashedFiles} 个候选 · 发现 ${page.groups.length} 组重复`
+  if (page.groups.length === 0) {
+    host.append(el('div', 'empty', '没有发现内容相同的文件。'))
+    return
+  }
+  for (const group of page.groups) {
+    const card = el('div', 'list-card')
+    const head = el('div', 'file-name')
+    head.append(el('span', undefined, `重复组 · ${formatBytes(group.size)} × ${group.files.length}`))
+    head.append(el('span', 'tag tag-pending', `共 ${formatBytes(group.totalBytes)}`))
+    card.append(head)
+    for (const file of group.files) {
+      const row = el('div', 'result-row')
+      const info = el('div')
+      info.append(el('div', 'file-name', file.name))
+      info.append(el('div', 'path-line', file.path))
+      const actions = el('div', 'row')
+      const reveal = el('button', 'btn btn-sm', '定位')
+      reveal.type = 'button'
+      reveal.addEventListener('click', () => void revealPath(file.path))
+      actions.append(reveal)
+      row.append(info, actions)
+      card.append(row)
+    }
+    host.append(card)
+  }
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function tierBadge(tier) {
+  const badge = el('span', `tier ${tier}`, TIER_LABEL[tier] ?? tier)
+  return badge
+}
+
+function openDrawer(proposal) {
+  $('drawer-title').textContent = proposal.fileName
+  const body = $('drawer-body')
+  body.replaceChildren()
+  const addKv = (label, value) => {
+    const block = el('div', 'kv')
+    block.append(el('em', undefined, label))
+    block.append(el('div', undefined, value))
+    body.append(block)
+  }
+  addKv('状态', STATUS_LABEL[proposal.status] ?? proposal.status)
+  addKv('置信档', TIER_LABEL[proposal.confidenceTier] ?? proposal.confidenceTier)
+  addKv('原路径', proposal.fromPath)
+  addKv('目标路径', proposal.targetPath)
+  addKv('分类依据', proposal.reason || '（无）')
+  addKv('关键词', proposal.keywords?.length ? proposal.keywords.join('、') : '（无）')
+  addKv('正文片段', proposal.snippet || '当前版本未解析正文，依据仅来自文件名')
+
+  const actions = $('drawer-actions')
+  actions.replaceChildren()
+  const retarget = el('button', 'btn btn-sm', '改目标…')
+  retarget.type = 'button'
+  retarget.addEventListener('click', () => {
+    void retargetProposal(proposal)
+  })
+  const exclude = el('button', 'btn btn-sm btn-danger', '排除此文件')
+  exclude.type = 'button'
+  exclude.disabled = proposal.status === 'excluded'
+  exclude.addEventListener('click', async () => {
+    await patchProposals([{ op: 'exclude', proposalIds: [proposal.id] }])
+    closeDrawer()
+  })
+  actions.append(retarget, exclude)
+
+  const drawer = $('drawer')
+  drawer.hidden = false
+  requestAnimationFrame(() => drawer.classList.add('is-open'))
+}
+
+function closeDrawer() {
+  const drawer = $('drawer')
+  drawer.classList.remove('is-open')
+  setTimeout(() => {
+    drawer.hidden = true
+  }, 160)
+}
+
+function renderProposalRow(proposal) {
+  const row = el('div', 'proposal')
+  row.dataset.id = proposal.id
+
+  const check = document.createElement('input')
+  check.type = 'checkbox'
+  check.checked = state.selected.has(proposal.id)
+  check.disabled = proposal.status === 'conflict'
+  check.addEventListener('click', (event) => event.stopPropagation())
+  check.addEventListener('change', () => {
+    if (check.checked) state.selected.add(proposal.id)
+    else state.selected.delete(proposal.id)
+    updatePreviewToolbar()
+  })
+
+  const body = el('div')
+  const nameLine = el('div', 'file-name')
+  nameLine.append(el('span', undefined, proposal.fileName))
+  nameLine.append(el('span', `tag tag-${proposal.status}`, STATUS_LABEL[proposal.status] ?? proposal.status))
+  body.append(nameLine)
+
+  const paths = el('div', 'path-line')
+  paths.append(el('span', undefined, proposal.fromPath))
+  paths.append(el('span', undefined, ' → '))
+  paths.append(el('span', 'to', proposal.targetPath))
+  body.append(paths)
+
+  if (proposal.reason) body.append(el('div', 'reason-line', proposal.reason))
+
+  const actions = el('div', 'row-actions')
+  const detail = el('button', 'btn btn-sm', '依据')
+  detail.type = 'button'
+  detail.addEventListener('click', (event) => {
+    event.stopPropagation()
+    openDrawer(proposal)
+  })
+  actions.append(detail)
+
+  row.append(check, tierBadge(proposal.confidenceTier), body, actions)
+  row.addEventListener('click', () => openDrawer(proposal))
+  return row
+}
+
+function groupKeyOf(proposal) {
+  if (state.view === 'topic') return proposal.topic ?? '未归类（需复核）'
+  return proposal.targetPath.replace(/[\\/][^\\/]*$/, '')
+}
+
+function renderPreview() {
+  $('preview-card').hidden = false
+  const counts = state.counts ?? { total: 0, pending: 0, confirmed: 0, excluded: 0, conflict: 0, needReview: 0 }
+  $('preview-summary').textContent = `共 ${counts.total} 条 · 已加载 ${state.proposals.length} · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
+  $('count-pending').textContent = String(counts.pending)
+  $('count-confirmed').textContent = String(counts.confirmed)
+  $('count-conflict').textContent = String(counts.conflict)
+  $('count-review').textContent = String(counts.needReview)
+
+  const host = $('preview-groups')
+  host.replaceChildren()
+
+  if (state.proposals.length === 0) {
+    host.append(el('div', 'empty', '没有建议：可能扫描结果为空，或全部命中排除项。'))
+  } else {
+    const groups = new Map()
+    for (const proposal of state.proposals) {
+      const key = groupKeyOf(proposal)
+      const list = groups.get(key) ?? []
+      list.push(proposal)
+      groups.set(key, list)
+    }
+
+    for (const [key, items] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      const group = el('div', 'preview-group')
+      const collapsed = state.collapsedGroups.has(key)
+      const title = el('div', 'group-title')
+      title.style.cursor = 'pointer'
+      const caret = el('span', undefined, collapsed ? '▸' : '▾')
+      const groupCheck = document.createElement('input')
+      groupCheck.type = 'checkbox'
+      groupCheck.title = '全选本组待确认项'
+      groupCheck.addEventListener('click', (event) => event.stopPropagation())
+      groupCheck.addEventListener('change', () => {
+        for (const item of items) {
+          if (item.status !== 'pending') continue
+          if (groupCheck.checked) state.selected.add(item.id)
+          else state.selected.delete(item.id)
+        }
+        renderPreview()
+      })
+      title.append(caret, groupCheck, el('b', undefined, key), el('span', undefined, `${items.length} 条`))
+      title.addEventListener('click', () => {
+        if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key)
+        else state.collapsedGroups.add(key)
+        renderPreview()
+      })
+      group.append(title)
+      if (!collapsed) {
+        for (const item of items.sort((a, b) => a.fileName.localeCompare(b.fileName))) {
+          group.append(renderProposalRow(item))
+        }
+      } else {
+        group.append(el('div', 'hint', '已折叠'))
+      }
+      host.append(group)
+    }
+  }
+
+  renderConflicts()
+  updatePreviewToolbar()
+}
+
+function renderConflicts() {
+  const section = $('conflict-section')
+  const host = $('conflict-list')
+  host.replaceChildren()
+  const items = state.conflicts.filter((item) => !item.resolved)
+  section.hidden = items.length === 0
+  if (items.length === 0) return
+
+  for (const conflict of items) {
+    const card = el('div', 'conflict-item')
+    card.append(el('div', 'meta', `${conflict.fileName} → ${conflict.targetPath}`))
+    const existing = conflict.existing
+      ? `既有 ${conflict.existing.size} B（${new Date(conflict.existing.modifiedAt).toLocaleString()}）`
+      : '既有文件已不存在'
+    const incoming = `待移入 ${conflict.incoming.size} B（${new Date(conflict.incoming.modifiedAt).toLocaleString()}）`
+    card.append(el('div', 'hint', `${existing} · ${incoming}`))
+
+    const actions = el('div', 'row')
+    actions.style.marginTop = '8px'
+    const skip = el('button', 'btn btn-sm', '跳过该文件')
+    skip.type = 'button'
+    skip.addEventListener('click', () => resolveConflict(conflict.id, 'skipFile'))
+    const keep = el('button', 'btn btn-sm btn-soft', '保留两份并改名')
+    keep.type = 'button'
+    keep.addEventListener('click', () => resolveConflict(conflict.id, 'keepBoth'))
+    actions.append(skip, keep)
+    card.append(actions)
+    host.append(card)
+  }
+}
+
+async function resolveConflict(conflictId, strategy) {
+  try {
+    await invoke(`POST /v1/tasks/${state.taskId}/conflicts/${conflictId}`, { strategy })
+    await loadPreview(state.taskId)
+    setStatus(`冲突已处理：${{ skipFile: '跳过', keepBoth: '保留两份' }[strategy] ?? strategy}`)
+  } catch (error) {
+    setStatus(`处理冲突失败：${error.message}`)
+  }
+}
+
+async function loadPreview(taskId) {
+  const page = await invoke(`GET /v1/tasks/${taskId}/proposals`, { limit: 1000 })
+  const conflicts = await invoke(`GET /v1/tasks/${taskId}/conflicts`)
+  const task = await invoke(`GET /v1/tasks/${taskId}`)
+  state.proposals = page.items
+  state.proposalCursor = page.nextCursor
+  state.counts = page.counts
+  state.conflicts = conflicts.items
+  state.taskStatus = task.status
+  $('duplicate-section').hidden = true
+
+  if (!state.selectionReady) {
+    state.selected = new Set(
+      page.items.filter((item) => item.status === 'pending' && item.confidenceTier === 'high').map((item) => item.id),
+    )
+    state.selectionReady = true
+  } else {
+    const pending = new Set(pendingIds())
+    state.selected = new Set([...state.selected].filter((id) => pending.has(id)))
+  }
+  renderPreview()
+  updateStepbar()
+}
+
+async function patchProposals(operations) {
+  if (operations.length === 0) return
+  try {
+    const result = await invoke(`PATCH /v1/tasks/${state.taskId}/proposals`, { operations })
+    if (result.rejected?.length) {
+      setStatus(`部分被拒：${result.rejected.map((item) => `${item.code} ${item.message}`).join('；')}`)
+    } else {
+      setStatus(`已应用 ${result.applied} 条修改`)
+    }
+    await loadPreview(state.taskId)
+  } catch (error) {
+    setStatus(`操作失败：${error.message}`)
+  }
+}
+
+async function confirmSelected() {
+  const ids = selectedPending()
+  if (ids.length) await patchProposals([{ op: 'confirm', proposalIds: ids }])
+}
+
+async function excludeSelected() {
+  const ids = [...state.selected]
+  if (ids.length) await patchProposals([{ op: 'exclude', proposalIds: ids }])
+}
+
+async function unconfirmSelected() {
+  const ids = selectedConfirmed()
+  if (ids.length) await patchProposals([{ op: 'unconfirm', proposalIds: ids }])
+}
+
+async function retargetProposal(proposal) {
+  try {
+    const targetPath = await pickDirectory('选择新的目标目录（必须在授权范围内）')
+    if (!targetPath) return setStatus('已取消改目标')
+    await patchProposals([{ op: 'setTarget', proposalIds: [proposal.id], targetPath }])
+    setStatus(`已改目标：${proposal.fileName}`)
+    closeDrawer()
+  } catch (error) {
+    setStatus(`改目标失败：${error.message}`)
+  }
+}
+
+async function retargetSelected() {
+  const ids = selectedPending()
+  if (ids.length === 0) return
+  try {
+    const targetPath = await pickDirectory('选择新的目标目录（必须在授权范围内）')
+    if (!targetPath) return setStatus('已取消改目标')
+    await patchProposals([{ op: 'setTarget', proposalIds: ids, targetPath }])
+    setStatus(`已把 ${ids.length} 条建议的目标改到：${targetPath}`)
+  } catch (error) {
+    setStatus(`改目标失败：${error.message}`)
+  }
+}
+
+/* ---------------- 执行与撤销 ---------------- */
+
+function askConfirm({ title, lines, okText = '确认' }) {
+  return new Promise((resolve) => {
+    $('confirm-title').textContent = title
+    const body = $('confirm-body')
+    body.replaceChildren()
+    for (const line of lines) body.append(el('p', undefined, line))
+    $('confirm-ok').textContent = okText
+    const modal = $('confirm-modal')
+    modal.hidden = false
+    const cleanup = (result) => {
+      modal.hidden = true
+      $('confirm-ok').removeEventListener('click', onOk)
+      $('confirm-cancel').removeEventListener('click', onCancel)
+      resolve(result)
+    }
+    const onOk = () => cleanup(true)
+    const onCancel = () => cleanup(false)
+    $('confirm-ok').addEventListener('click', onOk)
+    $('confirm-cancel').addEventListener('click', onCancel)
+  })
+}
+
+function renderExecution(report) {
+  $('result-card').hidden = false
+  $('revert-summary').textContent = ''
+  $('revert-items').replaceChildren()
+  $('result-summary').textContent = `批次 ${String(report.executionId).slice(0, 8)}… · ${report.status === 'completed' ? '全部成功' : '部分失败'}`
+
+  const tiles = $('result-tiles')
+  tiles.replaceChildren()
+  const ok = el('div', 'tile ok')
+  ok.append(el('b', undefined, String(report.counts.success)), el('span', undefined, '成功'))
+  const bad = el('div', 'tile fail')
+  bad.append(el('b', undefined, String(report.counts.failed)), el('span', undefined, '失败'))
+  tiles.append(ok, bad)
+
+  const host = $('result-items')
+  host.replaceChildren()
+  for (const item of report.items) {
+    const row = el('div', 'result-row')
+    const info = el('div')
+    info.append(el('div', 'file-name', item.fromPath))
+    const paths = el('div', 'path-line')
+    paths.append(el('span', undefined, '→ '), el('span', 'to', item.toPath))
+    info.append(paths)
+    if (item.result !== 'success') {
+      const hint = explainError(item.errorCode)
+      info.append(el('div', 'reason-line', `${item.errorCode ?? ''}${hint ? `（${hint}）` : ''} ${item.message ?? ''}`))
+    }
+    const actions = el('div', 'row')
+    const reveal = el('button', 'btn btn-sm', '定位')
+    reveal.type = 'button'
+    reveal.addEventListener('click', () => void revealPath(item.result === 'success' ? item.toPath : item.fromPath))
+    actions.append(reveal)
+    const status = el('div', item.result === 'success' ? 'status-ok' : 'status-bad', item.result === 'success' ? '成功' : '失败')
+    row.append(info, actions, status)
+    host.append(row)
+  }
+
+  const retry = $('retry-failed')
+  retry.hidden = report.counts.failed === 0
+  retry.onclick = () => void retryFailed(report)
+
+  renderResultConflicts()
+  $('result-card').scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+/** 结果页也展示未处理的同名冲突，可就地处理（只改建议层）。 */
+function renderResultConflicts() {
+  const section = $('result-conflicts')
+  const host = $('result-conflict-list')
+  host.replaceChildren()
+  const items = state.conflicts.filter((conflict) => !conflict.resolved)
+  section.hidden = items.length === 0
+  if (items.length === 0) return
+  for (const conflict of items) {
+    const card = el('div', 'list-card')
+    card.append(el('div', 'file-name', `${conflict.fileName} → ${conflict.targetPath}`))
+    const existing = conflict.existing
+      ? `既有 ${conflict.existing.size} B（${new Date(conflict.existing.modifiedAt).toLocaleString()}）`
+      : '既有文件已不存在'
+    const incoming = `待移入 ${conflict.incoming.size} B（${new Date(conflict.incoming.modifiedAt).toLocaleString()}）`
+    card.append(el('div', 'hint', `${existing} · ${incoming}`))
+    const actions = el('div', 'row')
+    actions.style.marginTop = '8px'
+    const skip = el('button', 'btn btn-sm', '跳过该文件')
+    skip.type = 'button'
+    skip.addEventListener('click', async () => {
+      await resolveConflict(conflict.id, 'skipFile')
+      renderResultConflicts()
+    })
+    const keep = el('button', 'btn btn-sm btn-soft', '保留两份并改名')
+    keep.type = 'button'
+    keep.addEventListener('click', async () => {
+      await resolveConflict(conflict.id, 'keepBoth')
+      renderResultConflicts()
+    })
+    actions.append(skip, keep)
+    card.append(actions)
+    host.append(card)
+  }
+}
+
+/** FR-14：只定位，不打开内容、不移动/删除。 */
+async function revealPath(path) {
+  try {
+    const result = await invoke('POST /v1/system/reveal', { path })
+    setStatus(result.revealed ? '已在资源管理器中定位' : '路径不存在，无法定位')
+  } catch (error) {
+    setStatus(`定位失败：${error.message}`)
+  }
+}
+
+/** P06：只重试失败项。 */
+async function retryFailed(report) {
+  if (!state.taskId || state.busy) return
+  state.busy = true
+  setStatus('正在重试失败项…')
+  try {
+    const retried = await invoke(`POST /v1/tasks/${state.taskId}/executions/${report.executionId}/retry`, {})
+    await loadPreview(state.taskId)
+    renderExecution(retried)
+    setStatus(`重试完成：成功 ${retried.counts.success} · 失败 ${retried.counts.failed}`)
+    void notifyUser('重试完成', `成功 ${retried.counts.success} · 失败 ${retried.counts.failed}`)
+  } catch (error) {
+    setStatus(`重试失败：${error.message}`)
+  } finally {
+    state.busy = false
+    updatePreviewToolbar()
+    updateStepbar()
+  }
+}
+
+async function executeConfirmed() {
+  if (!state.taskId || state.busy) return
+  const unresolved = state.conflicts.filter((item) => !item.resolved).length
+  if (unresolved > 0) {
+    return setStatus(`仍有未决冲突 ${unresolved} 条，请先在冲突清单处理后再执行`)
+  }
+  const confirmed = state.proposals.filter((item) => item.status === 'confirmed')
+  const targetDirs = [...new Set(confirmed.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))]
+  let settings = null
+  try {
+    settings = await invoke('GET /v1/settings')
+  } catch {
+    settings = null
+  }
+  const maxBatch = settings?.maxBatch ?? 2000
+  const batches = Math.max(1, Math.ceil(confirmed.length / maxBatch))
+  const lines = [
+    `将移动 ${confirmed.length} 个文件到 ${targetDirs.length} 个目标目录${batches > 1 ? `（分 ${batches} 批，每批最多 ${maxBatch}）` : ''}：`,
+    ...targetDirs.slice(0, 6),
+    targetDirs.length > 6 ? `…另有 ${targetDirs.length - 6} 个目录` : '',
+    `每条都会先写事务日志，再移动并校验哈希；撤销窗口 ${settings?.undoWindowHours ?? 24} 小时。`,
+    '被修改或被占用的文件将被标记为「不可恢复」，绝不覆盖。',
+  ].filter(Boolean)
+  const ok = await askConfirm({ title: '确认执行移动？', lines, okText: '确认执行' })
+  if (!ok) return setStatus('已取消执行')
+
+  state.busy = true
+  updatePreviewToolbar()
+  setStatus('正在执行移动（先写事务日志，再逐条移动并校验）…')
+  try {
+    const totals = { success: 0, failed: 0 }
+    const allItems = []
+    let lastExecutionId = null
+    for (let round = 0; round < 500; round += 1) {
+      const report = await invoke(`POST /v1/tasks/${state.taskId}/executions`, { limit: maxBatch })
+      lastExecutionId = report.executionId
+      totals.success += report.counts.success
+      totals.failed += report.counts.failed
+      allItems.push(...report.items)
+      state.lastExecutionId = report.executionId
+      await loadPreview(state.taskId)
+      // 任务仍为 ready 说明还有未执行的已确认建议；completed/partially_failed 表示本批结束。
+      if (state.taskStatus !== 'ready') break
+      const remaining = Math.max(0, (state.counts?.confirmed ?? 0) - totals.success - totals.failed)
+      setStatus(`已执行一批，剩余约 ${remaining} 条已确认建议，继续下一批…`)
+    }
+    renderExecution({
+      executionId: lastExecutionId,
+      taskId: state.taskId,
+      status: totals.failed > 0 ? 'partially_failed' : 'completed',
+      counts: totals,
+      items: allItems,
+    })
+    setStatus(`执行完成：成功 ${totals.success} · 失败 ${totals.failed}`)
+    void notifyUser('整理完成', `成功 ${totals.success} · 失败 ${totals.failed}`)
+  } catch (error) {
+    setStatus(`执行失败：${error.message}`)
+  } finally {
+    state.busy = false
+    updatePreviewToolbar()
+    updateStepbar()
+  }
+}
+
+function renderRevert(report) {
+  $('result-card').hidden = false
+  const label = report.result === 'completed' ? '完成' : report.result === 'partially_completed' ? '部分完成' : '失败'
+  $('revert-summary').textContent = `撤销${label}：共 ${report.items.length} 项`
+  const host = $('revert-items')
+  host.replaceChildren()
+  for (const item of report.items) {
+    const row = el('div', 'result-row')
+    const info = el('div')
+    info.append(el('div', 'file-name', String(item.executionItemId).slice(0, 8) + '…'))
+    if (item.reason) info.append(el('div', 'reason-line', item.reason))
+    const status = el('div', item.result === 'reverted' ? 'status-ok' : 'status-bad',
+      { reverted: '已撤销', skipped: '跳过', failed: '失败', notRecoverable: '不可恢复' }[item.result] ?? item.result)
+    if (item.code) status.textContent += `（${item.code}）`
+    row.append(info, status)
+    host.append(row)
+  }
+}
+
+async function revertExecution(mode) {
+  if (!state.taskId || !state.lastExecutionId || state.busy) return
+  const count = mode === 'recoverableOnly' ? '仅撤销可恢复项' : '尝试撤销本次执行的全部成功项'
+  const ok = await askConfirm({
+    title: '确认撤销本次执行？',
+    lines: [
+      `${count}。`,
+      '撤销前会逐项核对哈希与占用，被修改或被占用的项标记「不可恢复」，绝不覆盖（BR-09）。',
+      '撤销窗口以设置项为准，超时会被拒绝。',
+    ],
+    okText: '确认撤销',
+  })
+  if (!ok) return setStatus('已取消撤销')
+
+  state.busy = true
+  updatePreviewToolbar()
+  setStatus('正在撤销（逐项核对哈希与占用，绝不覆盖）…')
+  try {
+    const report = await invoke(`POST /v1/tasks/${state.taskId}/reverts`, {
+      executionId: state.lastExecutionId,
+      mode,
+    })
+    await loadPreview(state.taskId)
+    renderRevert(report)
+    const reverted = report.items.filter((item) => item.result === 'reverted').length
+    setStatus(`撤销${report.result === 'completed' ? '完成' : '结束'}：${reverted} 项已还原`)
+    void notifyUser('撤销完成', `${reverted} 项已还原`)
+  } catch (error) {
+    setStatus(`撤销失败：${error.message}`)
+  } finally {
+    state.busy = false
+    updatePreviewToolbar()
+    updateStepbar()
+  }
+}
+
+/* ---------------- 规则 / 设置 ---------------- */
+
+async function loadRules() {
+  try {
+    const settings = await invoke('GET /v1/settings')
+    $('set-conflictPolicy').value = settings.conflictPolicy
+    $('set-undoWindowHours').value = String(settings.undoWindowHours)
+    $('set-maxBatch').value = String(settings.maxBatch)
+    $('set-renameTemplate').value = settings.renameTemplate
+    $('set-protectedDirPolicy').value = settings.protectedDirPolicy
+    $('set-logRetentionDays').value = String(settings.logRetentionDays)
+    state.exclusionRules = Array.isArray(settings.exclusionRules)
+      ? settings.exclusionRules.map((rule) => ({ ...rule, enabled: rule.enabled !== false }))
+      : []
+    renderExclusionRules()
+    setRulesStatus('已读取')
+  } catch (error) {
+    setRulesStatus(`读取失败：${error.message}`)
+  }
+}
+
+/* ---------------- 长期排除名单（FR-03） ---------------- */
+
+function exclusionTypeLabel(type) {
+  return { dir: '目录', keyword: '关键词', extension: '后缀' }[type] ?? type
+}
+
+function renderExclusionRules() {
+  const host = $('exclusion-rule-list')
+  host.replaceChildren()
+  if (state.exclusionRules.length === 0) {
+    host.append(el('div', 'empty', '还没有长期排除项。'))
+    return
+  }
+  state.exclusionRules.forEach((rule, index) => {
+    const row = el('div', 'chip')
+    const left = el('span')
+    left.append(el('span', 'pill', exclusionTypeLabel(rule.type)))
+    left.append(el('span', undefined, rule.value))
+    const right = el('span', 'row')
+    const enabled = document.createElement('input')
+    enabled.type = 'checkbox'
+    enabled.checked = rule.enabled
+    enabled.title = '启用/禁用'
+    enabled.addEventListener('change', () => {
+      state.exclusionRules[index] = { ...rule, enabled: enabled.checked }
+    })
+    const remove = el('button', 'btn btn-sm btn-danger', '删除')
+    remove.type = 'button'
+    remove.addEventListener('click', () => {
+      state.exclusionRules.splice(index, 1)
+      renderExclusionRules()
+    })
+    right.append(enabled)
+    right.append(remove)
+    row.append(left, right)
+    host.append(row)
+  })
+}
+
+function currentRuleType() {
+  return $('exclusion-rule-type').value
+}
+
+async function addExclusionRule() {
+  const type = currentRuleType()
+  const input = $('exclusion-rule-value')
+  const value = input.value.trim()
+  if (value === '') return setExclusionStatus('请先填写排除内容')
+  if (state.exclusionRules.some((rule) => rule.type === type && rule.value === value)) {
+    return setExclusionStatus('该排除项已存在')
+  }
+  state.exclusionRules.push({ type, value, enabled: true })
+  input.value = ''
+  renderExclusionRules()
+  setExclusionStatus('已添加（尚未保存）')
+}
+
+async function pickRuleDirectory() {
+  try {
+    const path = await pickDirectory('选择要长期排除的目录')
+    if (!path) return
+    $('exclusion-rule-value').value = path
+    setExclusionStatus('已填入目录，点「添加」后保存')
+  } catch (error) {
+    setExclusionStatus(`选择目录失败：${error.message}`)
+  }
+}
+
+async function saveExclusionRules() {
+  try {
+    await invoke('PATCH /v1/settings', { exclusionRules: state.exclusionRules })
+    await loadRules()
+    setExclusionStatus(`已保存 ${state.exclusionRules.length} 条排除项`)
+  } catch (error) {
+    setExclusionStatus(`保存失败：${error.message}`)
+  }
+}
+
+async function saveRules() {
+  const patch = {
+    conflictPolicy: $('set-conflictPolicy').value,
+    undoWindowHours: Number($('set-undoWindowHours').value),
+    maxBatch: Number($('set-maxBatch').value),
+    renameTemplate: $('set-renameTemplate').value,
+    protectedDirPolicy: $('set-protectedDirPolicy').value,
+    logRetentionDays: Number($('set-logRetentionDays').value),
+    exclusionRules: state.exclusionRules,
+  }
+  try {
+    const saved = await invoke('PATCH /v1/settings', patch)
+    await loadRules()
+    setRulesStatus(`已保存：撤销窗口 ${saved.undoWindowHours}h · 单批 ${saved.maxBatch} · 冲突 ${saved.conflictPolicy}`)
+  } catch (error) {
+    setRulesStatus(`保存失败：${error.message}`)
+  }
+}
+
+async function loadAppSettings() {
+  try {
+    const settings = await invoke('GET /v1/settings')
+    $('set-incrementalNotify').value = settings.incrementalNotify
+    setSettingsStatus('已读取')
+  } catch (error) {
+    setSettingsStatus(`读取失败：${error.message}`)
+  }
+  await loadModelConfig()
+}
+
+async function saveAppSettings() {
+  try {
+    const saved = await invoke('PATCH /v1/settings', { incrementalNotify: $('set-incrementalNotify').value })
+    await loadAppSettings()
+    setSettingsStatus(`已保存：提示 ${saved.incrementalNotify}`)
+  } catch (error) {
+    setSettingsStatus(`保存失败：${error.message}`)
+  }
+}
+
+/* ---------------- 云端模型 Provider（ADR-004） ---------------- */
+
+function setModelStatus(text) {
+  $('model-status').textContent = text
+}
+
+async function loadModelConfig() {
+  try {
+    const config = await invoke('GET /v1/model/config')
+    $('set-modelProvider').value = config.mode
+    $('set-modelBaseUrl').value = config.baseUrl
+    $('set-modelName').value = config.model
+    $('set-cloudConsent').checked = config.cloudConsent
+    $('model-key-state').textContent = config.hasKey ? `已配置：${config.maskedKey}` : '未配置 Key'
+    $('model-bar').textContent =
+      config.mode === 'local'
+        ? '本地模型'
+        : config.mode === 'cloud'
+          ? config.hasKey
+            ? '云端（已配置）'
+            : '云端（缺 Key）'
+          : '本地规则'
+    setModelStatus('')
+  } catch (error) {
+    setModelStatus(`读取失败：${error.message}`)
+  }
+}
+
+async function saveModelConfig() {
+  const cloudConsent = $('set-cloudConsent').checked
+  const mode = $('set-modelProvider').value
+  try {
+    await invoke('PATCH /v1/model/config', {
+      mode,
+      baseUrl: $('set-modelBaseUrl').value,
+      model: $('set-modelName').value,
+      cloudConsent,
+    })
+    await loadModelConfig()
+    setModelStatus(`已保存：${mode === 'cloud' ? '云端 Provider' : '本地规则'}（Key 状态：${$('model-key-state').textContent}）`)
+  } catch (error) {
+    setModelStatus(`保存失败：${error.message}`)
+  }
+}
+
+async function saveModelKey() {
+  const apiKey = $('set-modelKeyInput').value.trim()
+  if (apiKey === '') return setModelStatus('请先输入 API Key')
+  try {
+    const result = await invoke('PUT /v1/model/key', { apiKey })
+    $('set-modelKeyInput').value = ''
+    $('model-key-state').textContent = `已配置：${result.maskedKey}`
+    setModelStatus('Key 已加密保存（仅返回掩码）')
+  } catch (error) {
+    setModelStatus(`保存 Key 失败：${error.message}`)
+  }
+}
+
+async function clearModelKey() {
+  try {
+    const ok = await askConfirm({
+      title: '清除 API Key？',
+      lines: ['清除后云端模式将回退规则分类；已保存的配置与文件不受影响。'],
+      okText: '清除',
+    })
+    if (!ok) return
+    await invoke('DELETE /v1/model/key')
+    await loadModelConfig()
+    setModelStatus('Key 已清除')
+  } catch (error) {
+    setModelStatus(`清除失败：${error.message}`)
+  }
+}
+
+async function testModel() {
+  setModelStatus('测试中…')
+  try {
+    const result = await invoke('POST /v1/model/test')
+    setModelStatus(result.ok ? `连接正常（${result.latencyMs} ms）` : `连接失败：${result.error}`)
+  } catch (error) {
+    setModelStatus(`测试失败：${error.message}`)
+  }
+}
+
+async function previewModelPayload() {
+  try {
+    const preview = await invoke('POST /v1/model/preview', {})
+    const lines = [preview.note, '']
+    if (preview.items.length === 0) lines.push('（当前没有可预览的建议）')
+    for (const item of preview.items) {
+      lines.push(`${item.fileName} · ${item.relPath}${item.snippet ? ` · 片段：${item.snippet}` : ' · 片段：空'}`)
+    }
+    await askConfirm({ title: '发送给模型的内容（预览）', lines, okText: '知道了' })
+  } catch (error) {
+    setModelStatus(`预览失败：${error.message}`)
+  }
+}
+
+/* ---------------- 记录页（FR-15） ---------------- */
+
+let recordFilter = ''
+
+function taskStatusTag(status) {
+  const cls =
+    { completed: 'success', partially_failed: 'failed', reverted: 'excluded', cancelled: 'excluded' }[status] ?? 'pending'
+  return el('span', `tag tag-${cls}`, TASK_LABEL[status] ?? status)
+}
+
+async function loadRecords() {
+  const host = $('record-list')
+  host.replaceChildren(el('div', 'empty', '加载中…'))
+  try {
+    const page = await invoke('GET /v1/tasks', { status: recordFilter || undefined, limit: 50 })
+    state.records = page.items
+  } catch (error) {
+    host.replaceChildren(el('div', 'empty', `加载失败：${error.message}`))
+    return
+  }
+  renderRecords()
+}
+
+function renderRecords() {
+  const host = $('record-list')
+  host.replaceChildren()
+  if (!state.records || state.records.length === 0) {
+    host.append(el('div', 'empty', '暂无记录：先完成一次整理，或切换筛选。'))
+    return
+  }
+  for (const task of state.records) {
+    const row = el('div', 'result-row')
+    const info = el('div')
+    const head = el('div', 'file-name')
+    head.append(el('span', undefined, task.rangeRoots.map((scope) => scope.path).join('、') || '（无授权范围）'))
+    head.append(taskStatusTag(task.status))
+    info.append(head)
+    const meta = el('div', 'path-line')
+    meta.textContent =
+      `${new Date(task.createdAt).toLocaleString()} · 扫描 ${task.stats.filesScanned} · 建议 ${task.stats.proposalsTotal}` +
+      ` · 已执行 ${task.stats.executed} · 失败 ${task.stats.failed}`
+    info.append(meta)
+    const actions = el('div', 'row')
+    if (task.status === 'ready') {
+      const resume = el('button', 'btn btn-sm btn-primary', '继续整理')
+      resume.type = 'button'
+      resume.addEventListener('click', () => void continueTask(task))
+      actions.append(resume)
+    }
+    const view = el('button', 'btn btn-sm', '查看变更清单')
+    view.type = 'button'
+    view.addEventListener('click', () => void openTaskDetail(task))
+    actions.append(view)
+    row.append(info, actions)
+    host.append(row)
+  }
+}
+
+/** P08：把「待确认」任务带回整理预览（不重新扫描，不写物理层）。 */
+async function continueTask(task) {
+  state.taskId = task.id
+  state.taskStatus = 'ready'
+  state.lastExecutionId = null
+  state.selectionReady = false
+  state.dirs = task.rangeRoots.map((scope) => scope.path)
+  state.exclusions = { dirs: [], keywords: [], extensions: [] }
+  renderDirs()
+  updateScanButton()
+  $('result-card').hidden = true
+  showPage('organize')
+  setStatus(`已恢复任务 ${String(task.id).slice(0, 8)}…，载入预览中…`)
+  try {
+    await loadPreview(task.id)
+    setStatus('已恢复待确认任务，可继续勾选/确认/执行')
+    $('preview-card').scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } catch (error) {
+    setStatus(`恢复任务失败：${error.message}`)
+  }
+}
+
+async function openTaskDetail(task) {
+  let page
+  try {
+    page = await invoke(`GET /v1/tasks/${task.id}/executions`)
+  } catch (error) {
+    return setStatus(`读取记录失败：${error.message}`)
+  }
+  state.recordDetail = { task, page }
+  renderRecordDetail()
+  $('record-detail').hidden = false
+  $('record-detail').scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+function renderRecordDetail() {
+  const detail = state.recordDetail
+  if (!detail) return
+  const { task, page: detailPage } = detail
+
+  $('record-detail-title').textContent =
+    `变更清单 · ${task.rangeRoots.map((scope) => scope.path).join('、') || String(task.id).slice(0, 8)}`
+
+  const tiles = $('record-detail-tiles')
+  tiles.replaceChildren()
+  const totals = detailPage.items.reduce(
+    (acc, batch) => {
+      acc.success += batch.counts.success
+      acc.failed += batch.counts.failed
+      if (batch.revert) acc.reverted += 1
+      return acc
+    },
+    { success: 0, failed: 0, reverted: 0 },
+  )
+  const tile = (cls, value, label) => {
+    const node = el('div', `tile ${cls}`)
+    node.append(el('b', undefined, String(value)), el('span', undefined, label))
+    return node
+  }
+  tiles.append(tile('ok', totals.success, '已成功移动'))
+  tiles.append(tile('fail', totals.failed, '失败'))
+  tiles.append(tile('', detailPage.items.length, '执行批次'))
+  tiles.append(tile('', totals.reverted, '已撤销批次'))
+
+  const host = $('record-items')
+  host.replaceChildren()
+
+  if (detailPage.items.length === 0) {
+    host.append(el('div', 'empty', '该任务还没有执行批次（可能只扫描未执行）。'))
+    return
+  }
+
+  const filter = state.recordItemFilter
+  for (const batch of detailPage.items) {
+    const card = el('div', 'list-card')
+    const head = el('div', 'file-name')
+    head.append(el('span', undefined, `批次 ${String(batch.executionId).slice(0, 8)}…`))
+    head.append(el('span', 'tag tag-success', `成功 ${batch.counts.success}`))
+    if (batch.counts.failed > 0) head.append(el('span', 'tag tag-failed', `失败 ${batch.counts.failed}`))
+    if (batch.revert) head.append(el('span', 'tag tag-excluded', `已撤销（${batch.revert.result}）`))
+    card.append(head)
+    if (batch.finishedAt) card.append(el('div', 'path-line', new Date(batch.finishedAt).toLocaleString()))
+
+    const items = batch.items.filter((item) => filter === 'all' || item.result === filter)
+    if (items.length === 0) card.append(el('div', 'empty', '该批次没有符合条件的变更项。'))
+    for (const item of items.slice(0, 200)) {
+      const row = el('div', 'result-row')
+      const info = el('div')
+      const nameLine = el('div', 'file-name')
+      nameLine.append(el('span', undefined, item.fromPath.replace(/^.*[\\/]/, '')))
+      nameLine.append(el('span', item.result === 'success' ? 'tag tag-success' : 'tag tag-failed', item.result === 'success' ? '成功' : '失败'))
+      info.append(nameLine)
+      const paths = el('div', 'path-line')
+      paths.textContent = `${item.fromPath} → ${item.toPath}`
+      info.append(paths)
+      if (item.errorCode) info.append(el('div', 'reason-line', `${item.errorCode} ${item.message ?? ''}`))
+      const actions = el('div', 'row')
+      const reveal = el('button', 'btn btn-sm', '定位')
+      reveal.type = 'button'
+      reveal.addEventListener('click', () => void revealPath(item.result === 'success' ? item.toPath : item.fromPath))
+      actions.append(reveal)
+      row.append(info, actions)
+      card.append(row)
+    }
+
+    if (!batch.revert && (task.status === 'completed' || task.status === 'partially_failed')) {
+      const revert = el('button', 'btn btn-sm btn-danger', '撤销这批')
+      revert.type = 'button'
+      revert.addEventListener('click', () => void revertFromHistory(task, batch))
+      const actions = el('div', 'row')
+      actions.style.marginTop = '8px'
+      actions.append(revert)
+      card.append(actions)
+    }
+    host.append(card)
+  }
+}
+
+async function revertFromHistory(task, batch) {
+  const ok = await askConfirm({
+    title: '确认撤销这批执行？',
+    lines: [
+      `批次 ${String(batch.executionId).slice(0, 8)}… 共成功 ${batch.counts.success} 项。`,
+      '撤销前会逐项核对哈希与占用；被修改或被占用的项标记「不可恢复」，绝不覆盖（BR-09）。',
+      '撤销窗口以「规则」页设置为准，超时会被拒绝。',
+    ],
+    okText: '确认撤销',
+  })
+  if (!ok) return
+  try {
+    const report = await invoke(`POST /v1/tasks/${task.id}/reverts`, { executionId: batch.executionId, mode: 'all' })
+    await loadRecords()
+    const reverted = report.items.filter((item) => item.result === 'reverted').length
+    setStatus(`撤销${report.result === 'completed' ? '完成' : '结束'}：${reverted} 项已还原`)
+    const refreshed = state.records.find((item) => item.id === task.id)
+    if (refreshed) {
+      state.recordDetail = null
+      await openTaskDetail(refreshed)
+    }
+  } catch (error) {
+    setStatus(`撤销失败：${error.message}`)
+  }
+}
+
+/* ---------------- 查找页（FR-13、FR-14） ---------------- */
+
+function currentScope() {
+  const checked = document.querySelector('input[name="search-scope"]:checked')
+  return checked instanceof HTMLInputElement && checked.value === 'index' ? 'index' : 'records'
+}
+
+async function loadIndexes() {
+  const host = $('index-list')
+  try {
+    const page = await invoke('GET /v1/indexes')
+    state.indexes = page.items
+  } catch (error) {
+    host.replaceChildren(el('div', 'empty', `读取索引失败：${error.message}`))
+    return
+  }
+  renderIndexList()
+}
+
+function renderIndexList() {
+  const host = $('index-list')
+  host.replaceChildren()
+  if (!state.indexes || state.indexes.length === 0) {
+    host.append(el('div', 'empty', '还没有索引：选择一个目录建立索引后，该范围才可检索。'))
+    return
+  }
+  for (const info of state.indexes) {
+    const row = el('div', 'chip')
+    row.append(el('span', undefined, `${info.roots[0]} · ${info.documentCount} 个文档`))
+    const actions = el('span', 'row')
+    const remove = el('button', 'btn btn-sm btn-danger', '清除索引')
+    remove.type = 'button'
+    remove.addEventListener('click', async () => {
+      const ok = await askConfirm({
+        title: '清除索引？',
+        lines: ['只删除检索索引，不触碰任何用户文件（BR-03、NFR-S-07）。', `范围：${info.roots[0]}`],
+        okText: '清除',
+      })
+      if (!ok) return
+      try {
+        await invoke(`DELETE /v1/indexes/${info.indexId}`)
+        await loadIndexes()
+        setStatus('索引已清除')
+      } catch (error) {
+        setStatus(`清除失败：${error.message}`)
+      }
+    })
+    actions.append(remove)
+    row.append(actions)
+    host.append(row)
+  }
+}
+
+async function addIndexRoot() {
+  try {
+    const path = await pickDirectory('选择要建立索引的目录')
+    if (!path) return
+    const page = await invoke('POST /v1/indexes', { roots: [path], rebuild: true })
+    await loadIndexes()
+    setStatus(`索引已建立：${page.items.map((item) => `${item.roots[0]}（${item.documentCount}）`).join('、')}`)
+  } catch (error) {
+    setStatus(`建立索引失败：${error.message}`)
+  }
+}
+
+async function runSearch() {
+  const query = $('search-input').value.trim()
+  if (!query) return setStatus('请输入搜索词')
+  const host = $('search-result')
+  host.replaceChildren(el('div', 'empty', '搜索中…'))
+  const scope = currentScope()
+  try {
+    const result = await invoke('POST /v1/search', {
+      query,
+      scope:
+        scope === 'index'
+          ? { type: 'index', roots: (state.indexes ?? []).map((item) => item.roots[0]) }
+          : { type: 'records' },
+      limit: 50,
+    })
+    renderSearchResults(result, query)
+  } catch (error) {
+    host.replaceChildren(el('div', 'empty', `搜索失败：${error.message}`))
+  }
+}
+
+function renderSearchResults(result, query) {
+  const host = $('search-result')
+  host.replaceChildren()
+  const summary = el('div', 'hint')
+  summary.textContent =
+    `${result.items.length} 条结果 · 用时 ${result.tookMs} ms · ${result.note}` +
+    (result.staleCount > 0 ? ` · ${result.staleCount} 条路径已失效` : '')
+  host.append(summary)
+
+  if (result.items.length === 0) {
+    host.append(el('div', 'empty', '没有结果：可扩大范围、重建索引，或换一个说法。'))
+    return
+  }
+
+  for (const item of result.items) {
+    const card = el('div', 'list-card')
+    const head = el('div', 'file-name')
+    head.append(el('span', undefined, item.name))
+    if (item.stale) head.append(el('span', 'tag tag-failed', '文件已移动或删除'))
+    card.append(head)
+    card.append(el('div', 'path-line', item.path))
+    if (item.snippet) card.append(el('div', 'reason-line', `匹配片段：${item.snippet}`))
+    card.append(
+      el(
+        'div',
+        'path-line',
+        `${item.type} · ${item.size} B · ${new Date(item.modifiedAt).toLocaleString()} · 关键词「${query}」`,
+      ),
+    )
+    const actions = el('div', 'row')
+    const reveal = el('button', 'btn btn-sm', '定位')
+    reveal.type = 'button'
+    reveal.disabled = item.stale
+    reveal.addEventListener('click', () => void revealPath(item.path))
+    actions.append(reveal)
+    card.append(actions)
+    host.append(card)
+  }
+}
+
+/* ---------------- 健康检查 ---------------- */
+
+async function checkHealth() {
+  try {
+    const result = await window.folio.invoke('GET /v1/health')
+    const ok = result.status === 200
+    const label = ok ? '正常' : `异常（HTTP ${result.status}）`
+    $('health').textContent = label
+    $('health-bar').textContent = label
+    $('health-dot').style.background = ok ? 'var(--ok)' : 'var(--danger)'
+    $('log').textContent = JSON.stringify(result.body, null, 2)
+  } catch (error) {
+    $('health').textContent = '不可用'
+    $('health-bar').textContent = '不可用'
+    $('health-dot').style.background = 'var(--danger)'
+    $('log').textContent = String(error)
+  }
+}
+
+/* ---------------- 事件绑定 ---------------- */
+
+$('pick-dir').addEventListener('click', addDirectory)
+$('pick-exclude-dir').addEventListener('click', addExcludeDir)
+$('add-keyword').addEventListener('click', () => addExclusion('keywords'))
+$('add-ext').addEventListener('click', () => addExclusion('extensions'))
+$('scan').addEventListener('click', startScan)
+$('pause-scan').addEventListener('click', pauseScan)
+$('resume-scan').addEventListener('click', resumeScan)
+$('cancel-scan').addEventListener('click', cancelScan)
+$('refresh').addEventListener('click', checkHealth)
+$('type-row').addEventListener('change', updateScanButton)
+$('confirm-selected').addEventListener('click', confirmSelected)
+$('exclude-selected').addEventListener('click', excludeSelected)
+$('unconfirm-selected').addEventListener('click', unconfirmSelected)
+$('retarget-selected').addEventListener('click', retargetSelected)
+$('execute-confirmed').addEventListener('click', executeConfirmed)
+$('revert-all').addEventListener('click', () => revertExecution('all'))
+$('revert-recoverable').addEventListener('click', () => revertExecution('recoverableOnly'))
+$('save-rules').addEventListener('click', saveRules)
+$('reload-rules').addEventListener('click', () => void loadRules())
+$('add-exclusion-rule').addEventListener('click', addExclusionRule)
+$('pick-rule-dir').addEventListener('click', pickRuleDirectory)
+$('save-exclusion-rules').addEventListener('click', saveExclusionRules)
+$('exclusion-rule-type').addEventListener('change', () => {
+  $('pick-rule-dir').hidden = currentRuleType() !== 'dir'
+})
+$('save-settings').addEventListener('click', saveAppSettings)
+$('reload-settings').addEventListener('click', () => void loadAppSettings())
+$('save-model-config').addEventListener('click', saveModelConfig)
+$('save-model-key').addEventListener('click', saveModelKey)
+$('clear-model-key').addEventListener('click', clearModelKey)
+$('test-model').addEventListener('click', testModel)
+$('preview-model').addEventListener('click', previewModelPayload)
+$('drawer-close').addEventListener('click', closeDrawer)
+$('refresh-preview').addEventListener('click', () => {
+  if (state.taskId) void loadPreview(state.taskId).catch((error) => setStatus(`刷新失败：${error.message}`))
+})
+$('find-duplicates').addEventListener('click', () => void findDuplicates())
+$('load-more').addEventListener('click', () => void loadMoreProposals())
+$('refresh-records').addEventListener('click', () => void loadRecords())
+
+$('record-tabs').addEventListener('click', (event) => {
+  const target = event.target
+  if (!(target instanceof HTMLElement) || !('status' in target.dataset)) return
+  recordFilter = target.dataset.status ?? ''
+  for (const tab of document.querySelectorAll('#record-tabs .view-tab')) {
+    tab.classList.toggle('is-active', tab === target)
+  }
+  void loadRecords()
+})
+
+$('record-detail-close').addEventListener('click', () => {
+  $('record-detail').hidden = true
+  state.recordDetail = null
+})
+
+$('export-items').addEventListener('click', exportChangeList)
+
+async function exportChangeList() {
+  const detail = state.recordDetail
+  if (!detail) return
+  setStatus('正在生成变更清单…')
+  try {
+    const result = await invoke(`POST /v1/tasks/${detail.task.id}/exports`, { format: 'csv' })
+    if (result.canceled) return setStatus('已取消导出')
+    setStatus(`已导出 ${result.rowCount} 行：${result.path}`)
+  } catch (error) {
+    setStatus(`导出失败：${error.message}`)
+  }
+}
+
+$('record-item-tabs').addEventListener('click', (event) => {
+  const target = event.target
+  if (!(target instanceof HTMLElement) || !('itemStatus' in target.dataset)) return
+  state.recordItemFilter = target.dataset.itemStatus ?? 'all'
+  for (const tab of document.querySelectorAll('#record-item-tabs .view-tab')) {
+    tab.classList.toggle('is-active', tab === target)
+  }
+  renderRecordDetail()
+})
+
+$('search-btn').addEventListener('click', runSearch)
+$('search-input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') void runSearch()
+})
+$('add-index-root').addEventListener('click', addIndexRoot)
+$('refresh-index').addEventListener('click', () => void loadIndexes())
+
+document.querySelectorAll('input[name="search-scope"]').forEach((radio) => {
+  radio.addEventListener('change', () => {
+    $('index-panel').hidden = currentScope() !== 'index'
+    if (currentScope() === 'index') void loadIndexes()
+  })
+})
+
+$('global-search').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') return
+  const query = event.target.value.trim()
+  showPage('search')
+  $('search-input').value = query
+  if (query) void runSearch()
+})
+
+document.querySelectorAll('#nav .nav-item[data-page]').forEach((item) => {
+  item.addEventListener('click', () => showPage(item.dataset.page))
+})
+
+$('view-tabs').addEventListener('click', (event) => {
+  const target = event.target
+  if (!(target instanceof HTMLElement) || !target.dataset.view) return
+  state.view = target.dataset.view
+  renderPreview()
+})
+
+$('exclude-lists').addEventListener('click', (event) => {
+  const target = event.target
+  if (!(target instanceof HTMLButtonElement)) return
+  const { kind, value } = target.dataset
+  if (kind && value !== undefined) removeExclusion(kind, value)
+})
+
+$('dir-list').addEventListener('click', (event) => {
+  const target = event.target
+  if (!(target instanceof HTMLButtonElement)) return
+  const { kind, value } = target.dataset
+  if (kind && value !== undefined) removeExclusion(kind, value)
+})
+
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeDrawer()
+})
+
+/* ---------------- 初始化 ---------------- */
+
+updateScanButton()
+renderDirs()
+renderExclusions()
+updateStepbar()
+void checkHealth()
+void loadRules()
+void loadAppSettings()

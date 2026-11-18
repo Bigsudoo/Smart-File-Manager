@@ -1,0 +1,275 @@
+/**
+ * 同名冲突清单（FR-08、BR-02、DC-06）。
+ *
+ * 覆盖：
+ * - 目标位置已存在同名文件 → 冲突进入清单、建议标 conflict、不能直接确认；
+ * - 同一 targetPath 被两条建议抢占（DC-06）→ 排序靠后的标冲突；
+ * - skipFile / keepBoth 只改建议层，物理层零变更（BR-01）；
+ * - replace 返回 E_FEATURE_DISABLED（BR-03 不允许覆盖既有文件）；
+ * - 冲突目标消失后按文件系统事实消解（DC-07）。
+ */
+
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
+import { openDatabase, type Database } from '../src/domain/db.ts'
+import { TaskService } from '../src/domain/service.ts'
+import { cleanup, fakePolicy, makeTempDir, scanAndWait, snapshotTree, touch } from './helpers.ts'
+
+let workDir: string
+let scanRoot: string
+let db: Database
+let service: TaskService
+
+beforeEach(async () => {
+  workDir = await makeTempDir('folio-conflict-work-')
+  scanRoot = await makeTempDir('folio-conflict-scan-')
+  db = openDatabase(join(workDir, 'folio.db'))
+  service = new TaskService(db, fakePolicy())
+
+  await touch(scanRoot, '实验三.pdf', 'incoming')
+})
+
+afterEach(async () => {
+  db.close()
+  await cleanup(workDir)
+  await cleanup(scanRoot)
+})
+
+async function scannedTask(): Promise<string> {
+  const task = await service.createTask({ rangeRoots: [scanRoot] })
+  const job = await scanAndWait(service, task.id)
+  assert.equal(job.status, 'completed')
+  return task.id
+}
+
+/** 取 实验三.pdf 对应的建议与冲突。 */
+function findProposal(taskId: string): { id: string; targetPath: string } {
+  const proposal = service.listProposals(taskId).items.find((item) => item.fileName === '实验三.pdf')
+  assert.ok(proposal, '扫描结果里应包含 实验三.pdf')
+  return { id: proposal.id, targetPath: proposal.targetPath }
+}
+
+/** 在建议的目标位置放一个已有文件，制造 BR-02 冲突，并完成检测。 */
+async function makeExistingTarget(taskId: string): Promise<{ proposalId: string; conflictId: string }> {
+  const proposal = findProposal(taskId)
+  await touch(join(scanRoot, '实验报告'), '实验三.pdf', 'existing-content')
+  await service.detectConflicts(taskId)
+  const conflict = service
+    .listConflicts(taskId)
+    .items.find((item) => item.proposalId === proposal.id && item.resolved === false)
+  assert.ok(conflict, '应检测出既有同名文件冲突')
+  return { proposalId: proposal.id, conflictId: conflict.id }
+}
+
+describe('DC-06：批次内抢占同一 targetPath', () => {
+  it('扫描后自动把后一条建议标为冲突，另一条保持 pending', async () => {
+    await touch(scanRoot, 'a/同名.pdf', 'first')
+    await touch(scanRoot, 'b/同名.pdf', 'second')
+
+    const taskId = await scannedTask()
+    const page = service.listConflicts(taskId)
+    assert.equal(page.items.length, 1)
+    assert.equal(page.nextCursor, null)
+
+    const conflict = page.items[0]!
+    assert.equal(conflict.existing, null, '批次内抢占没有既有文件')
+    assert.equal(conflict.resolved, false)
+    assert.equal(conflict.strategy, null)
+    assert.equal(conflict.fileName, '同名.pdf')
+
+    const proposals = service.listProposals(taskId).items
+    const conflicted = proposals.find((item) => item.id === conflict.proposalId)
+    assert.equal(conflicted?.status, 'conflict')
+    assert.equal(service.listProposals(taskId).counts.conflict, 1)
+
+    const others = proposals.filter((item) => item.fileName.endsWith('同名.pdf') && item.id !== conflict.proposalId)
+    assert.equal(others.length, 1)
+    assert.equal(others[0]?.status, 'pending')
+  })
+})
+
+describe('BR-02：目标位置已有同名文件', () => {
+  it('检测出冲突并记录既有文件信息，且不写物理层（BR-01）', async () => {
+    const taskId = await scannedTask()
+    await touch(join(scanRoot, '实验报告'), '实验三.pdf', 'existing-content')
+    const before = await snapshotTree(scanRoot)
+
+    const detected = await service.detectConflicts(taskId)
+    assert.equal(detected.created, 1)
+
+    const afterDetect = await snapshotTree(scanRoot)
+    assert.deepEqual(afterDetect, before, '检测冲突只写数据库')
+
+    const proposal = findProposal(taskId)
+    const conflict = service.listConflicts(taskId).items.find((item) => item.proposalId === proposal.id)!
+    assert.ok(conflict)
+    assert.equal(conflict.existing?.size, 'existing-content'.length)
+    assert.equal(conflict.incoming.size, 'incoming'.length)
+    assert.equal(conflict.resolved, false)
+
+    const row = service.listProposals(taskId).items.find((item) => item.id === proposal.id)!
+    assert.equal(row.status, 'conflict')
+    assert.equal(row.conflictId, conflict.id)
+  })
+
+  it('重复检测不会重复创建冲突（幂等）', async () => {
+    const taskId = await scannedTask()
+    await touch(join(scanRoot, '实验报告'), '实验三.pdf', 'existing-content')
+    const first = await service.detectConflicts(taskId)
+    const second = await service.detectConflicts(taskId)
+    assert.equal(first.created, 1)
+    assert.equal(second.created, 0)
+    assert.equal(second.unresolved, 1)
+  })
+
+  it('冲突中的建议不能直接确认（BR-02）', async () => {
+    const taskId = await scannedTask()
+    const { proposalId } = await makeExistingTarget(taskId)
+
+    const patch = service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [proposalId] }])
+    assert.equal(patch.applied, 0)
+    assert.equal(patch.rejected[0]?.code, 'E_NAME_CONFLICT')
+  })
+})
+
+describe('冲突处理策略', () => {
+  it('skipFile：建议标记 excluded，冲突已解决', async () => {
+    const taskId = await scannedTask()
+    const { proposalId, conflictId } = await makeExistingTarget(taskId)
+
+    const resolved = await service.resolveConflict(taskId, conflictId, { strategy: 'skipFile' })
+    assert.equal(resolved.resolved, true)
+    assert.equal(resolved.strategy, 'skipFile')
+
+    const proposal = service.listProposals(taskId).items.find((item) => item.id === proposalId)
+    assert.equal(proposal?.status, 'excluded')
+    assert.equal(proposal?.conflictId, null)
+    assert.equal(service.listProposals(taskId).counts.conflict, 0)
+    assert.equal(service.listProposals(taskId).counts.excluded, 1)
+  })
+
+  it('keepBoth：按 BR-21 生成“原名 (n).扩展名”，建议回到 pending，物理层不变（BR-01）', async () => {
+    const taskId = await scannedTask()
+    const { proposalId, conflictId } = await makeExistingTarget(taskId)
+    const before = await snapshotTree(scanRoot)
+
+    const resolved = await service.resolveConflict(taskId, conflictId, { strategy: 'keepBoth' })
+    assert.equal(resolved.resolved, true)
+    assert.equal(resolved.strategy, 'keepBoth')
+    assert.ok(resolved.targetPath.endsWith('实验三 (1).pdf'), resolved.targetPath)
+
+    const proposal = service.listProposals(taskId).items.find((item) => item.id === proposalId)!
+    assert.equal(proposal.status, 'pending')
+    assert.equal(proposal.targetPath, resolved.targetPath)
+    assert.equal(proposal.conflictId, null)
+    assert.deepEqual(await snapshotTree(scanRoot), before, '处理冲突只写数据库')
+  })
+
+  it('replace：违反 BR-03，返回 E_FEATURE_DISABLED', async () => {
+    const taskId = await scannedTask()
+    const { conflictId } = await makeExistingTarget(taskId)
+
+    await assert.rejects(
+      service.resolveConflict(taskId, conflictId, { strategy: 'replace', confirmReplace: true }),
+      { code: 'E_FEATURE_DISABLED' },
+    )
+  })
+
+  it('已处理的冲突不能重复处理', async () => {
+    const taskId = await scannedTask()
+    const { conflictId } = await makeExistingTarget(taskId)
+    await service.resolveConflict(taskId, conflictId, { strategy: 'skipFile' })
+    await assert.rejects(service.resolveConflict(taskId, conflictId, { strategy: 'skipFile' }), {
+      code: 'E_TASK_STATE_INVALID',
+    })
+  })
+
+  it('未知策略返回 E_INVALID_ARGUMENT', async () => {
+    const taskId = await scannedTask()
+    const { conflictId } = await makeExistingTarget(taskId)
+    await assert.rejects(
+      service.resolveConflict(taskId, conflictId, { strategy: 'nope' as never }),
+      { code: 'E_INVALID_ARGUMENT' },
+    )
+  })
+})
+
+describe('DC-07：冲突目标消失', () => {
+  it('目标文件被删除后，处理冲突按文件系统事实回退为 pending', async () => {
+    const taskId = await scannedTask()
+    const { proposalId, conflictId } = await makeExistingTarget(taskId)
+
+    await rm(join(scanRoot, '实验报告', '实验三.pdf'))
+    const resolved = await service.resolveConflict(taskId, conflictId, { strategy: 'skipFile' })
+    assert.equal(resolved.resolved, true)
+    assert.equal(resolved.strategy, null)
+
+    const proposal = service.listProposals(taskId).items.find((item) => item.id === proposalId)
+    assert.equal(proposal?.status, 'pending')
+    assert.equal(service.listProposals(taskId).counts.conflict, 0)
+  })
+})
+
+describe('资源不存在', () => {
+  it('未知任务与未知冲突都返回 E_TASK_NOT_FOUND', async () => {
+    const taskId = await scannedTask()
+    await assert.rejects(service.resolveConflict(taskId, 'missing-conflict', { strategy: 'skipFile' }), {
+      code: 'E_TASK_NOT_FOUND',
+    })
+    await assert.rejects(service.resolveConflict('missing-task', 'x', { strategy: 'skipFile' }), {
+      code: 'E_TASK_NOT_FOUND',
+    })
+    assert.throws(() => service.listConflicts('missing-task'), { code: 'E_TASK_NOT_FOUND' })
+  })
+})
+
+describe('BR-02：未决冲突阻断执行（错误码带数量）', () => {
+  it('存在未决冲突时 execute 返回 E_NAME_CONFLICT；处理后正常执行', async () => {
+    await touch(scanRoot, '作业一.pdf', 'homework')
+    const taskId = await scannedTask()
+
+    const homework = service.listProposals(taskId).items.find((item) => item.fileName === '作业一.pdf')
+    assert.ok(homework, '扫描结果应包含 作业一.pdf')
+    const patched = service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [homework.id] }])
+    assert.equal(patched.applied, 1)
+
+    const { conflictId } = await makeExistingTarget(taskId)
+
+    await assert.rejects(service.execute(taskId), (error: unknown) => {
+      const value = error as { code?: string; details?: { count?: number } }
+      assert.equal(value.code, 'E_NAME_CONFLICT')
+      assert.equal(value.details?.count, 1, 'details.count 应给出未决冲突数量')
+      return true
+    })
+
+    // 处理完冲突（跳过冲突文件）后，已确认的建议可以正常执行。
+    await service.resolveConflict(taskId, conflictId, { strategy: 'skipFile' })
+    const report = await service.execute(taskId)
+    assert.equal(report.counts.success, 1)
+    assert.equal(report.counts.failed, 0)
+  })
+
+  it('未决冲突按任务统计，不影响其他任务', async () => {
+    await touch(scanRoot, '作业二.pdf', 'homework')
+    const withConflict = await scannedTask()
+    await makeExistingTarget(withConflict)
+
+    // 另一个任务没有任何冲突，应能正常执行（哪怕前一个任务还有未决冲突）。
+    const cleanRoot = await makeTempDir('folio-conflict-clean-')
+    try {
+      await touch(cleanRoot, '笔记一.pdf', 'notes')
+      const clean = await service.createTask({ rangeRoots: [cleanRoot] })
+      await scanAndWait(service, clean.id)
+      const proposal = service.listProposals(clean.id).items.find((item) => item.fileName === '笔记一.pdf')
+      assert.ok(proposal, '扫描结果应包含 笔记一.pdf')
+      service.patchProposals(clean.id, [{ op: 'confirm', proposalIds: [proposal.id] }])
+
+      const report = await service.execute(clean.id)
+      assert.equal(report.counts.success, 1, '其他任务的未决冲突不应阻断本任务')
+    } finally {
+      await cleanup(cleanRoot)
+    }
+  })
+})

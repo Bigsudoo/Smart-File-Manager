@@ -1,0 +1,28 @@
+{
+  "name": "foliomind",
+  "version": "0.2.1-demo",
+  "private": true,
+  "description": "FolioMind - 本地优先的可控式语义文件整理工具",
+  "type": "module",
+  "main": "dist/main/index.js",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "fetch:electron": "node scripts/fetch-electron.mjs",
+    "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.preload.json && node scripts/copy-renderer.mjs && node scripts/copy-worker.mjs",
+    "start": "electron . --no-sandbox --disable-gpu --user-data-dir=.userdata-dev",
+    "start:strict": "electron .",
+    "start:restricted": "electron . --no-sandbox --disable-gpu",
+    "preflight": "node scripts/doctor.mjs",
+    "test": "node --experimental-strip-types test/all.ts",
+    "bench": "node --experimental-strip-types scripts/bench.mjs",
+    "crash-test": "node --experimental-strip-types scripts/crash-test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "electron": "^38.8.6",
+    "typescript": "^5.9.3"
+  }
+}

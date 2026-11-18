@@ -1,0 +1,2129 @@
+openapi: 3.0.3
+info:
+  title: FolioMind 领域接口契约
+  version: 1.0.0
+  description: |
+    FolioMind 的领域服务契约，作为 SRS v1.0 的实现依据（见 docs/srs.md、docs/adr/001-核心架构决策.md）。
+
+    传输绑定：
+    - 默认绑定：Electron IPC。通道名与路径一一对应，例如 POST /v1/tasks/{taskId}/executions
+      对应通道 v1/tasks/{taskId}/executions，请求与响应体结构完全一致。
+    - 测试绑定：本地 HTTP，仅监听 127.0.0.1，随机端口，Bearer 令牌，默认关闭。
+
+    错误语义：所有业务失败一律返回 Problem 对象，code 与 SRS 的硬性规则（BR）对应，
+    HTTP 状态码仅作传输层提示，调用方必须按 code 分支处理。
+
+    状态码约定：
+    - 202 表示长任务已接受，需轮询对应资源获取进度。
+    - 409 表示状态或并发冲突（重试前必须先读状态）。
+    - 422 表示参数通过了结构校验但违反业务规则（如路径越界）。
+  contact:
+    name: FolioMind
+  x-adr: docs/adr/001-核心架构决策.md
+  x-srs: docs/srs.md#v1.0
+
+servers:
+  - url: ipc://folio-main
+    description: Electron IPC 主绑定（通道名 = 路径）
+  - url: http://127.0.0.1:{port}
+    description: 测试绑定，仅监听回环地址
+    variables:
+      port:
+        default: '0'
+        description: 启动时分配的实际端口，默认关闭
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: tasks
+    description: 任务生命周期（授权、查询、历史）
+  - name: scan
+    description: 扫描与解析（FR-05）
+  - name: proposals
+    description: 建议层读写（FR-07）
+  - name: conflicts
+    description: 同名冲突处理（FR-08、BR-02）
+  - name: recovery
+    description: 启动恢复与未决事务核对（FR-18、NFR-R-03）
+  - name: execution
+    description: 执行移动（FR-09、FR-10）
+  - name: revert
+    description: 撤销（FR-11、FR-12、BR-09）
+  - name: search
+    description: 语义检索（FR-13、FR-14）
+  - name: index
+    description: 索引建立与清除（FR-13、FR-17）
+  - name: settings
+    description: 设置与隐私（FR-17、BR-08）
+  - name: system
+    description: 健康检查、版本与系统能力（目录选择器）
+
+paths:
+  /v1/tasks:
+    post:
+      tags: [tasks]
+      operationId: createTask
+      summary: 创建整理任务并登记授权范围（FR-01、FR-02、FR-03）
+      description: |
+        只登记授权范围与排除项，不读取文件内容、不写物理层（BR-01）。
+        返回的 Task.status 为 authorized；此时尚不可执行。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTaskRequest'
+      responses:
+        '201':
+          description: 任务已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+    get:
+      tags: [tasks]
+      operationId: listTasks
+      summary: 查询任务列表（FR-15 历史页）
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/TaskStatus'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 任务分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /v1/tasks/{taskId}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [tasks]
+      operationId: getTask
+      summary: 查询任务详情与统计
+      responses:
+        '200':
+          description: 任务详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/scan:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [scan]
+      operationId: startScan
+      summary: 启动扫描与内容解析（FR-05、FR-06）
+      description: |
+        异步任务，立即返回 202。同一 Task 同时只允许一个扫描作业。
+        扫描期间对文件系统只读（BR-01）；排除项与受保护目录在扫描入口处生效（BR-05、BR-06）。
+      responses:
+        '202':
+          description: 扫描已接受
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanJob'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+    get:
+      tags: [scan]
+      operationId: getScanProgress
+      summary: 查询扫描进度（NFR-P-10 进度 ≥1Hz）
+      responses:
+        '200':
+          description: 扫描进度
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanJob'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/scan/cancel:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [scan]
+      operationId: cancelScan
+      summary: 取消扫描（FR-19）
+      description: 停止发起新的读取；已生成的建议丢弃；不写物理层。
+      responses:
+        '202':
+          description: 已请求取消
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanJob'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/tasks/{taskId}/scan/pause:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [scan]
+      operationId: pauseScan
+      summary: 暂停扫描（FR-19）
+      description: 停止发起新的读取并保留已生成的进度；暂停不是取消，取消走 /scan/cancel。
+      responses:
+        '202':
+          description: 已请求暂停
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanJob'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/tasks/{taskId}/scan/resume:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [scan]
+      operationId: resumeScan
+      summary: 继续扫描（FR-19）
+      responses:
+        '202':
+          description: 已请求继续
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanJob'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/system/pick-directory:
+    post:
+      tags: [system]
+      operationId: pickDirectory
+      summary: 调起系统目录选择器（FR-01、IF-02）
+      description: |
+        主进程调用 Electron `dialog.showOpenDialog`，`properties` 固定为 `['openDirectory']`：
+        只返回用户通过系统对话框选择的绝对路径，不接受手输路径（FR-01）。
+        用户取消对话框时返回 `canceled=true, path=null`，**不视为错误**（IF-02）。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  description: 对话框标题（可选）
+      responses:
+        '200':
+          description: 选择结果（取消时 canceled=true）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectoryPickResult'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/system/reveal:
+    post:
+      tags: [system]
+      operationId: revealPath
+      summary: 在资源管理器中定位文件/目录（FR-14）
+      description: |
+        只做"定位/打开所在文件夹"，不移动、不删除、不打开文件内容；
+        路径不存在时返回 revealed=false，不抛异常。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path:
+                  type: string
+      responses:
+        '200':
+          description: 定位结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevealResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /v1/system/notify:
+    post:
+      tags: [system]
+      operationId: notifyUser
+      summary: 发送系统通知（FR-16）
+      description: |
+        仅在设置 incrementalNotify=toast 时弹系统通知；queueOnly/off 返回 shown=false。
+        通知不阻塞任务，也不改变任何状态。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                body:
+                  type: string
+      responses:
+        '200':
+          description: 是否已展示
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotifyResult'
+
+  /v1/tasks/{taskId}/proposals:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [proposals]
+      operationId: listProposals
+      summary: 读取建议列表（FR-07 预览）
+      description: |
+        支持按视图分组返回同样的数据：group=directory 对应目录树，group=topic 对应主题聚合（D-05）。
+        返回项包含依据（关键词、片段、置信档）与冲突引用。
+      parameters:
+        - name: group
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [directory, topic]
+            default: directory
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ProposalStatus'
+        - name: confidenceTier
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ConfidenceTier'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 建议分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [proposals]
+      operationId: patchProposals
+      summary: 批量修改建议（FR-07）
+      description: |
+        一次请求内可提交多条操作，按数组顺序逐条应用：单条操作内所有目标都通过校验才应用，
+        被拒绝的操作写入 rejected 并附 code，其余操作继续执行（部分成功，不是整批回滚）。
+        任何目标路径都必须位于授权范围内且不在排除项中（BR-04、BR-06），否则该条操作被拒。
+        本接口只改建议层，绝不写物理层（BR-01）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProposalsPatchRequest'
+      responses:
+        '200':
+          description: 修改结果（可能部分被拒）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PatchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
+  /v1/tasks/{taskId}/conflicts:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [conflicts]
+      operationId: listConflicts
+      summary: 读取同名冲突清单（FR-08）
+      responses:
+        '200':
+          description: 冲突分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConflictPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/conflicts/{conflictId}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+      - name: conflictId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [conflicts]
+      operationId: resolveConflict
+      summary: 处理单个冲突（FR-08、BR-02）
+      description: |
+        默认策略为 skipFile。keepBoth 按 BR-21 生成“原名 (n).扩展名”，建议回到 pending 等待确认；
+        skipFile 把建议标记为 excluded，不再参与执行。
+        replace 会覆盖既有文件，违反 BR-03（不删文件、不合并），当前版本一律返回 422 E_FEATURE_DISABLED，
+        待执行器支持“备份改名”后再开放（confirmReplace 为保留字段，暂不生效）。
+        处理只改建议层，不写物理层（BR-01）；目标文件若已消失，按文件系统事实把冲突标记为已解决。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveConflictRequest'
+      responses:
+        '200':
+          description: 处理结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conflict'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
+  /v1/tasks/{taskId}/recovery:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [recovery]
+      operationId: recoverPending
+      summary: 核对未决事务（FR-18、NFR-R-03）
+      description: |
+        启动时按物理层事实核对未决 JournalEntry，结果写回日志；不猜测性恢复（DC-07）。
+        已 committed 但与物理层不符的记录只作为 anomalies 报告，不改写终态。
+      responses:
+        '200':
+          description: 恢复结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryResult'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/duplicates:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [execution]
+      operationId: detectDuplicates
+      summary: 重复文件检测（P1，仅建议）
+      description: |
+        按「大小 → sha256」分组，只返回内容相同的候选组；
+        不移动、不删除、不合并任何文件（BR-03），由用户自行处理。
+      responses:
+        '200':
+          description: 重复候选
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DuplicatePage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/executions:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [execution]
+      operationId: startExecution
+      summary: 执行移动（FR-09、FR-10）
+      description: |
+        只执行 status=confirmed 的建议；每条执行项必须先写 JournalEntry.prepare 再落盘（BR-01、NFR-R-01）。
+        同一 Task 在 executing 状态下再次调用返回 409（BR-10）。
+        默认整批执行；limit 用于超上限拆批（D-03）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartExecutionRequest'
+      responses:
+        '202':
+          description: 执行已接受
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionReport'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+    get:
+      tags: [execution]
+      operationId: listExecutions
+      summary: 查询任务的执行批次与变更清单（FR-10、FR-15 记录页）
+      description: |
+        按批次返回执行结果（成功/失败逐项）及其撤销记录，供记录页展示与就地撤销。
+        撤销状态取 revert_runs；不可恢复项原因来自逐项记录（BR-11）。
+      responses:
+        '200':
+          description: 执行批次列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionBatchPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/executions/{executionId}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+      - name: executionId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [execution]
+      operationId: getExecution
+      summary: 查询执行结果（FR-10、FR-12）
+      responses:
+        '200':
+          description: 执行报告
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionReport'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/executions/{executionId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+      - name: executionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [execution]
+      operationId: retryExecution
+      summary: 只重试失败项（P06）
+      description: |
+        只重试指定批次里 result=failed 且建议仍为 confirmed 的项；成功项不重复执行。
+        重试生成新的批次与新的 execution_items，原失败记录保留。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 10000
+      responses:
+        '202':
+          description: 重试已接受
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionReport'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
+  /v1/tasks/{taskId}/journal:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [execution]
+      operationId: listJournal
+      summary: 读取事务日志（变更清单，NFR-R-01）
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 日志分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JournalPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/exports:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [execution]
+      operationId: exportChangeList
+      summary: 导出变更清单（FR-15）
+      description: |
+        只导出路径、状态、原因与时间，不含文件正文（PM-03）；撤销窗口过期后仍可导出。
+        保存位置由系统「另存为」对话框决定；取消时返回 canceled=true、path=null。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                format:
+                  type: string
+                  enum: [csv, jsonl]
+                  default: csv
+      responses:
+        '200':
+          description: 导出结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportResult'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/tasks/{taskId}/reverts:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [revert]
+      operationId: startRevert
+      summary: 撤销整批执行（FR-11、FR-12）
+      description: |
+        撤销前逐项比对哈希与占用状态（BR-09）；被外部修改或目标被占用的项标记不可恢复，绝不覆盖（BR-09）。
+        超出撤销窗口返回 409（D-02）。同一批次仅允许撤销一次。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartRevertRequest'
+      responses:
+        '202':
+          description: 撤销已接受
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevertReport'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/tasks/{taskId}/reverts/{revertId}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+      - name: revertId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [revert]
+      operationId: getRevert
+      summary: 查询撤销结果（含不可恢复项原因）
+      responses:
+        '200':
+          description: 撤销报告
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevertReport'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/search:
+    post:
+      tags: [search]
+      operationId: search
+      summary: 语义检索（FR-13、FR-14）
+      description: |
+        检索范围只能是已整理记录或已建立索引的授权目录；未索引目录不可检索（FR-13）。
+        结果必须包含匹配片段，供用户核验（FR-14）。本接口不产生任何写入。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequest'
+      responses:
+        '200':
+          description: 检索结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
+  /v1/settings:
+    get:
+      tags: [settings]
+      operationId: getSettings
+      summary: 读取设置（FR-17）
+      responses:
+        '200':
+          description: 当前设置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+    patch:
+      tags: [settings]
+      operationId: patchSettings
+      summary: 修改设置（FR-17、BR-20 ~ BR-27）
+      description: |
+        修改云端模式必须显式携带 cloudConsent，否则返回 403（BR-08、PM-04）。
+        修改受保护目录策略为关闭（ask）时必须携带 confirmRisk=true，否则返回 422（BR-25）。
+        conflictPolicy=rename 时，新检测到的冲突会自动按 BR-21 模板改名解决（只写库）；
+        skip/ask 则保留冲突清单交人工处理。renameTemplate 必须包含 {name}、{n}、{ext}。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingsPatch'
+      responses:
+        '200':
+          description: 修改后的设置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
+  /v1/model/config:
+    get:
+      tags: [model]
+      operationId: getModelConfig
+      summary: 查询模型配置（ADR-004）
+      description: 只返回掩码后的 Key，不返回明文；缺省为 rules（不联网）。
+      responses:
+        '200':
+          description: 模型配置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelConfig'
+    patch:
+      tags: [model]
+      operationId: patchModelConfig
+      summary: 修改模型配置
+      description: |
+        切到云端模式必须同时传 cloudConsent=true（BR-08，否则 403 E_CLOUD_NOT_CONSENTED）；
+        Base URL 只允许 https 或本机 http://localhost（防止明文外发）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelConfigPatch'
+      responses:
+        '200':
+          description: 修改后的配置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelConfig'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/model/key:
+    put:
+      tags: [model]
+      operationId: setModelKey
+      summary: 保存 API Key（加密存储，只返回掩码）
+      description: |
+        Key 使用主进程 safeStorage（Windows DPAPI）加密后落库，数据库与日志中不出现明文；
+        本机安全存储不可用时返回 422 E_FEATURE_DISABLED。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelKeyInput'
+      responses:
+        '200':
+          description: 已保存（返回掩码）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelKeyResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+    delete:
+      tags: [model]
+      operationId: clearModelKey
+      summary: 清除 API Key
+      responses:
+        '204':
+          description: 已清除
+
+  /v1/model/test:
+    post:
+      tags: [model]
+      operationId: testModel
+      summary: 测试模型连接（只发 ping，不发送用户文件）
+      description: 未同意云端时返回 403 E_CLOUD_NOT_CONSENTED（BR-08）；未配置 Key 返回 503 E_MODEL_UNAVAILABLE。
+      responses:
+        '200':
+          description: 测试结果（ok=false 时带 error）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelTestResult'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/model/preview:
+    post:
+      tags: [model]
+      operationId: previewModelPayload
+      summary: 发送预览（BR-08）
+      description: 返回最多 5 条将要发送给模型的文件信息（仅文件名、相对路径与片段，不含正文与绝对路径）。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                taskId:
+                  type: string
+      responses:
+        '200':
+          description: 发送预览
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelPreview'
+
+  /v1/indexes:
+    get:
+      tags: [index]
+      operationId: listIndexes
+      summary: 查询索引状态（FR-13、FR-17）
+      description: 返回已建立的索引及其覆盖目录、文档数、状态；未索引目录不可检索。
+      responses:
+        '200':
+          description: 索引列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexPage'
+    post:
+      tags: [index]
+      operationId: buildIndex
+      summary: 为授权目录建立或重建索引（FR-13、FR-17）
+      description: |
+        只允许为授权范围内的目录建索引；超过 10 万条上限时返回 E_INDEX_LIMIT_EXCEEDED（D-04）。
+        每个授权根建立一条独立索引；同步建立，返回各根的索引状态（IndexPage）。
+        索引只存路径、片段与检索词，不复制文件正文（NFR-S-05）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IndexBuildRequest'
+      responses:
+        '202':
+          description: 建索引已接受（返回各根索引状态）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexPage'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
+  /v1/indexes/{indexId}:
+    parameters:
+      - name: indexId
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [index]
+      operationId: deleteIndex
+      summary: 清除索引（FR-17 数据清除，NFR-S-07）
+      description: 只删除索引数据，不触碰任何用户文件（BR-03）；删除后该范围不可检索。
+      responses:
+        '204':
+          description: 已清除
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: 健康检查（数据库与模型状态）
+      description: 用于启动自检与"模型不可用即降级"的判定（E06）。
+      security: []
+      responses:
+        '200':
+          description: 健康状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: 仅测试用 HTTP 绑定的本地令牌；Electron IPC 绑定不需要该头。
+
+  parameters:
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      schema:
+        type: string
+      description: 任务标识
+
+  responses:
+    BadRequest:
+      description: 请求结构或参数非法（E_INVALID_ARGUMENT）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: 未授权操作（E_CLOUD_NOT_CONSENTED、E_PERMISSION_DENIED）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: 资源不存在（E_TASK_NOT_FOUND）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: 状态或并发冲突（E_TASK_BUSY、E_TASK_STATE_INVALID、E_UNDO_WINDOW_EXPIRED）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    BusinessRuleViolation:
+      description: 违反业务规则（E_PATH_OUT_OF_SCOPE、E_NAME_CONFLICT、E_MODEL_OUTPUT_INVALID 等）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    TaskStatus:
+      type: string
+      description: 任务状态机（SRS 5.4）
+      enum: [draft, authorized, scanning, analyzing, ready, executing, completed, partially_failed, cancelled, reverted]
+
+    ProposalStatus:
+      type: string
+      enum: [pending, confirmed, excluded, conflict]
+
+    ConfidenceTier:
+      type: string
+      description: 置信档（D-01：默认只勾选 high）
+      enum: [high, medium, low]
+
+    ExecutionResult:
+      type: string
+      enum: [success, skipped, failed]
+
+    ErrorCode:
+      type: string
+      description: |
+        业务错误码与 SRS 硬性规则的对应关系：
+        - E_INVALID_ARGUMENT：参数非法（400）
+        - E_UNAUTHORIZED：令牌缺失或无效（401）
+        - E_CLOUD_NOT_CONSENTED：未授权云端（BR-08，403）
+        - E_PERMISSION_DENIED：无文件系统权限（PM-02，403）
+        - E_TASK_NOT_FOUND：任务不存在（404）
+        - E_TASK_BUSY：任务正在执行（BR-10，409）
+        - E_TASK_STATE_INVALID：状态迁移非法（SRS 5.4，409）
+        - E_NAME_CONFLICT：目标同名（BR-02，409）
+        - E_HASH_MISMATCH：复制后哈希校验不一致，已回滚（NFR-R-05，409）
+        - E_UNDO_WINDOW_EXPIRED：超出撤销窗口（D-02，409）
+        - E_UNDO_CONFLICT：撤销目标被占用或内容已变（BR-09，409）
+        - E_FILE_OCCUPIED：文件被占用（NFR-R-06，409）
+        - E_PATH_OUT_OF_SCOPE：目标越出授权范围（BR-04，422）
+        - E_PATH_PROTECTED：命中受保护目录（BR-05，422）
+        - E_PATH_EXCLUDED：命中排除项（BR-06，422）
+        - E_MODEL_OUTPUT_INVALID：模型输出未通过校验（BR-07，422）
+        - E_INDEX_LIMIT_EXCEEDED：索引超过 10 万条（D-04，422）
+        - E_FEATURE_DISABLED：P1 功能未启用（C-05，422）
+        - E_MODEL_UNAVAILABLE：模型不可用，已降级（E06，503）
+        - E_INTERNAL：未预期错误（500）
+      enum:
+        - E_INVALID_ARGUMENT
+        - E_UNAUTHORIZED
+        - E_CLOUD_NOT_CONSENTED
+        - E_PERMISSION_DENIED
+        - E_TASK_NOT_FOUND
+        - E_TASK_BUSY
+        - E_TASK_STATE_INVALID
+        - E_NAME_CONFLICT
+        - E_HASH_MISMATCH
+        - E_UNDO_WINDOW_EXPIRED
+        - E_UNDO_CONFLICT
+        - E_FILE_OCCUPIED
+        - E_PATH_OUT_OF_SCOPE
+        - E_PATH_PROTECTED
+        - E_PATH_EXCLUDED
+        - E_MODEL_OUTPUT_INVALID
+        - E_INDEX_LIMIT_EXCEEDED
+        - E_FEATURE_DISABLED
+        - E_MODEL_UNAVAILABLE
+        - E_INTERNAL
+
+    Problem:
+      type: object
+      required: [code, message, traceId]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: 面向用户的中文说明，不含堆栈与路径敏感信息
+        details:
+          type: object
+          additionalProperties: true
+          description: 结构化上下文（如冲突路径、被拒建议 id）
+        traceId:
+          type: string
+          description: 用于关联日志
+
+    ScopeItem:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+        fileCount:
+          type: integer
+          minimum: 0
+        readable:
+          type: boolean
+
+    Exclusions:
+      type: object
+      properties:
+        dirs:
+          type: array
+          items:
+            type: string
+        keywords:
+          type: array
+          items:
+            type: string
+        extensions:
+          type: array
+          items:
+            type: string
+            description: 不含点的后缀，如 pdf
+
+    CreateTaskRequest:
+      type: object
+      required: [rangeRoots]
+      properties:
+        rangeRoots:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: 绝对路径；必须来自系统目录选择器（FR-01）
+        includeTypes:
+          type: array
+          items:
+            type: string
+            enum: [document, archive, image, video]
+          default: [document, archive, image]
+        exclusions:
+          $ref: '#/components/schemas/Exclusions'
+        protectedDirPolicy:
+          type: string
+          enum: [skip, ask]
+          default: skip
+          description: 受保护目录策略（BR-25），默认整体跳过
+
+    Task:
+      type: object
+      required: [id, status, rangeRoots, createdAt]
+      properties:
+        id:
+          type: string
+        status:
+          $ref: '#/components/schemas/TaskStatus'
+        rangeRoots:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScopeItem'
+        includeTypes:
+          type: array
+          items:
+            type: string
+        exclusions:
+          $ref: '#/components/schemas/Exclusions'
+        stats:
+          type: object
+          properties:
+            filesScanned:
+              type: integer
+            proposalsTotal:
+              type: integer
+            proposalsConfirmed:
+              type: integer
+            executed:
+              type: integer
+            failed:
+              type: integer
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    TaskPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+        nextCursor:
+          type: string
+          nullable: true
+
+    ScanStats:
+      type: object
+      properties:
+        succeeded:
+          type: integer
+        skipped:
+          type: integer
+        failed:
+          type: integer
+
+    ScanJob:
+      type: object
+      required: [scanId, taskId, status]
+      properties:
+        scanId:
+          type: string
+        taskId:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, paused, cancelling, cancelled, completed, failed]
+        phase:
+          type: string
+          enum: [enumerating, hashing, parsing, classifying, finalizing]
+        processed:
+          type: integer
+        total:
+          type: integer
+        currentPath:
+          type: string
+          nullable: true
+        stats:
+          $ref: '#/components/schemas/ScanStats'
+        degradation:
+          type: string
+          nullable: true
+          description: 模型不可用时的降级说明（E06）
+        truncated:
+          type: boolean
+          description: 是否因达到单任务 10 万文件上限而截断（D-04）
+
+    Proposal:
+      type: object
+      required: [id, taskId, fromPath, targetPath, status]
+      properties:
+        id:
+          type: string
+        taskId:
+          type: string
+        fileId:
+          type: string
+        fileName:
+          type: string
+        fileType:
+          type: string
+        size:
+          type: integer
+        modifiedAt:
+          type: string
+          format: date-time
+        fromPath:
+          type: string
+        targetPath:
+          type: string
+        status:
+          $ref: '#/components/schemas/ProposalStatus'
+        confidenceTier:
+          $ref: '#/components/schemas/ConfidenceTier'
+        keywords:
+          type: array
+          items:
+            type: string
+          description: 依据关键词（FR-07 可解释性）
+        snippet:
+          type: string
+          description: 原文片段，≤2 句
+        reason:
+          type: string
+          description: 人类可读的分类理由
+        conflictId:
+          type: string
+          nullable: true
+        topic:
+          type: string
+          nullable: true
+          description: 主题聚合视图的分组键（D-05）
+
+    ProposalCounts:
+      type: object
+      properties:
+        total:
+          type: integer
+        pending:
+          type: integer
+        confirmed:
+          type: integer
+        excluded:
+          type: integer
+        needReview:
+          type: integer
+        conflict:
+          type: integer
+
+    ProposalPage:
+      type: object
+      required: [items, counts]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Proposal'
+        counts:
+          $ref: '#/components/schemas/ProposalCounts'
+        nextCursor:
+          type: string
+          nullable: true
+
+    SetTargetOperation:
+      type: object
+      required: [op, proposalIds, targetPath]
+      properties:
+        op:
+          type: string
+          enum: [setTarget]
+        proposalIds:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        targetPath:
+          type: string
+          description: 目标目录；执行阶段与文件原名拼接成完整路径。若直接传完整文件路径（末段与原文件名一致）也接受
+
+    StatusOperation:
+      type: object
+      description: 确认或取消确认（只影响建议层）
+      required: [op, proposalIds]
+      properties:
+        op:
+          type: string
+          enum: [confirm, unconfirm, exclude]
+        proposalIds:
+          type: array
+          minItems: 1
+          items:
+            type: string
+
+    RenameOperation:
+      type: object
+      description: 智能重命名属于 P1，未启用时返回 E_FEATURE_DISABLED
+      required: [op, proposalIds, template]
+      properties:
+        op:
+          type: string
+          enum: [rename]
+        proposalIds:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        template:
+          type: string
+
+    ProposalsPatchRequest:
+      type: object
+      required: [operations]
+      properties:
+        operations:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            oneOf:
+              - $ref: '#/components/schemas/SetTargetOperation'
+              - $ref: '#/components/schemas/StatusOperation'
+              - $ref: '#/components/schemas/RenameOperation'
+            discriminator:
+              propertyName: op
+              mapping:
+                setTarget: '#/components/schemas/SetTargetOperation'
+                confirm: '#/components/schemas/StatusOperation'
+                unconfirm: '#/components/schemas/StatusOperation'
+                exclude: '#/components/schemas/StatusOperation'
+                rename: '#/components/schemas/RenameOperation'
+
+    PatchRejection:
+      type: object
+      required: [proposalId, code, message]
+      properties:
+        proposalId:
+          type: string
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+
+    PatchResult:
+      type: object
+      required: [applied, rejected, counts]
+      properties:
+        applied:
+          type: integer
+        rejected:
+          type: array
+          items:
+            $ref: '#/components/schemas/PatchRejection'
+        counts:
+          $ref: '#/components/schemas/ProposalCounts'
+
+    Conflict:
+      type: object
+      required: [id, proposalId, targetPath, fileName]
+      properties:
+        id:
+          type: string
+        proposalId:
+          type: string
+        fileName:
+          type: string
+        fromPath:
+          type: string
+        targetPath:
+          type: string
+        existing:
+          type: object
+          properties:
+            size:
+              type: integer
+            modifiedAt:
+              type: string
+              format: date-time
+        incoming:
+          type: object
+          properties:
+            size:
+              type: integer
+            modifiedAt:
+              type: string
+              format: date-time
+        strategy:
+          type: string
+          enum: [keepBoth, skipFile, replace]
+        resolved:
+          type: boolean
+
+    ConflictPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Conflict'
+        nextCursor:
+          type: string
+          nullable: true
+
+    ResolveConflictRequest:
+      type: object
+      required: [strategy]
+      properties:
+        strategy:
+          type: string
+          enum: [keepBoth, skipFile, replace]
+        confirmReplace:
+          type: boolean
+          default: false
+          description: replace 时必须为 true（BR-02）
+
+    StartExecutionRequest:
+      type: object
+      properties:
+        scope:
+          type: string
+          enum: [all, group]
+          default: all
+        groupPath:
+          type: string
+          nullable: true
+          description: scope=group 时的目标目录
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          description: 单批上限（BR-23）；缺省取设置项 maxBatch，服务端再按 maxBatch 收敛
+
+    ExecutionItem:
+      type: object
+      required: [id, proposalId, fromPath, toPath, result]
+      properties:
+        id:
+          type: string
+        proposalId:
+          type: string
+        fromPath:
+          type: string
+        toPath:
+          type: string
+        result:
+          $ref: '#/components/schemas/ExecutionResult'
+        errorCode:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+        finishedAt:
+          type: string
+          format: date-time
+
+    ExecutionCounts:
+      type: object
+      properties:
+        success:
+          type: integer
+        skipped:
+          type: integer
+        failed:
+          type: integer
+        excluded:
+          type: integer
+
+    ExecutionReport:
+      type: object
+      required: [executionId, taskId, status, counts]
+      properties:
+        executionId:
+          type: string
+        taskId:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, completed, partially_failed, failed, cancelled]
+        counts:
+          $ref: '#/components/schemas/ExecutionCounts'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExecutionItem'
+        undoWindowEndsAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: 撤销窗口截止时间（D-02）
+
+    ExecutionBatch:
+      type: object
+      required: [executionId, status, counts, items]
+      properties:
+        executionId:
+          type: string
+        status:
+          type: string
+          enum: [completed, partially_failed]
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        counts:
+          $ref: '#/components/schemas/ExecutionCounts'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExecutionItem'
+        revert:
+          type: object
+          nullable: true
+          description: 该批次的撤销记录；未撤销时为 null
+          properties:
+            revertId:
+              type: string
+            result:
+              type: string
+              enum: [completed, partially_completed, failed]
+            finishedAt:
+              type: string
+              format: date-time
+              nullable: true
+
+    ExecutionBatchPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExecutionBatch'
+
+    JournalEntry:
+      type: object
+      required: [seq, op, state, createdAt]
+      properties:
+        seq:
+          type: integer
+        executionItemId:
+          type: string
+          nullable: true
+        op:
+          type: string
+          enum: [move, rename, copy, verify, deleteSource]
+        fromPath:
+          type: string
+        toPath:
+          type: string
+        state:
+          type: string
+          enum: [prepare, applied, committed, rolledBack]
+        contentHash:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    JournalPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/JournalEntry'
+        nextCursor:
+          type: string
+          nullable: true
+
+    StartRevertRequest:
+      type: object
+      description: 整批撤销，不支持单条选择（FR-11 说明）；必须指定要撤销的执行批次。
+      required: [executionId]
+      properties:
+        executionId:
+          type: string
+        mode:
+          type: string
+          enum: [all, recoverableOnly]
+          default: all
+          description: recoverableOnly 仅撤销可恢复项（FR-12）
+
+    RevertItem:
+      type: object
+      required: [executionItemId, result]
+      properties:
+        executionItemId:
+          type: string
+        fromPath:
+          type: string
+        toPath:
+          type: string
+        result:
+          type: string
+          enum: [reverted, skipped, failed, notRecoverable]
+        reason:
+          type: string
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+
+    RevertReport:
+      type: object
+      required: [revertId, taskId, result]
+      properties:
+        revertId:
+          type: string
+        taskId:
+          type: string
+        result:
+          type: string
+          enum: [queued, running, completed, partially_completed, failed]
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RevertItem'
+
+    SearchRequest:
+      type: object
+      required: [query, scope]
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 200
+        scope:
+          type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              enum: [records, index]
+            roots:
+              type: array
+              items:
+                type: string
+              description: scope.type=index 时的授权目录
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+
+    SearchItem:
+      type: object
+      required: [fileId, name, path]
+      properties:
+        fileId:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        snippet:
+          type: string
+        type:
+          type: string
+        size:
+          type: integer
+        modifiedAt:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+          description: 路径已失效（文件被移动或删除）
+        actions:
+          type: array
+          items:
+            type: string
+            enum: [open, revealInFolder, viewTaskHistory]
+
+    SearchResponse:
+      type: object
+      required: [items, tookMs]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchItem'
+        tookMs:
+          type: integer
+        staleCount:
+          type: integer
+        note:
+          type: string
+          description: 范围说明（如未索引目录不可检索）
+
+    Settings:
+      type: object
+      properties:
+        modelMode:
+          type: string
+          enum: [local, cloud]
+        conflictPolicy:
+          type: string
+          enum: [skip, rename, ask]
+        renameTemplate:
+          type: string
+        undoWindowHours:
+          type: integer
+          minimum: 1
+          maximum: 168
+        maxBatch:
+          type: integer
+          minimum: 100
+          maximum: 10000
+        protectedDirPolicy:
+          type: string
+          enum: [skip, ask]
+        incrementalNotify:
+          type: string
+          enum: [toast, queueOnly, off]
+        logRetentionDays:
+          type: integer
+          minimum: 7
+          maximum: 365
+        exclusionRules:
+          type: array
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum: [dir, keyword, extension]
+              value:
+                type: string
+              enabled:
+                type: boolean
+
+    SettingsPatch:
+      type: object
+      properties:
+        modelMode:
+          type: string
+          enum: [local, cloud]
+        cloudConsent:
+          type: boolean
+          description: 切换到 cloud 时必须为 true（BR-08）
+        conflictPolicy:
+          type: string
+          enum: [skip, rename, ask]
+        renameTemplate:
+          type: string
+        undoWindowHours:
+          type: integer
+          minimum: 1
+          maximum: 168
+        maxBatch:
+          type: integer
+          minimum: 100
+          maximum: 10000
+        protectedDirPolicy:
+          type: string
+          enum: [skip, ask]
+        confirmRisk:
+          type: boolean
+          description: 关闭受保护目录策略时必须为 true（BR-25）
+        incrementalNotify:
+          type: string
+          enum: [toast, queueOnly, off]
+        logRetentionDays:
+          type: integer
+          minimum: 7
+          maximum: 365
+        exclusionRules:
+          type: array
+          description: 长期排除名单（FR-03），整体替换；禁用项不参与扫描与目标校验。
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum: [dir, keyword, extension]
+              value:
+                type: string
+              enabled:
+                type: boolean
+
+    ModelConfig:
+      type: object
+      required: [mode, provider, baseUrl, model, cloudConsent, hasKey, maskedKey]
+      properties:
+        mode:
+          type: string
+          enum: [rules, local, cloud]
+          description: rules=本地规则；local=本机 OpenAI 兼容服务（Ollama/LM Studio）；cloud=云端 API
+        provider:
+          type: string
+          enum: [openai-compatible]
+        baseUrl:
+          type: string
+        model:
+          type: string
+        cloudConsent:
+          type: boolean
+        hasKey:
+          type: boolean
+        maskedKey:
+          type: string
+          nullable: true
+
+    ModelConfigPatch:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [rules, local, cloud]
+        baseUrl:
+          type: string
+        model:
+          type: string
+        cloudConsent:
+          type: boolean
+
+    ModelKeyInput:
+      type: object
+      required: [apiKey]
+      properties:
+        apiKey:
+          type: string
+          minLength: 8
+
+    ModelKeyResult:
+      type: object
+      required: [maskedKey]
+      properties:
+        maskedKey:
+          type: string
+
+    ModelTestResult:
+      type: object
+      required: [ok, latencyMs]
+      properties:
+        ok:
+          type: boolean
+        latencyMs:
+          type: integer
+        error:
+          type: string
+          nullable: true
+
+    ModelPreview:
+      type: object
+      required: [items, note]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              fileName:
+                type: string
+              relPath:
+                type: string
+              fileType:
+                type: string
+              snippet:
+                type: string
+        note:
+          type: string
+
+    ExportResult:
+      type: object
+      required: [canceled, path, fileName, rowCount]
+      properties:
+        canceled:
+          type: boolean
+        path:
+          type: string
+          nullable: true
+          description: 用户选择并写入的文件路径；取消时为 null
+        fileName:
+          type: string
+        rowCount:
+          type: integer
+
+    RecoveryAction:
+      type: object
+      required: [executionItemId, kind, reason]
+      properties:
+        executionItemId:
+          type: string
+        kind:
+          type: string
+          enum: [completed, rolledBack, kept, unknown]
+        reason:
+          type: string
+        action:
+          type: string
+          nullable: true
+
+    RecoveryAnomaly:
+      type: object
+      required: [executionItemId, fromPath, toPath, reason]
+      properties:
+        executionItemId:
+          type: string
+        fromPath:
+          type: string
+        toPath:
+          type: string
+        reason:
+          type: string
+
+    RecoveryResult:
+      type: object
+      required: [scanned, completed, rolledBack, kept, unknown, actions, anomalies]
+      properties:
+        scanned:
+          type: integer
+        completed:
+          type: integer
+        rolledBack:
+          type: integer
+        kept:
+          type: integer
+        unknown:
+          type: integer
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecoveryAction'
+        anomalies:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecoveryAnomaly'
+
+    DirectoryPickResult:
+      type: object
+      required: [canceled]
+      properties:
+        canceled:
+          type: boolean
+          description: 用户是否取消了对话框（取消时 path 为 null，不抛错）
+        path:
+          type: string
+          nullable: true
+          description: 用户选择的绝对路径
+
+    RevealResult:
+      type: object
+      required: [revealed]
+      properties:
+        revealed:
+          type: boolean
+          description: 是否成功唤起资源管理器；路径不存在时为 false
+
+    NotifyResult:
+      type: object
+      required: [shown]
+      properties:
+        shown:
+          type: boolean
+          description: 是否实际展示了系统通知（queueOnly/off 时为 false）
+
+    DuplicateFile:
+      type: object
+      required: [fileId, name, path, modifiedAt]
+      properties:
+        fileId:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        modifiedAt:
+          type: string
+          format: date-time
+
+    DuplicateGroup:
+      type: object
+      required: [size, hash, totalBytes, files]
+      properties:
+        size:
+          type: integer
+        hash:
+          type: string
+        totalBytes:
+          type: integer
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/DuplicateFile'
+
+    DuplicatePage:
+      type: object
+      required: [groups, scannedFiles, hashedFiles, note]
+      properties:
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/DuplicateGroup'
+        scannedFiles:
+          type: integer
+        hashedFiles:
+          type: integer
+        note:
+          type: string
+
+    Health:
+      type: object
+      required: [version, db, model]
+      description: >-
+        健康状态。只报告配置就绪度，不做连通性探测（避免 health 依赖网络），
+        也不返回任何密钥（仅返回 hasKey 布尔值）。
+      properties:
+        version:
+          type: string
+          description: 应用版本（由主进程读取 package.json，领域层不依赖 Electron）
+        db:
+          type: object
+          required: [ok]
+          properties:
+            ok:
+              type: boolean
+            schemaVersion:
+              type: integer
+              description: 实际数据库 schema 版本（PRAGMA user_version）
+        model:
+          type: object
+          required: [mode, status, hasKey]
+          properties:
+            mode:
+              type: string
+              description: 实际模型模式；rules 表示未调用模型，分类由本地规则完成
+              enum: [rules, local, cloud]
+            status:
+              type: string
+              enum: [ready, loading, unavailable]
+            detail:
+              type: string
+              nullable: true
+            hasKey:
+              type: boolean
+              description: 是否已保存模型 API Key（不返回明文或密文）
+
+    IndexInfo:
+      type: object
+      required: [indexId, roots, status]
+      properties:
+        indexId:
+          type: string
+        roots:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [queued, building, ready, failed, deleting]
+        documentCount:
+          type: integer
+        updatedAt:
+          type: string
+          format: date-time
+        error:
+          type: string
+          nullable: true
+
+    IndexPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/IndexInfo'
+
+    IndexBuildRequest:
+      type: object
+      required: [roots]
+      properties:
+        roots:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: 必须是授权范围内的目录（BR-04）
+        rebuild:
+          type: boolean
+          default: false
+          description: true 表示重建已有索引

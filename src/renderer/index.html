@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <title>FolioMind</title>
+    <style>
+      :root {
+        --bg: #f5f6f8;
+        --surface: #ffffff;
+        --surface-2: #f2f4f7;
+        --border: #e4e7ec;
+        --text: #1b2230;
+        --muted: #667085;
+        --faint: #98a2b3;
+        --accent: #2563eb;
+        --accent-weak: #eaf0ff;
+        --accent-strong: #1d4ed8;
+        --ok: #16a34a;
+        --ok-weak: #e8f7ee;
+        --warn: #d97706;
+        --warn-weak: #fdf3e3;
+        --orange: #ea580c;
+        --orange-weak: #fdeee4;
+        --danger: #dc2626;
+        --danger-weak: #fdeaea;
+        --radius-lg: 14px;
+        --radius: 10px;
+        --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
+        --shadow: 0 2px 10px rgba(16, 24, 40, 0.06);
+        --font: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+        --mono: ui-monospace, Consolas, "Cascadia Mono", monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #10141a;
+          --surface: #181d26;
+          --surface-2: #202631;
+          --border: #2a313d;
+          --text: #e6eaf2;
+          --muted: #98a2b3;
+          --faint: #6b7484;
+          --accent: #7aa2ff;
+          --accent-weak: #1d2a44;
+          --accent-strong: #93b4ff;
+          --ok: #4ade80;
+          --ok-weak: #14291c;
+          --warn: #fbbf24;
+          --warn-weak: #2a2110;
+          --orange: #fb923c;
+          --orange-weak: #2c1a10;
+          --danger: #f87171;
+          --danger-weak: #2c1414;
+          --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+          --shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+        }
+      }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        font-family: var(--font);
+        background: var(--bg);
+        color: var(--text);
+        font-size: 13px;
+        -webkit-font-smoothing: antialiased;
+      }
+      button, input, select { font-family: inherit; color: inherit; }
+      button { cursor: pointer; }
+      button:disabled { cursor: not-allowed; opacity: .45; }
+      ::-webkit-scrollbar { width: 10px; height: 10px; }
+      ::-webkit-scrollbar-thumb { background: var(--faint); border-radius: 8px; border: 3px solid transparent; background-clip: padding-box; }
+      ::-webkit-scrollbar-track { background: transparent; }
+
+      /* ---------- 应用骨架 ---------- */
+      .app { display: grid; grid-template-columns: 212px 1fr; min-height: 100vh; }
+
+      .sidebar {
+        background: var(--surface);
+        border-right: 1px solid var(--border);
+        padding: 18px 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        position: sticky;
+        top: 0;
+        height: 100vh;
+      }
+      .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; }
+      .brand-mark {
+        width: 32px; height: 32px; border-radius: 9px;
+        background: linear-gradient(135deg, var(--accent), #7c3aed);
+        color: #fff; font-weight: 700; font-size: 15px;
+        display: grid; place-items: center;
+      }
+      .brand-text strong { display: block; font-size: 14px; letter-spacing: .2px; }
+      .brand-text small { color: var(--muted); font-size: 11px; }
+
+      .nav { display: flex; flex-direction: column; gap: 2px; }
+      .nav-item {
+        display: flex; align-items: center; gap: 10px;
+        width: 100%; padding: 9px 12px; border-radius: 9px;
+        background: transparent; border: 0; color: var(--muted);
+        font-size: 13px; text-align: left;
+      }
+      .nav-item svg { flex: 0 0 16px; }
+      .nav-item:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+      .nav-item.is-active { background: var(--accent-weak); color: var(--accent-strong); font-weight: 600; }
+      .nav-item.is-disabled { color: var(--faint); cursor: not-allowed; }
+      .soon { margin-left: auto; font-size: 10px; border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; color: var(--faint); }
+      .sidebar-foot { margin-top: auto; padding: 10px 8px 0; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; line-height: 1.6; }
+
+      .main { display: flex; flex-direction: column; min-width: 0; }
+      .topbar {
+        position: sticky; top: 0; z-index: 5;
+        display: flex; align-items: center; justify-content: space-between; gap: 16px;
+        padding: 14px 28px;
+        background: color-mix(in srgb, var(--bg) 82%, transparent);
+        backdrop-filter: blur(6px);
+        border-bottom: 1px solid var(--border);
+      }
+      .topbar h1 { font-size: 17px; margin: 0 0 2px; }
+      .topbar p { margin: 0; color: var(--muted); font-size: 12px; }
+      .topbar-right { display: flex; align-items: center; gap: 14px; }
+      .searchbox { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--faint); }
+      .searchbox input { border: 0; background: transparent; outline: none; width: 190px; font-size: 12px; color: var(--muted); }
+
+      .stepbar { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
+      .stepbar .step { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--faint); padding: 4px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); }
+      .stepbar .step.is-active { color: var(--accent-strong); border-color: var(--accent); background: var(--accent-weak); font-weight: 600; }
+      .stepbar .step.is-done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: var(--ok-weak); }
+
+      .content { padding: 22px 28px 26px; max-width: 1160px; width: 100%; }
+      .page { display: flex; flex-direction: column; gap: 18px; }
+
+      .statusbar {
+        margin-top: auto;
+        display: flex; align-items: center; gap: 18px;
+        padding: 10px 28px;
+        border-top: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted); font-size: 12px;
+      }
+      .statusbar strong { color: var(--text); font-weight: 600; }
+      .statusbar .spacer { flex: 1; }
+      .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 5px; }
+
+      /* ---------- 卡片 ---------- */
+      .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); padding: 18px 20px 20px; }
+      .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+      .card-head h2 { font-size: 14px; margin: 0; display: flex; align-items: center; gap: 8px; }
+      .step-chip { font-size: 10px; font-weight: 600; color: var(--accent-strong); background: var(--accent-weak); border-radius: 999px; padding: 2px 8px; letter-spacing: .4px; }
+      .card-head .hint { font-size: 11px; }
+      .hint { color: var(--muted); font-size: 12px; }
+      .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+      .btn { border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 7px 14px; font-size: 12px; color: var(--text); }
+      .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-strong); }
+      .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+      .btn-primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+      .btn-soft { background: var(--accent-weak); border-color: transparent; color: var(--accent-strong); }
+      .btn-danger { border-color: color-mix(in srgb, var(--danger) 45%, transparent); color: var(--danger); }
+      .btn-sm { padding: 4px 10px; font-size: 11px; border-radius: 7px; }
+
+      select, input[type="number"], input[type="text"], input:not([type]) {
+        border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 6px 10px; font-size: 12px; outline: none;
+      }
+      select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
+
+      /* ---------- 目录 / 排除项 ---------- */
+      .chip-list { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
+      .chip { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 8px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); font-family: var(--mono); font-size: 12px; }
+      .chip button { border: 0; background: transparent; color: var(--faint); font-size: 14px; line-height: 1; }
+      .chip button:hover { color: var(--danger); }
+      .chip .btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 11px; padding: 4px 10px; border-radius: 7px; }
+      .chip .btn-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
+      .chips-inline { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+      .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+      .pill button { border: 0; background: transparent; color: var(--faint); padding: 0; font-size: 12px; }
+      .type-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+      .type-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; cursor: pointer; user-select: none; }
+      .type-toggle input { accent-color: var(--accent); }
+      .type-toggle:has(input:checked) { background: var(--accent-weak); border-color: var(--accent); color: var(--accent-strong); font-weight: 600; }
+
+      .exclude-group { margin-top: 12px; }
+      .exclude-group strong { font-size: 11px; color: var(--muted); font-weight: 600; }
+
+      .progress { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin-top: 14px; border: 1px solid var(--border); }
+      .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .25s ease; }
+      .progress.is-indeterminate > div { width: 35%; animation: slide 1.2s ease-in-out infinite; }
+      @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
+
+      /* ---------- 预览 ---------- */
+      .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 0 2px; }
+      .view-tabs { display: inline-flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 2px; }
+      .view-tab { border: 0; background: transparent; padding: 5px 12px; border-radius: 7px; font-size: 12px; color: var(--muted); }
+      .view-tab.is-active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); font-weight: 600; }
+      .count-chip { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
+      .count-chip b { color: var(--text); font-weight: 600; }
+      .spacer { flex: 1; }
+
+      .preview-group { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+      .preview-group:first-of-type { border-top: 0; }
+      .group-title { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--muted); font-family: var(--mono); }
+      .group-title b { color: var(--text); }
+      .group-title input { accent-color: var(--accent); }
+
+      .proposal {
+        display: grid; grid-template-columns: 18px 56px 1fr auto; gap: 12px; align-items: start;
+        padding: 10px 10px; border-radius: 10px; cursor: pointer;
+      }
+      .proposal:hover { background: var(--surface-2); }
+      .proposal input[type="checkbox"] { margin-top: 3px; accent-color: var(--accent); }
+      .tier { font-size: 10px; font-weight: 600; text-align: center; padding: 2px 0; border-radius: 6px; border: 1px solid currentColor; }
+      .tier.high { color: var(--ok); background: var(--ok-weak); }
+      .tier.medium { color: var(--warn); background: var(--warn-weak); }
+      .tier.low { color: var(--faint); background: var(--surface-2); }
+      .file-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .tag { font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid transparent; }
+      .tag-pending { color: var(--muted); background: var(--surface-2); border-color: var(--border); }
+      .tag-confirmed { color: var(--accent-strong); background: var(--accent-weak); }
+      .tag-excluded { color: var(--faint); background: var(--surface-2); }
+      .tag-conflict { color: var(--orange); background: var(--orange-weak); }
+      .tag-success { color: var(--ok); background: var(--ok-weak); }
+      .tag-failed { color: var(--danger); background: var(--danger-weak); }
+      .path-line { margin-top: 4px; font-family: var(--mono); font-size: 11px; color: var(--muted); word-break: break-all; }
+      .path-line .to { color: var(--accent-strong); }
+      .reason-line { margin-top: 4px; font-size: 11px; color: var(--faint); }
+      .row-actions { display: flex; gap: 6px; opacity: 0; transition: opacity .15s; }
+      .proposal:hover .row-actions { opacity: 1; }
+
+      .empty { color: var(--muted); font-size: 12px; padding: 22px 8px; text-align: center; }
+
+      .conflict-item { border: 1px solid color-mix(in srgb, var(--orange) 40%, var(--border)); border-radius: 10px; padding: 10px 12px; margin-top: 8px; background: var(--orange-weak); }
+      .list-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-top: 8px; background: var(--surface-2); }
+      .conflict-item .meta { font-size: 12px; font-family: var(--mono); }
+      .conflict-item .hint { margin-top: 4px; }
+
+      /* ---------- 结果 ---------- */
+      .summary-tiles { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+      .tile { border: 1px solid var(--border); border-radius: 10px; padding: 10px 16px; min-width: 110px; background: var(--surface-2); }
+      .tile b { display: block; font-size: 20px; line-height: 1.2; }
+      .tile span { font-size: 11px; color: var(--muted); }
+      .tile.ok b { color: var(--ok); }
+      .tile.fail b { color: var(--danger); }
+
+      .result-row { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 9px 10px; border-radius: 9px; border-bottom: 1px solid var(--border); font-size: 12px; }
+      .result-row:last-child { border-bottom: 0; }
+      .result-row .path-line { margin-top: 2px; }
+      .status-ok { color: var(--ok); font-weight: 600; }
+      .status-bad { color: var(--danger); font-weight: 600; }
+
+      /* ---------- 设置/规则 ---------- */
+      .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px 20px; margin-top: 6px; }
+      .form-grid label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+      .form-grid label > span { font-weight: 600; color: var(--text); font-size: 12px; }
+      .note { margin-top: 14px; padding: 10px 12px; border-radius: 9px; background: var(--surface-2); border: 1px dashed var(--border); color: var(--muted); font-size: 11px; line-height: 1.7; }
+      pre { white-space: pre-wrap; font-family: var(--mono); font-size: 11px; color: var(--muted); margin: 10px 0 0; }
+
+      /* ---------- 抽屉 / 弹窗 ---------- */
+      .drawer {
+        position: fixed; top: 0; right: 0; bottom: 0; width: 380px; max-width: 86vw;
+        background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--shadow);
+        transform: translateX(100%); transition: transform .18s ease; z-index: 30; display: flex; flex-direction: column;
+      }
+      .drawer.is-open { transform: translateX(0); }
+      .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
+      .drawer-head h3 { margin: 0; font-size: 14px; }
+      .drawer-body { padding: 16px 18px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+      .drawer-body .kv { display: flex; flex-direction: column; gap: 3px; }
+      .drawer-body .kv em { font-style: normal; font-size: 11px; color: var(--faint); }
+      .drawer-body .kv div { font-family: var(--mono); font-size: 11px; word-break: break-all; }
+      .drawer-actions { margin-top: auto; padding: 14px 18px; border-top: 1px solid var(--border); display: flex; gap: 8px; }
+
+      .modal { position: fixed; inset: 0; background: rgba(16, 24, 40, .45); display: flex; align-items: center; justify-content: center; z-index: 40; }
+      .modal-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 20px 22px; width: 92%; max-width: 620px; }
+      .modal-box h3 { margin: 0 0 10px; font-size: 15px; }
+      .modal-box p { font-size: 12px; color: var(--muted); margin: 6px 0; word-break: break-all; }
+      .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+
+      .empty-state { text-align: center; padding: 60px 20px; color: var(--muted); }
+      .empty-state h2 { font-size: 15px; margin: 0 0 6px; color: var(--text); }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">F</div>
+          <div class="brand-text"><strong>FolioMind</strong><small>本地文件整理 · v0.1</small></div>
+        </div>
+        <nav class="nav" id="nav">
+          <button class="nav-item is-active" data-page="organize" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            整理
+          </button>
+          <button class="nav-item" data-page="search" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
+            查找
+          </button>
+          <button class="nav-item" data-page="records" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/></svg>
+            记录
+          </button>
+          <button class="nav-item" data-page="rules" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h4"/><path d="M12 17h8"/><circle cx="10" cy="17" r="2"/></svg>
+            规则
+          </button>
+          <button class="nav-item" data-page="settings" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 0 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 0 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 0 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 0 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg>
+            设置
+          </button>
+        </nav>
+        <div class="sidebar-foot">
+          本地优先 · 不上传全文<br />
+          分类依据可核对 · 变更可撤销
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div>
+            <h1 id="page-title">整理</h1>
+            <p id="page-sub">授权目录 → 扫描 → 预览 → 执行 → 撤销</p>
+          </div>
+          <div class="topbar-right">
+            <ol class="stepbar" id="stepbar">
+              <li class="step is-active">① 授权</li>
+              <li class="step">② 分析</li>
+              <li class="step">③ 预览</li>
+              <li class="step">④ 结果</li>
+            </ol>
+            <div class="searchbox" title="回车进入查找页">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
+              <input id="global-search" placeholder="搜索文件（回车进入查找）" />
+            </div>
+          </div>
+        </header>
+
+        <div class="content" id="content">
+          <section class="page" data-page="organize">
+            <div class="card" id="auth-card">
+              <div class="card-head">
+                <h2><span class="step-chip">STEP 1</span> 选择范围与隐私</h2>
+                <span class="hint">目录只能经系统选择器授权（FR-01）</span>
+              </div>
+
+              <div class="row">
+                <button id="pick-dir" class="btn btn-primary" type="button">选择目录…</button>
+                <span class="hint">支持多目录；扫描与预览阶段不写物理层（BR-01）</span>
+              </div>
+              <ul class="chip-list" id="dir-list"></ul>
+
+              <div style="margin-top: 18px">
+                <div class="hint">文件类型</div>
+                <div class="type-row" id="type-row">
+                  <label class="type-toggle"><input type="checkbox" value="document" checked /> 文档</label>
+                  <label class="type-toggle"><input type="checkbox" value="archive" checked /> 压缩包</label>
+                  <label class="type-toggle"><input type="checkbox" value="image" checked /> 图片</label>
+                  <label class="type-toggle"><input type="checkbox" value="video" /> 视频</label>
+                </div>
+              </div>
+
+              <div style="margin-top: 18px">
+                <div class="hint">排除项（任务级；长期名单在“规则”页）</div>
+                <div class="row" style="margin-top: 8px">
+                  <button id="pick-exclude-dir" class="btn" type="button">添加排除目录…</button>
+                  <input id="exclude-keyword" placeholder="关键词，例如：草稿" />
+                  <button id="add-keyword" class="btn btn-sm" type="button">添加关键词</button>
+                  <input id="exclude-ext" placeholder="后缀，例如：.tmp" />
+                  <button id="add-ext" class="btn btn-sm" type="button">添加后缀</button>
+                </div>
+                <div id="exclude-lists"></div>
+              </div>
+
+              <div class="row" style="margin-top: 20px">
+                <button id="scan" class="btn btn-primary" type="button" disabled>开始扫描</button>
+                <button id="pause-scan" class="btn btn-sm" type="button" hidden>暂停</button>
+                <button id="resume-scan" class="btn btn-sm btn-soft" type="button" hidden>继续</button>
+                <button id="cancel-scan" class="btn btn-sm btn-danger" type="button" hidden>取消扫描</button>
+                <span id="status" class="hint"></span>
+              </div>
+              <div class="progress" id="scan-progress" hidden><div id="scan-progress-bar"></div></div>
+            </div>
+
+            <div class="card" id="preview-card" hidden>
+              <div class="card-head">
+                <h2><span class="step-chip">STEP 3</span> 整理预览</h2>
+                <span id="preview-summary" class="hint"></span>
+              </div>
+              <div class="toolbar">
+                <div class="view-tabs" id="view-tabs">
+                  <button class="view-tab is-active" data-view="directory" type="button">目录树</button>
+                  <button class="view-tab" data-view="topic" type="button">按主题分组</button>
+                </div>
+                <span class="count-chip">待确认 <b id="count-pending">0</b></span>
+                <span class="count-chip">已确认 <b id="count-confirmed">0</b></span>
+                <span class="count-chip">冲突 <b id="count-conflict">0</b></span>
+                <span class="count-chip">需复核 <b id="count-review">0</b></span>
+                <span class="spacer"></span>
+                <button id="refresh-preview" class="btn btn-sm" type="button">刷新</button>
+                <button id="load-more" class="btn btn-sm" type="button" hidden>加载更多</button>
+                <button id="find-duplicates" class="btn btn-sm" type="button">检测重复</button>
+                <button id="confirm-selected" class="btn btn-sm btn-primary" type="button" disabled>确认所选</button>
+                <button id="exclude-selected" class="btn btn-sm" type="button" disabled>排除所选</button>
+                <button id="unconfirm-selected" class="btn btn-sm" type="button" disabled>取消确认</button>
+                <button id="retarget-selected" class="btn btn-sm" type="button" disabled>改目标…</button>
+                <button id="execute-confirmed" class="btn btn-sm btn-primary" type="button" disabled>执行已确认项</button>
+              </div>
+              <p class="hint" style="margin: 8px 0 4px">勾选与确认只改数据库；执行前会再次确认（BR-01、NFR-U-06）。</p>
+              <p id="preview-conflict-note" class="hint" style="margin: 0 0 8px; color: #b45309; font-weight: 600" hidden></p>
+              <div id="preview-groups"></div>
+
+              <div id="conflict-section" hidden>
+                <div class="card-head" style="margin: 18px 0 4px">
+                  <h2>同名冲突</h2>
+                  <span class="hint">默认跳过；保留两份按 BR-21 生成新文件名</span>
+                </div>
+                <div id="conflict-list"></div>
+              </div>
+
+              <div id="duplicate-section" hidden>
+                <div class="card-head" style="margin: 18px 0 4px">
+                  <h2>重复候选</h2>
+                  <span class="hint">只出建议，不会自动删除或合并（BR-03）</span>
+                </div>
+                <div id="duplicate-summary" class="hint"></div>
+                <div id="duplicate-list"></div>
+              </div>
+            </div>
+
+            <div class="card" id="result-card" hidden>
+              <div class="card-head">
+                <h2><span class="step-chip">STEP 4</span> 执行结果</h2>
+                <span id="result-summary" class="hint"></span>
+              </div>
+              <div class="summary-tiles" id="result-tiles"></div>
+              <div id="result-items"></div>
+              <div id="result-conflicts" hidden>
+                <div class="card-head" style="margin: 18px 0 4px">
+                  <h2>同名冲突（未处理）</h2>
+                  <span class="hint">默认跳过；保留两份按 BR-21 生成新文件名</span>
+                </div>
+                <div id="result-conflict-list"></div>
+              </div>
+              <div class="row" style="margin-top: 16px">
+                <button id="retry-failed" class="btn btn-sm" type="button" hidden>重试失败项</button>
+                <button id="revert-all" class="btn btn-danger" type="button" disabled>撤销本次执行</button>
+                <button id="revert-recoverable" class="btn" type="button" disabled>仅撤销可恢复项</button>
+                <span class="hint">撤销前会确认范围；被修改或被占用的项标「不可恢复」，绝不覆盖（BR-09）</span>
+              </div>
+              <div id="revert-summary" class="hint" style="margin-top: 12px"></div>
+              <div id="revert-items"></div>
+            </div>
+          </section>
+
+          <section class="page" data-page="search" hidden>
+            <div class="card">
+              <div class="card-head">
+                <h2>查找</h2>
+                <span class="hint">FR-13 · 自然语言或关键词，结果附路径与匹配片段</span>
+              </div>
+              <div class="row">
+                <input id="search-input" type="text" placeholder="例如：上学期网络实验关于路由的报告" style="flex: 1; min-width: 320px" />
+                <button id="search-btn" class="btn btn-primary" type="button">搜索</button>
+              </div>
+              <div class="row" style="margin-top: 10px">
+                <span class="hint">范围</span>
+                <label class="type-toggle"><input type="radio" name="search-scope" value="records" checked /> 已整理记录</label>
+                <label class="type-toggle"><input type="radio" name="search-scope" value="index" /> 已授权索引目录</label>
+                <span id="scope-note" class="hint"></span>
+              </div>
+
+              <div id="index-panel" hidden>
+                <div class="row" style="margin-top: 10px">
+                  <button id="add-index-root" class="btn btn-sm" type="button">选择目录并建立索引…</button>
+                  <button id="refresh-index" class="btn btn-sm" type="button">刷新索引状态</button>
+                  <span class="hint">未建立索引的目录不可检索（FR-13）</span>
+                </div>
+                <div id="index-list"></div>
+              </div>
+
+              <div id="search-result" style="margin-top: 16px"></div>
+            </div>
+          </section>
+
+          <section class="page" data-page="records" hidden>
+            <div class="card">
+              <div class="card-head">
+                <h2>记录与恢复</h2>
+                <span class="hint">FR-15 · 任务历史、变更清单与就地撤销</span>
+              </div>
+              <div class="toolbar">
+                <div class="view-tabs" id="record-tabs">
+                  <button class="view-tab is-active" data-status="" type="button">全部</button>
+                  <button class="view-tab" data-status="completed" type="button">已完成</button>
+                  <button class="view-tab" data-status="partially_failed" type="button">部分失败</button>
+                  <button class="view-tab" data-status="reverted" type="button">已撤销</button>
+                  <button class="view-tab" data-status="cancelled" type="button">已取消</button>
+                </div>
+                <span class="spacer"></span>
+                <button id="refresh-records" class="btn btn-sm" type="button">刷新</button>
+              </div>
+              <div id="record-list"></div>
+
+              <div id="record-detail" class="card" hidden style="margin-top: 14px">
+                <div class="card-head">
+                  <h2 id="record-detail-title">变更清单</h2>
+                  <div class="row">
+                    <button id="export-items" class="btn btn-sm" type="button">导出 CSV</button>
+                    <button id="record-detail-close" class="btn btn-sm" type="button">关闭</button>
+                  </div>
+                </div>
+                <div class="summary-tiles" id="record-detail-tiles"></div>
+                <div class="toolbar">
+                  <div class="view-tabs" id="record-item-tabs">
+                    <button class="view-tab is-active" data-item-status="" type="button">全部</button>
+                    <button class="view-tab" data-item-status="success" type="button">成功</button>
+                    <button class="view-tab" data-item-status="failed" type="button">失败</button>
+                  </div>
+                  <span class="hint">变更清单直接在软件内查看，不需要先导出</span>
+                </div>
+                <div id="record-items"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="page" data-page="rules" hidden>
+            <div class="card">
+              <div class="card-head">
+                <h2>规则与偏好</h2>
+                <span class="hint">FR-17 · BR-20 ~ BR-27 · 跨任务生效</span>
+              </div>
+              <div class="form-grid">
+                <label><span>冲突策略</span>
+                  <select id="set-conflictPolicy">
+                    <option value="skip">跳过并事后清算（默认）</option>
+                    <option value="rename">自动改名保留两份</option>
+                    <option value="ask">暂停并询问（未接入，等同跳过）</option>
+                  </select>
+                </label>
+                <label><span>撤销窗口（小时，1–168）</span>
+                  <input id="set-undoWindowHours" type="number" min="1" max="168" />
+                </label>
+                <label><span>单批上限（100–10000）</span>
+                  <input id="set-maxBatch" type="number" min="100" max="10000" />
+                </label>
+                <label><span>重命名模板（含 {name}{n}{ext}）</span>
+                  <input id="set-renameTemplate" type="text" />
+                </label>
+                <label><span>受保护目录策略</span>
+                  <select id="set-protectedDirPolicy">
+                    <option value="skip">整体跳过（默认）</option>
+                    <option value="ask" disabled>询问用户（未接入）</option>
+                  </select>
+                </label>
+                <label><span>日志保留（天，7–365）</span>
+                  <input id="set-logRetentionDays" type="number" min="7" max="365" />
+                </label>
+              </div>
+              <div class="row" style="margin-top: 18px">
+                <button id="save-rules" class="btn btn-primary" type="button">保存规则</button>
+                <button id="reload-rules" class="btn" type="button">重新读取</button>
+                <span id="rules-status" class="hint"></span>
+              </div>
+              <div class="note">
+                冲突策略设为「自动改名」时，新检测到的冲突会直接按模板改名，不再进入冲突清单。
+              </div>
+
+              <div class="card-head" style="margin: 20px 0 4px">
+                <h2>长期排除名单</h2>
+                <span class="hint">FR-03 · 跨任务生效；禁用项不参与扫描与目标校验</span>
+              </div>
+              <div class="row">
+                <select id="exclusion-rule-type">
+                  <option value="dir">目录</option>
+                  <option value="keyword">关键词</option>
+                  <option value="extension">后缀</option>
+                </select>
+                <input id="exclusion-rule-value" placeholder="目录路径 / 关键词 / .tmp" style="flex: 1; min-width: 220px" />
+                <button id="pick-rule-dir" class="btn btn-sm" type="button">选择目录…</button>
+                <button id="add-exclusion-rule" class="btn btn-sm btn-primary" type="button">添加</button>
+              </div>
+              <div id="exclusion-rule-list"></div>
+              <div class="row" style="margin-top: 10px">
+                <button id="save-exclusion-rules" class="btn" type="button">保存排除名单</button>
+                <span id="exclusion-status" class="hint"></span>
+              </div>
+            </div>
+          </section>
+
+          <section class="page" data-page="settings" hidden>
+            <div class="card">
+              <div class="card-head">
+                <h2>设置</h2>
+                <span class="hint">模型与通知 · 运行环境</span>
+              </div>
+              <div class="form-grid">
+                <label><span>模型来源</span>
+                  <select id="set-modelProvider">
+                    <option value="rules">本地规则（不联网，默认）</option>
+                    <option value="local">本地模型（Ollama / LM Studio，本机）</option>
+                    <option value="cloud">云端 API（OpenAI 兼容）</option>
+                  </select>
+                </label>
+                <label><span>Base URL</span>
+                  <input id="set-modelBaseUrl" type="text" placeholder="http://127.0.0.1:11434/v1 或 https://api.example.com/v1" />
+                </label>
+                <label><span>模型名</span>
+                  <input id="set-modelName" type="text" placeholder="qwen2.5:7b / gpt-4o-mini" />
+                </label>
+                <label><span>增量提示</span>
+                  <select id="set-incrementalNotify">
+                    <option value="toast">托盘气泡（未接入）</option>
+                    <option value="queueOnly">静默入队（未接入）</option>
+                    <option value="off">关闭</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row" style="margin-top: 12px">
+                <input id="set-modelKeyInput" type="password" placeholder="API Key（本地模型可留空；保存后只显示掩码）" style="flex: 1; min-width: 260px" />
+                <button id="save-model-key" class="btn btn-sm" type="button">保存 Key</button>
+                <button id="clear-model-key" class="btn btn-sm" type="button">清除 Key</button>
+                <span id="model-key-state" class="hint">未配置 Key</span>
+              </div>
+              <div class="row" style="margin-top: 8px">
+                <label class="type-toggle" style="border: 0; padding-left: 0">
+                  <input id="set-cloudConsent" type="checkbox" />
+                  我同意在云端模式下发送文件名与相对路径（BR-08；本地模型不需要）
+                </label>
+              </div>
+              <div class="row" style="margin-top: 12px">
+                <button id="save-model-config" class="btn btn-primary" type="button">保存模型配置</button>
+                <button id="test-model" class="btn" type="button">测试连接</button>
+                <button id="preview-model" class="btn" type="button">查看发送预览</button>
+                <span id="model-status" class="hint"></span>
+              </div>
+              <div class="note">
+                本地模型（Ollama / LM Studio）只允许本机端点（localhost / 127.0.0.1），不经过云端、无需云端同意；
+                云端 API 必须勾选同意，且 Key 由系统安全存储（DPAPI）加密后落库。
+                两种模式都会把文件名、相对路径与最多 800 字正文片段发给该服务；PDF 无片段。
+                失败自动回退规则分类并标「需复核」（E06），发送预览展示的字段与实际请求一致。
+              </div>
+              <div class="row" style="margin-top: 18px">
+                <button id="save-settings" class="btn btn-primary" type="button">保存通知设置</button>
+                <button id="reload-settings" class="btn" type="button">重新读取</button>
+                <span id="settings-status" class="hint"></span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>运行状态</h2>
+                <span class="hint">数据库 / 模型 / 版本</span>
+              </div>
+              <div class="row">
+                <span class="hint">服务：<strong id="health">检测中…</strong></span>
+                <button id="refresh" class="btn btn-sm" type="button">重新检测</button>
+              </div>
+              <pre id="log"></pre>
+            </div>
+          </section>
+        </div>
+
+        <footer class="statusbar">
+          <span><span class="dot" id="health-dot"></span>服务 <strong id="health-bar">检测中…</strong></span>
+          <span>任务 <strong id="task-status">—</strong></span>
+          <span>模型 <strong id="model-bar">本地规则</strong></span>
+          <span class="spacer"></span>
+          <span>本地优先 · 不上传全文</span>
+        </footer>
+      </main>
+    </div>
+
+    <aside class="drawer" id="drawer" hidden>
+      <div class="drawer-head">
+        <h3 id="drawer-title">依据</h3>
+        <button id="drawer-close" class="btn btn-sm" type="button">关闭</button>
+      </div>
+      <div class="drawer-body" id="drawer-body"></div>
+      <div class="drawer-actions" id="drawer-actions"></div>
+    </aside>
+
+    <div id="confirm-modal" class="modal" hidden>
+      <div class="modal-box">
+        <h3 id="confirm-title">确认操作</h3>
+        <div id="confirm-body"></div>
+        <div class="modal-actions">
+          <button id="confirm-cancel" class="btn" type="button">取消</button>
+          <button id="confirm-ok" class="btn btn-primary" type="button">确认</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="./renderer.js"></script>
+  </body>
+</html>
