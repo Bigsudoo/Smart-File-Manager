@@ -59,7 +59,7 @@ pnpm start
 
 ## Demo 发行版（便携版）
 
-**下载**：[FolioMind-demo-win32-x64.zip（130 MB）](https://github.com/Bigsudoo/FolioMind/releases/download/v0.2.1-demo/FolioMind-demo-win32-x64.zip)，解压后双击 **`FolioMind.exe`** 即可。免安装，数据保存在程序目录的 `userdata`（不使用 `%APPDATA%`）；发布说明见 [Releases](https://github.com/Bigsudoo/FolioMind/releases/tag/v0.2.1-demo)。
+**下载**：[FolioMind-demo-win32-x64.zip（约 134 MB）](https://github.com/Bigsudoo/FolioMind/releases/download/v0.2.1-demo/FolioMind-demo-win32-x64.zip)，解压后双击 **`FolioMind.exe`** 即可。免安装，数据保存在程序目录的 `userdata`（不使用 `%APPDATA%`）；发布说明见 [Releases](https://github.com/Bigsudoo/FolioMind/releases/tag/v0.2.1-demo)。
 
 本地构建（产物不入库）：
 
