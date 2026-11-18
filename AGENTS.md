@@ -11,9 +11,9 @@
 | [`docs/adr/001-核心架构决策.md`](docs/adr/001-核心架构决策.md) | Electron / sidecar 模型 / SQLite / 契约绑定 | 涉及技术选型争议时 |
 | [`docs/adr/002-文件移动事务与崩溃恢复协议.md`](docs/adr/002-文件移动事务与崩溃恢复协议.md) | JournalEntry 状态机、同卷/跨卷时序、恢复算法、NFR-R 测试矩阵 | 写文件操作、恢复逻辑、撤销之前 |
 | [`docs/adr/003-路径校验与受保护目录判定.md`](docs/adr/003-路径校验与受保护目录判定.md) | 规范路径、范围匹配、硬/软保护清单、TOCTOU 句柄绑定 | 写扫描、执行、撤销、路径相关逻辑之前 |
-| [`docs/design/信息架构设计资产.md`](docs/design/信息架构设计资产.md) | 页面结构、导航、标签、字段 | 做界面与信息展示时 |
-| [`docs/design/交互原型设计.md`](docs/design/交互原型设计.md) | 页面交互、异常态、快捷键 | 做前端交互时 |
-| [`docs/research/folioMind.md`](docs/research/folioMind.md) | 用户研究原始证据 | 需要判断设计取舍时 |
+
+> 设计原型与用户研究文档（`docs/design/`、`docs/research/`）未随公开仓库分发，仅本地保留；
+> 涉及设计取舍时以 `docs/srs.md` 与 ADR 为准。
 
 规则：**先读 `docs/srs.md` 与 `api/oas.yaml` 再写代码**；引用需求时写编号（如 `FR-09`、`BR-04`），不写"按之前说的"。
 
