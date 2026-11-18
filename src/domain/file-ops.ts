@@ -169,6 +169,8 @@ export class NodeFileOps implements FileOps {
   }
 
   async ensureDir(dir: string): Promise<void> {
+    // 目录已存在时直接返回：某些安全软件会对「对已存在目录调用 mkdir」报 EPERM。
+    if (existsSync(dir)) return
     try {
       await mkdir(dir, { recursive: true })
     } catch (error) {
@@ -206,23 +208,31 @@ export function mapFsError(error: unknown, from: string, to: string): DomainErro
   const code = (error as NodeJS.ErrnoException).code
   switch (code) {
     case 'EEXIST':
-      return new DomainError('E_NAME_CONFLICT', '目标已存在同名文件', { from, to, cause: code })
+      return new DomainError('E_NAME_CONFLICT', `目标已存在同名文件：${to}`, { from, to, cause: code })
     case 'EPERM':
       // Windows 上 EPERM 很少真的是"同名"，更常见于杀软/策略/沙箱拦截写入。
       return new DomainError(
         'E_PERMISSION_DENIED',
-        '没有写入权限（可能被杀毒软件、系统策略或受限运行环境拦截）',
+        `系统拒绝写入：${to}（${code}，可能被杀毒软件、系统策略或受限运行环境拦截）`,
         { from, to, cause: code },
       )
     case 'EBUSY':
     case 'EACCES':
-      return new DomainError('E_PERMISSION_DENIED', '文件被占用或无访问权限', { from, to, cause: code })
+      return new DomainError('E_PERMISSION_DENIED', `文件被占用或无访问权限：${from} → ${to}（${code}）`, {
+        from,
+        to,
+        cause: code,
+      })
     case 'ENOSPC':
-      return new DomainError('E_INTERNAL', '磁盘空间不足', { from, to, cause: code })
+      return new DomainError('E_INTERNAL', `磁盘空间不足：${to}`, { from, to, cause: code })
     case 'ENOENT':
-      return new DomainError('E_TASK_STATE_INVALID', '文件或目录不存在', { from, to, cause: code })
+      return new DomainError('E_TASK_STATE_INVALID', `文件或目录不存在：${from} → ${to}`, { from, to, cause: code })
     default:
-      return new DomainError('E_INTERNAL', '文件操作失败', { from, to, cause: code ?? String(error) })
+      return new DomainError('E_INTERNAL', `文件操作失败：${from} → ${to}（${code ?? String(error)}）`, {
+        from,
+        to,
+        cause: code ?? String(error),
+      })
   }
 }
 
