@@ -27,3 +27,17 @@ coverage/
 *.swp
 Thumbs.db
 desktop.ini
+
+# 打包与运行数据（不进入版本库；可执行文件走 GitHub Releases）
+release/
+userdata/
+.userdata-*/
+.release-test/
+launcher-error.log
+diag.log
+verbose.log
+run.log
+
+# 课程作业提交物（仅本地保留）
+prototype/
+prototype.zip
