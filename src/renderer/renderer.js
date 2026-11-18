@@ -435,9 +435,10 @@ function updatePreviewToolbar() {
   const unresolved = state.conflicts.filter((item) => !item.resolved).length
   const conflictNote = $('preview-conflict-note')
   if (conflictNote) {
-    conflictNote.hidden = unresolved === 0
+    const showConflict = state.filter === 'all' || state.filter === 'conflict'
+    conflictNote.hidden = unresolved === 0 || !showConflict
     conflictNote.textContent =
-      unresolved > 0
+      unresolved > 0 && showConflict
         ? `未决冲突 ${unresolved} 条：请先在下方冲突清单处理（跳过 / 保留两份），处理完才能执行。`
         : ''
   }
@@ -681,10 +682,14 @@ function renderPreview() {
       const groupCheck = document.createElement('input')
       groupCheck.type = 'checkbox'
       groupCheck.title = '全选本组待确认项'
+      const pendingItems = items.filter((item) => item.status === 'pending')
+      const selectedCount = pendingItems.filter((item) => state.selected.has(item.id)).length
+      groupCheck.checked = pendingItems.length > 0 && selectedCount === pendingItems.length
+      groupCheck.indeterminate = selectedCount > 0 && selectedCount < pendingItems.length
+      groupCheck.disabled = pendingItems.length === 0
       groupCheck.addEventListener('click', (event) => event.stopPropagation())
       groupCheck.addEventListener('change', () => {
-        for (const item of items) {
-          if (item.status !== 'pending') continue
+        for (const item of pendingItems) {
           if (groupCheck.checked) state.selected.add(item.id)
           else state.selected.delete(item.id)
         }
@@ -717,8 +722,10 @@ function renderConflicts() {
   const host = $('conflict-list')
   host.replaceChildren()
   const items = state.conflicts.filter((item) => !item.resolved)
-  section.hidden = items.length === 0
-  if (items.length === 0) return
+  // 冲突清单只在「全部」或「冲突」筛选下显示；点待确认/已确认时不应混入冲突内容。
+  const visible = state.filter === 'all' || state.filter === 'conflict'
+  section.hidden = items.length === 0 || !visible
+  if (items.length === 0 || !visible) return
 
   for (const conflict of items) {
     const card = el('div', 'conflict-item')
