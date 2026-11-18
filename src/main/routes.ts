@@ -171,6 +171,13 @@ export const ROUTES: Route[] = [
   },
   {
     method: 'POST',
+    path: '/v1/tasks/{taskId}/conflicts',
+    operationId: 'detectConflicts',
+    status: 200,
+    handle: (service, ctx) => service.detectConflicts(ctx.params.taskId!),
+  },
+  {
+    method: 'POST',
     path: '/v1/tasks/{taskId}/conflicts/{conflictId}',
     operationId: 'resolveConflict',
     status: 200,
