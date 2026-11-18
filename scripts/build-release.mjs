@@ -149,10 +149,17 @@ async function main() {
   console.log('4/5 生成双击启动器（FolioMind.exe）…')
   const launcherSource = join(outDir, 'Launcher.cs')
   await writeFile(launcherSource, LAUNCHER_SOURCE, 'utf8')
+  const appIcon = join(outDir, 'app.ico')
+  // 启动器默认没有图标；从 Electron 运行时提取图标嵌入，避免显示空白/通用图标。
+  const iconScript = `Add-Type -AssemblyName System.Drawing; $i=[System.Drawing.Icon]::ExtractAssociatedIcon('${coreExe}'); if ($i) { $s=[System.IO.File]::Create('${appIcon}'); $i.Save($s); $s.Close() }`
+  const iconResult = spawnSync('powershell', ['-NoProfile', '-Command', iconScript], { encoding: 'utf8' })
+  const iconArgs = iconResult.status === 0 && existsSync(appIcon) ? [`/win32icon:${appIcon}`] : []
+  if (iconArgs.length === 0) console.warn('   未能提取图标，启动器将使用默认图标')
+
   const csc = findCsc()
   let launcherBuilt = false
   if (csc) {
-    const compile = spawnSync(csc, ['/nologo', '/target:winexe', `/out:${appExe}`, launcherSource], {
+    const compile = spawnSync(csc, ['/nologo', '/target:winexe', ...iconArgs, `/out:${appExe}`, launcherSource], {
       encoding: 'utf8',
     })
     launcherBuilt = compile.status === 0 && existsSync(appExe)
