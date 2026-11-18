@@ -196,7 +196,9 @@
       .view-tabs { display: inline-flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 2px; }
       .view-tab { border: 0; background: transparent; padding: 5px 12px; border-radius: 7px; font-size: 12px; color: var(--muted); }
       .view-tab.is-active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); font-weight: 600; }
-      .count-chip { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
+      .count-chip { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer; user-select: none; }
+      .count-chip:hover { border-color: var(--accent); }
+      .count-chip.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); }
       .count-chip b { color: var(--text); font-weight: 600; }
       .spacer { flex: 1; }
 
@@ -394,10 +396,10 @@
                   <button class="view-tab is-active" data-view="directory" type="button">目录树</button>
                   <button class="view-tab" data-view="topic" type="button">按主题分组</button>
                 </div>
-                <span class="count-chip">待确认 <b id="count-pending">0</b></span>
-                <span class="count-chip">已确认 <b id="count-confirmed">0</b></span>
-                <span class="count-chip">冲突 <b id="count-conflict">0</b></span>
-                <span class="count-chip">需复核 <b id="count-review">0</b></span>
+                <span class="count-chip" data-filter="pending" role="button" tabindex="0" title="只看待确认">待确认 <b id="count-pending">0</b></span>
+                <span class="count-chip" data-filter="confirmed" role="button" tabindex="0" title="只看已确认">已确认 <b id="count-confirmed">0</b></span>
+                <span class="count-chip" data-filter="conflict" role="button" tabindex="0" title="只看冲突">冲突 <b id="count-conflict">0</b></span>
+                <span class="count-chip" data-filter="review" role="button" tabindex="0" title="只看需复核">需复核 <b id="count-review">0</b></span>
                 <span class="spacer"></span>
                 <button id="refresh-preview" class="btn btn-sm" type="button">刷新</button>
                 <button id="load-more" class="btn btn-sm" type="button" hidden>加载更多</button>
