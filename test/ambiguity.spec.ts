@@ -1,0 +1,173 @@
+/**
+ * 歧义闸门与模型结果缓存（P0）。
+ *
+ * 依据：ADR-005（模型只做语义）、BR-07（输出校验）、BR-08（只发相对路径）、E06（失败降级）。
+ * 覆盖：
+ * - 只把歧义文件交给模型（非歧义 0 请求）；
+ * - 缓存命中不重复请求（键 = 模型输入摘要，含文件名/路径/片段/模型身份）；
+ * - 改名后缓存失效（同内容不同文件名必须重判）；
+ * - 模型失败时任务仍完成，回退规则分类。
+ */
+
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { dirname, join } from 'node:path'
+import { openDatabase, type Database } from '../src/domain/db.ts'
+import { TaskService } from '../src/domain/service.ts'
+import type { ModelFilePayload, ModelSuggestion, OpenAIClient } from '../src/domain/model.ts'
+import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
+
+let workDir: string
+let scanRoot: string
+let db: Database
+
+interface Recorder {
+  calls: ModelFilePayload[][]
+  factory: (config: { baseUrl: string; model: string; apiKey: string }) => Pick<OpenAIClient, 'test' | 'classify'>
+}
+
+function recorder(
+  handler?: (files: ModelFilePayload[]) => ModelSuggestion[] | Promise<ModelSuggestion[]>,
+): Recorder {
+  const calls: ModelFilePayload[][] = []
+  return {
+    calls,
+    factory: () => ({
+      async test() {
+        return { ok: true, latencyMs: 1, error: null }
+      },
+      async classify(files) {
+        calls.push(files)
+        if (handler) return handler(files)
+        return files.map((file) => ({
+          subdir: '笔记',
+          topic: '笔记',
+          keywords: ['模型'],
+          confidenceTier: 'medium' as const,
+          reason: `模型判断：${file.fileName}`,
+        }))
+      },
+    }),
+  }
+}
+
+async function newService(factory: Recorder['factory']): Promise<TaskService> {
+  const service = new TaskService(db, fakePolicy(), undefined, undefined, undefined, factory)
+  service.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'fake-model' })
+  return service
+}
+
+async function scanNewTask(service: TaskService): Promise<string> {
+  const task = await service.createTask({ rangeRoots: [scanRoot] })
+  const job = await scanAndWait(service, task.id)
+  assert.equal(job.status, 'completed')
+  return task.id
+}
+
+function proposalOf(service: TaskService, taskId: string, fileName: string) {
+  const item = service.listProposals(taskId).items.find((proposal) => proposal.fileName === fileName)
+  assert.ok(item, `扫描结果应包含 ${fileName}`)
+  return item
+}
+
+beforeEach(async () => {
+  workDir = await makeTempDir('folio-ambiguity-work-')
+  scanRoot = await makeTempDir('folio-ambiguity-scan-')
+  db = openDatabase(join(workDir, 'folio.db'))
+
+  // 非歧义：唯一命中「实验」+ 正文证据 → high
+  await touch(scanRoot, '实验记录.txt', '本实验完成了数据采集与结论整理')
+  // 歧义：未命中任何规则
+  await touch(scanRoot, '苹果.txt', '水果的营养价值')
+})
+
+afterEach(async () => {
+  db.close()
+  await cleanup(workDir)
+  await cleanup(scanRoot)
+})
+
+describe('歧义闸门：只送歧义子集', () => {
+  it('非歧义文件不发请求，模型只收到未命中的文件', async () => {
+    const rec = recorder()
+    const service = await newService(rec.factory)
+    const taskId = await scanNewTask(service)
+
+    assert.equal(rec.calls.length, 1, '只应发起一次模型请求')
+    assert.deepEqual(
+      rec.calls[0]!.map((file) => file.fileName),
+      ['苹果.txt'],
+      '非歧义文件不得进入模型请求',
+    )
+    assert.equal(rec.calls[0]![0]!.relPath, '苹果.txt', '只发相对路径（BR-08）')
+
+    const apple = proposalOf(service, taskId, '苹果.txt')
+    assert.ok(dirname(apple.targetPath).endsWith('笔记'), '模型结果应进入建议层')
+    assert.equal(apple.confidenceTier, 'medium')
+
+    const experiment = proposalOf(service, taskId, '实验记录.txt')
+    assert.ok(dirname(experiment.targetPath).endsWith('实验报告'), '非歧义文件保持本地规则结果')
+    assert.equal(experiment.confidenceTier, 'high')
+  })
+
+  it('全部非歧义时零模型请求', async () => {
+    await cleanup(scanRoot)
+    scanRoot = await makeTempDir('folio-ambiguity-clean-')
+    await touch(scanRoot, '实验记录.txt', '本实验完成了数据采集')
+
+    const rec = recorder()
+    const service = await newService(rec.factory)
+    await scanNewTask(service)
+    assert.equal(rec.calls.length, 0, '没有歧义文件时不应调用模型')
+  })
+})
+
+describe('模型结果缓存：键 = 模型输入摘要', () => {
+  it('同一任务内容二次扫描命中缓存，不重复请求', async () => {
+    const rec = recorder()
+    const service = await newService(rec.factory)
+
+    const first = await scanNewTask(service)
+    assert.equal(rec.calls.length, 1)
+
+    const second = await scanNewTask(service)
+    assert.equal(rec.calls.length, 1, '第二次扫描应命中缓存')
+
+    const apple = proposalOf(service, second, '苹果.txt')
+    assert.ok(dirname(apple.targetPath).endsWith('笔记'), '缓存结果仍进入建议层')
+    assert.equal(apple.confidenceTier, 'medium')
+    assert.ok(first)
+  })
+
+  it('同内容不同文件名不命中缓存（文件名是模型输入）', async () => {
+    const rec = recorder()
+    const service = await newService(rec.factory)
+    await scanNewTask(service)
+    assert.equal(rec.calls.length, 1)
+
+    await touch(scanRoot, '苹果副本.txt', '水果的营养价值')
+    await scanNewTask(service)
+
+    assert.equal(rec.calls.length, 2, '改名后必须重新判定')
+    assert.deepEqual(
+      rec.calls[1]!.map((file) => file.fileName),
+      ['苹果副本.txt'],
+    )
+  })
+})
+
+describe('E06：模型失败不阻塞扫描', () => {
+  it('请求抛错时任务完成，歧义文件回退规则分类', async () => {
+    const rec = recorder(() => {
+      throw new Error('provider down')
+    })
+    const service = await newService(rec.factory)
+    const taskId = await scanNewTask(service)
+
+    assert.equal(rec.calls.length, 1)
+    const apple = proposalOf(service, taskId, '苹果.txt')
+    assert.ok(dirname(apple.targetPath).endsWith('未归类'), '失败时回退规则分类')
+    assert.equal(apple.confidenceTier, 'low')
+    assert.equal(service.getTask(taskId).status, 'ready', '任务不得因模型失败而失败')
+  })
+})

@@ -1,0 +1,277 @@
+/**
+ * 云端模型 Provider（ADR-004）。
+ *
+ * 覆盖：
+ * - 默认 rules、不联网；
+ * - 切云端必须带 cloudConsent（BR-08）；
+ * - Key 加密落库、只返回掩码，数据库里不出现明文；
+ * - 测试连接只发 ping；发送预览只含文件名/相对路径/片段；
+ * - 扫描时的模型增强与失败降级（E06）。
+ */
+
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { openDatabase, type Database } from '../src/domain/db.ts'
+import { DomainError } from '../src/domain/errors.ts'
+import { ModelRequestError, parseSuggestions } from '../src/domain/model.ts'
+import type { ModelFilePayload, ModelSuggestion, SecretStore } from '../src/domain/model.ts'
+import { TaskService } from '../src/domain/service.ts'
+import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
+
+const fakeSecrets: SecretStore = {
+  available: () => true,
+  encrypt: (plain) => `enc:${plain}`,
+  decrypt: (cipher) => cipher.replace(/^enc:/, ''),
+}
+
+const unavailableSecrets: SecretStore = {
+  available: () => false,
+  encrypt: () => {
+    throw new Error('不可用')
+  },
+  decrypt: () => {
+    throw new Error('不可用')
+  },
+}
+
+interface FakeState {
+  configs: Array<{ baseUrl: string; model: string; apiKey: string }>
+  ok: boolean
+  throwOnClassify: boolean
+}
+
+interface FakeProvider {
+  test(): Promise<{ ok: boolean; latencyMs: number; error: string | null }>
+  classify(files: ModelFilePayload[]): Promise<ModelSuggestion[]>
+}
+
+function fakeProvider(): { state: FakeState; create: (config: { baseUrl: string; model: string; apiKey: string }) => FakeProvider } {
+  const state: FakeState = { configs: [], ok: true, throwOnClassify: false }
+  const provider: FakeProvider = {
+    test: async () => ({ ok: state.ok, latencyMs: 7, error: state.ok ? null : 'HTTP 401' }),
+    classify: async (files) => {
+      if (state.throwOnClassify) throw new ModelRequestError('网络不可达', 'network')
+      return files.map(() => ({
+        subdir: '课件',
+        topic: '课件',
+        keywords: ['模型'],
+        confidenceTier: 'high' as const,
+        reason: '模型判断为课件',
+      }))
+    },
+  }
+  return {
+    state,
+    create: (config) => {
+      state.configs.push(config)
+      return provider
+    },
+  }
+}
+
+let workDir: string
+let db: Database
+let service: TaskService
+
+beforeEach(async () => {
+  workDir = await makeTempDir('folio-model-work-')
+  db = openDatabase(join(workDir, 'folio.db'))
+  service = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets)
+})
+
+afterEach(async () => {
+  db.close()
+  await cleanup(workDir)
+})
+
+describe('模型配置', () => {
+  it('默认 rules，不返回密钥', () => {
+    const config = service.getModelConfig()
+    assert.equal(config.mode, 'rules')
+    assert.equal(config.cloudConsent, false)
+    assert.equal(config.hasKey, false)
+    assert.equal(config.maskedKey, null)
+  })
+
+  it('切云端没有 cloudConsent 时返回 E_CLOUD_NOT_CONSENTED（BR-08）', () => {
+    assert.throws(() => service.patchModelConfig({ mode: 'cloud' }), { code: 'E_CLOUD_NOT_CONSENTED' })
+  })
+
+  it('只接受 https 或本机 http', () => {
+    assert.throws(
+      () => service.patchModelConfig({ mode: 'cloud', cloudConsent: true, baseUrl: 'http://example.com/v1' }),
+      { code: 'E_INVALID_ARGUMENT' },
+    )
+    const saved = service.patchModelConfig({
+      mode: 'cloud',
+      cloudConsent: true,
+      baseUrl: 'https://api.example.com/v1',
+      model: 'demo-model',
+    })
+    assert.equal(saved.mode, 'cloud')
+    assert.equal(saved.baseUrl, 'https://api.example.com/v1')
+  })
+
+  it('本地模型模式不需要云端同意，且只接受本机地址', () => {
+    assert.throws(
+      () => service.patchModelConfig({ mode: 'local', baseUrl: 'https://api.example.com/v1', model: 'm' }),
+      { code: 'E_INVALID_ARGUMENT' },
+    )
+    const saved = service.patchModelConfig({
+      mode: 'local',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      model: 'qwen2.5:7b',
+    })
+    assert.equal(saved.mode, 'local')
+    assert.equal(saved.baseUrl, 'http://127.0.0.1:11434/v1')
+  })
+})
+
+describe('本地模型（Ollama / LM Studio，localhost）', () => {
+  it('测试连接不需要 Key / cloudConsent', async () => {
+    const fake = fakeProvider()
+    const withModel = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets, fake.create)
+    withModel.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' })
+    const result = await withModel.testModel()
+    assert.equal(result.ok, true)
+    assert.equal(fake.state.configs[0]?.apiKey, 'local')
+  })
+
+  it('扫描时无需 Key 即可参与分类', async () => {
+    const root = await makeTempDir('folio-model-local-')
+    try {
+      await touch(root, '随便.pdf', 'x')
+      const fake = fakeProvider()
+      const withModel = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets, fake.create)
+      withModel.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' })
+      const task = await withModel.createTask({ rangeRoots: [root] })
+      await scanAndWait(withModel, task.id)
+      const proposals = withModel.listProposals(task.id).items
+      assert.equal(proposals.length, 1)
+      assert.ok(proposals[0]?.reason.includes('模型建议'))
+    } finally {
+      await cleanup(root)
+    }
+  })
+})
+
+describe('API Key 安全存储', () => {
+  it('安全存储不可用时拒绝保存', () => {
+    const guarded = new TaskService(db, fakePolicy(), undefined, undefined, unavailableSecrets)
+    assert.throws(() => guarded.setModelKey('sk-123456789'), { code: 'E_FEATURE_DISABLED' })
+  })
+
+  it('只返回掩码，数据库里是密文', () => {
+    const result = service.setModelKey('sk-abcdef123456')
+    assert.equal(result.maskedKey, '••••3456')
+    assert.equal(service.getModelConfig().hasKey, true)
+    assert.equal(service.getModelConfig().maskedKey, '••••3456')
+
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'model_api_key'").get() as { value: string }
+    assert.notEqual(row.value, 'sk-abcdef123456')
+    assert.ok(row.value.startsWith('enc:'))
+
+    service.clearModelKey()
+    assert.equal(service.getModelConfig().hasKey, false)
+  })
+})
+
+describe('测试连接与发送预览', () => {
+  it('默认规则模式下测试连接会明确提示未启用模型', async () => {
+    await assert.rejects(service.testModel(), (error: unknown) => {
+      return error instanceof DomainError && error.code === 'E_FEATURE_DISABLED'
+    })
+  })
+
+  it('测试连接使用当前配置与解密后的 Key', async () => {
+    const fake = fakeProvider()
+    const withModel = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets, fake.create)
+    withModel.patchModelConfig({ mode: 'cloud', cloudConsent: true, baseUrl: 'https://api.test/v1', model: 'm1' })
+    withModel.setModelKey('sk-test-123456')
+    const result = await withModel.testModel()
+    assert.equal(result.ok, true)
+    assert.equal(fake.state.configs[0]?.apiKey, 'sk-test-123456')
+    assert.equal(fake.state.configs[0]?.baseUrl, 'https://api.test/v1')
+  })
+
+  it('发送预览只包含文件名、相对路径、类型与片段', async () => {
+    assert.deepEqual(service.previewModelPayload().items, [])
+
+    const root = await makeTempDir('folio-model-preview-')
+    try {
+      await touch(root, '笔记.md', '内容')
+      const task = await service.createTask({ rangeRoots: [root] })
+      await scanAndWait(service, task.id)
+      const preview = service.previewModelPayload(task.id)
+      assert.equal(preview.items.length, 1)
+      assert.equal(preview.items[0]?.fileName, '笔记.md')
+      assert.ok(!preview.items[0]?.relPath.includes(root), '相对路径不能泄漏绝对路径')
+      assert.match(preview.items[0]?.snippet ?? '', /内容/, '正文片段会随发送预览展示（BR-08）')
+      assert.match(preview.note, /片段/)
+    } finally {
+      await cleanup(root)
+    }
+  })
+})
+
+describe('扫描时的模型增强与降级（E06）', () => {
+  it('启用云端后建议来自模型；模型失败时回退规则分类', async () => {
+    const root = await makeTempDir('folio-model-root-')
+    try {
+      await touch(root, '随便一个文件.pdf', 'pdf')
+      await touch(root, '另一个.pdf', 'pdf')
+
+      const fake = fakeProvider()
+      const withModel = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets, fake.create)
+      withModel.patchModelConfig({ mode: 'cloud', cloudConsent: true, baseUrl: 'https://api.test/v1', model: 'm1' })
+      withModel.setModelKey('sk-test-123456')
+
+      const task = await withModel.createTask({ rangeRoots: [root] })
+      await scanAndWait(withModel, task.id)
+      const proposals = withModel.listProposals(task.id).items
+      assert.equal(proposals.length, 2)
+      assert.ok(proposals.every((proposal) => proposal.targetPath.includes('课件')))
+      assert.ok(proposals.every((proposal) => proposal.reason.includes('模型建议')))
+
+      // 换一个未被缓存的目录再触发失败：缓存命中不会发请求，不能用来验证 E06。
+      fake.state.throwOnClassify = true
+      const failRoot = await makeTempDir('folio-model-fail-')
+      try {
+        await touch(failRoot, '失败样本一.pdf', 'pdf')
+        await touch(failRoot, '失败样本二.pdf', 'pdf')
+        const task2 = await withModel.createTask({ rangeRoots: [failRoot] })
+        await scanAndWait(withModel, task2.id)
+        const fallback = withModel.listProposals(task2.id).items
+        assert.equal(fallback.length, 2)
+        assert.ok(fallback.every((proposal) => !proposal.reason.includes('模型建议')))
+      } finally {
+        await cleanup(failRoot)
+      }
+    } finally {
+      await cleanup(root)
+    }
+  })
+})
+
+describe('模型输出校验（BR-07）', () => {
+  it('非法 JSON 与越界目录都被拒绝', () => {
+    assert.throws(() => parseSuggestions('不是 JSON'), ModelRequestError)
+    assert.throws(
+      () => parseSuggestions(JSON.stringify({ items: [{ subdir: '../escape', confidenceTier: 'high' }] })),
+      ModelRequestError,
+    )
+    assert.throws(
+      () => parseSuggestions(JSON.stringify({ items: [{ subdir: '课件', confidenceTier: 'very-high' }] })),
+      ModelRequestError,
+    )
+  })
+
+  it('合法输出带代码围栏也能解析', () => {
+    const parsed = parseSuggestions(
+      '```json\n{"items":[{"subdir":"课件","topic":"课件","keywords":["ppt"],"confidenceTier":"medium","reason":"含 ppt"}]}\n```',
+    )
+    assert.equal(parsed.length, 1)
+    assert.equal(parsed[0]?.subdir, '课件')
+  })
+})
