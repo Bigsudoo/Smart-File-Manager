@@ -164,20 +164,21 @@ async function main() {
   }
   if (!launcherBuilt) await rename(coreExe, appExe)
 
-  // 本机 Chromium 沙箱不可用：双击 exe 无法附带命令行参数，所以提供启动器。
-  // 启动器只含 ASCII 命令，避免 cmd 代码页导致乱码。
-  const launcher = join(outDir, '启动 FolioMind.cmd')
-  const launcherBody = [
-    '@echo off',
-    'rem FolioMind launcher.',
-    'rem 1) Chromium sandbox/GPU cannot init on some machines -> pass flags.',
-    'rem 2) Default %APPDATA% user-data path crashes here -> keep data beside the exe.',
-    'cd /d "%~dp0"',
-    'if not exist "%~dp0userdata" mkdir "%~dp0userdata"',
-    'start "" "FolioMind.exe" --no-sandbox --disable-gpu --enable-logging --user-data-dir="%~dp0userdata"',
-    '',
-  ].join('\r\n')
-  await writeFile(launcher, launcherBody, 'ascii')
+  // 只有找不到 C# 编译器时才回退 .cmd；正常情况双击 FolioMind.exe 即可。
+  if (!launcherBuilt) {
+    const fallback = join(outDir, '启动 FolioMind.cmd')
+    const fallbackBody = [
+      '@echo off',
+      'rem Fallback launcher (no C# compiler found).',
+      'cd /d "%~dp0"',
+      'if not exist "%~dp0userdata" mkdir "%~dp0userdata"',
+      'start "" "FolioMind.exe" --no-sandbox --disable-gpu --enable-logging --user-data-dir="%~dp0userdata"',
+      '',
+    ].join('\r\n')
+    await writeFile(fallback, fallbackBody, 'ascii')
+  } else {
+    await rm(launcherSource, { force: true })
+  }
 
   const readme = join(outDir, '运行说明.txt')
   const readmeBody = [
