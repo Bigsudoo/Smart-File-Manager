@@ -6,9 +6,9 @@
 | 文档类型 | 软件需求规格说明书（SRS） |
 | 上游输入 | `docs/research/folioMind.md`（定位、竞品、用户研究）；`docs/design/信息架构设计资产.md`（IA）；`docs/design/交互原型设计.md`（交互原型） |
 | 下游消费 | ADR（架构决策）、OAS（接口定义）、测试计划 |
-| 版本 | v1.0（正式版） |
+| 版本 | v1.1（增量修订） |
 | 状态 | 已冻结（需求基线） |
-| 冻结日期 | 2026-10-28 |
+| 冻结日期 | 2026-10-28（v1.0）/ 2026-11-19（v1.1） |
 
 > 本文件只定义"要满足什么"，不定义"怎么实现"。技术选型、模块划分、接口契约留给 ADR 与 OAS。
 
@@ -17,6 +17,7 @@
 | 版本 | 日期 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | v1.0 | 2026-10-28 | 正式版（冻结） | 关闭 TBD-01 ~ TBD-05，全部采用默认建议值，作为需求基线 |
+| v1.1 | 2026-11-19 | 增量修订（冻结） | 追加 0.3.x 计划编排需求（FR-21~FR-25、BR-12~BR-14、DC-08~DC-10、计划实体与状态机）；依据 ADR-006；v1.0 已有条目未改动 |
 
 ### 冻结与变更控制
 
@@ -126,6 +127,11 @@ Windows 10 1909 及以上 / Windows 11，x64；文件系统 NTFS 或 ReFS（exFA
 | FR-18 | 崩溃或断电后启动恢复，未决事务逐条核对 | P0 | 见 NFR-R-03 |
 | FR-19 | 长任务可暂停、取消；取消后不发起新读取 | P0 | 取消 ≤2s 停止新操作 |
 | FR-20 | 全流程中文文案，状态用"文字+颜色"双编码 | P1 | 灰度打印可辨状态 |
+| FR-21 | 用户可用自然语言描述整理或查找目标，系统生成可审阅的计划；计划本身不产生任何文件操作 | P0 | 计划为结构化对象（非聊天记录）；未绑定授权范围时进入待授权状态；模型不可用时降级为内置模板且流程不中断（E06） |
+| FR-22 | 用户可逐条审阅计划：删除步骤、修改参数、更换目标；任何修改后必须重新校验 | P0 | 编辑必重跑权限网关；编辑后的计划不得直接进入确认 |
+| FR-23 | 计划确认后冻结：保存确认摘要与完整性摘要；内容或绑定变化必须产生新版本并重新确认 | P0 | 确认后原版本不可原地修改；执行前重新校验完整性 |
+| FR-24 | 计划按步骤执行，每步记录状态与耗时；只读步骤可自动执行，写入能力只能产出待确认建议 | P0 | 步骤状态可查询；无对应 Journal 记录的执行步骤不得标记完成 |
+| FR-25 | 计划执行后生成报告，报告中的数字取自本地统计，模型仅负责措辞 | P1 | 报告数字与本地统计一致；不存在无数据支持的断言 |
 
 > FR-11 说明：撤销的"整批"语义为撤销一次任务执行产生的全部可恢复项；不支持对单个文件单独撤销（避免状态碎片化），单文件恢复通过"仅撤销可恢复项"后手动移动实现。
 
@@ -183,6 +189,10 @@ Windows 10 1909 及以上 / Windows 11，x64；文件系统 NTFS 或 ReFS（exFA
 | Settings | modelMode、conflictPolicy、renamePolicy、undoWindowHours、maxBatch | 单行配置 | 长期 |
 | ModelProfile | mode、endpoint、consentAt、lastCheckAt | 模型配置与授权同意时间 | 长期 |
 | ProtectedDir | id、taskId、path、marker、decision | 扫描期判定的受保护目录及用户决定 | 随 Task |
+| PlanRecord | id、goal、version、status、scopeRequirement、createdAt、confirmedAt、confirmedSummary | 目标理解与计划的根对象；goal 仅用于展示与审计 | 随 Task；未绑定 7 天后过期 |
+| PlanStep | id、planId、seq、capability、args、dependsOn、status、errorCode | 一步一个已注册能力；参数不得承载路径 | 随 PlanRecord |
+| PlanBinding | planId、taskId、scopeId、scopeRevision | 计划与授权范围的不可变绑定 | 随 PlanRecord |
+| PlanIntegrity | planId、contentHash、bindingHash | 内容与绑定的完整性摘要，确认时写入 | 随 PlanRecord |
 
 ### 5.3 一致性约束
 
@@ -195,6 +205,9 @@ Windows 10 1909 及以上 / Windows 11，x64；文件系统 NTFS 或 ReFS（exFA
 | DC-05 | IndexDoc 的 path 必须仍在授权范围内；失效路径在下次检索前标记为 stale |
 | DC-06 | 任一时刻同一 targetPath 只能被一条未完成 Proposal 占用（避免同批内自相冲突） |
 | DC-07 | 物理层事实优先：恢复时以文件系统实际状态为准，数据库状态与之冲突时以物理层为准并记录异常 |
+| DC-08 | Plan 的 bindingHash 必须与当前 scopeRevision 一致；绑定失效的计划不得执行 |
+| DC-09 | PlanStep 只能引用已 confirmed 版本的计划；草稿、过期或中断版本不得驱动执行 |
+| DC-10 | 涉及文件写入的步骤必须能关联到对应 ExecutionItem 与 Journal 记录；无记录不得标记步骤完成 |
 
 ### 5.4 任务状态
 
@@ -217,6 +230,24 @@ completed/partially_failed → reverted（执行撤销后）
 | 清除 | 用户执行"彻底清除数据"时删除 IndexDoc、JournalEntry、FileRecord 及缓存；Task 记录可选保留 |
 | 过期 | 超过 90 天的 Task 及其从属记录自动清理，保留汇总统计 |
 
+### 5.6 计划状态
+
+```
+draft → needs_scope → planned → confirmed → running
+                                              ├→ completed
+                                              ├→ partially_failed
+                                              ├→ interrupted
+                                              └→ cancelled（仅当前步骤为只读能力时允许）
+任意非终态 → cancelled / expired
+```
+
+迁移硬约束（与 ADR-006 §1.5 一致）：
+
+- `needs_scope → planned` 必须存在用户选定的授权范围，且计划版本通过权限网关校验；
+- 确认后冻结：任何内容或绑定的变化都产生新版本，必须重新校验与确认；
+- `interrupted` 只能由启动恢复产生，不得自动续跑；
+- `expired` 为终态，不可复活；`reverted` 不属于计划状态。
+
 ---
 
 ## 6. 业务规则与权限
@@ -236,6 +267,9 @@ completed/partially_failed → reverted（执行撤销后）
 | BR-09 | 撤销不得覆盖新数据 | 撤销前比对哈希；目标位置已被占用或文件已被修改时标"不可恢复"，绝不覆盖 |
 | BR-10 | 单任务单执行 | 同一 Task 在 executing 状态下不允许并发执行第二个任务 |
 | BR-11 | 失败必须给原因 | 任何 skipped/failed/不可恢复都必须有可读原因码与文案 |
+| BR-12 | 同一 Task 同一时刻至多一个 confirmed/running 状态的计划 | 违反返回 `E_TASK_BUSY`；计划取消不删除 Task |
+| BR-13 | 计划不承载路径 | 计划字段不得含路径、命令行或 URL，只能引用本地 ID、占位符与受限过滤条件；违规整份计划作废（`E_PLAN_INVALID`），不进入审阅 |
+| BR-14 | 确认后不得原地修改计划 | 任何变化产生新版本，必须重新校验并重新确认；执行前校验完整性摘要 |
 
 ### 6.2 可配规则（有默认值）
 
@@ -345,6 +379,10 @@ completed/partially_failed → reverted（执行撤销后）
 | 可靠性 | NFR-R-02 连续 50 次无半移动；NFR-R-03 恢复 ≤ 5s |
 | 性能 | NFR-P-01/02/06 达标；未达标需给出实测数据与降级方案 |
 | 易用 | 6 名用户首测任务完成率 ≥ 83% |
+| 计划功能 | FR-21 ~ FR-24 全部通过；FR-25 允许延后但需在版本说明中披露 |
+| 计划数据 | DC-08 ~ DC-10 全部有自动化校验用例 |
+| 计划安全 | 计划越权率 0；提示注入样本不得改变计划能力集合或引入路径 |
+| 计划可靠性 | 存在 running 计划时，启动恢复给出 interrupted 结论且不自动续跑 |
 
 ### 8.2 测试数据要求
 
@@ -369,6 +407,11 @@ completed/partially_failed → reverted（执行撤销后）
 | FR-17 | 3.3 设置页 | P09 | 问卷第 12 题 |
 | FR-18 | 3.8 状态机 | P03–P06 | NFR-R-01~05 |
 | BR-02/05/09 | 3.4.2 标签 | P05、P06 | 访谈 A 第 5 题、B 第 6 题 |
+| FR-21~24 | ADR-006 §1.1~1.10 | capability-registry.md | 0.3.x 新增；E-01~E-10 样本 |
+| BR-12 | ADR-006 §1.2 | — | 单 Task 单活计划 |
+| BR-13 | ADR-006 §1.3（G-0） | — | 计划不承载路径 |
+| BR-14 | ADR-006 §1.4~1.5 | — | 确认后冻结 |
+| DC-08~10 | ADR-006 §1.4、§1.9 | — | 完整性、执行绑定与恢复一致性 |
 
 ---
 
@@ -392,3 +435,6 @@ completed/partially_failed → reverted（执行撤销后）
 | R-02 | 跨卷移动耗时不可控 | 实测 + 分批策略 | 单文件 > 5s 或批量超预估 2 倍时启用分批 |
 | R-03 | 提示注入样本覆盖不足 | 扩充样本集至 50 例 | 发布前必须完成 |
 | R-04 | D-01 ~ D-05 基于设计判断而非实测 | v1.1 校准回填 | 300 份标注语料实验完成后 |
+| R-05 | 目标文本含时间条件，但扫描器尚无时间过滤（FR-05 未覆盖） | 0.3.x 验收时评估 | 样本 E-02 无法通过或需降级口径 |
+
+> R-04 中的「v1.1」指 D-01 ~ D-05 的校准回填版本；本次 v1.1 为计划编排增量修订，两者互不影响。
