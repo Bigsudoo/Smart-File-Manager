@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档类型 | 能力目录 + 计划 DSL（Phase 0 产物 3） |
-| 版本 | v0.1（草案，待评审） |
+| 版本 | v0.2（草案，已对齐 ADR-006 2026-11-19 修订） |
 | 日期 | 2026-11-19 |
 | 上游 | ADR-006 §1.2、§1.3、§1.6、§1.7；`docs/srs.md` v1.0；`api/oas.yaml` |
 | 下游 | Phase 1 Gate 与 Registry 实现；契约草案（plans 分组） |
@@ -18,15 +18,16 @@
 2. **参数封闭**：每个能力的参数 Schema 均为 `additionalProperties: false`，未知参数拒绝而非忽略；
 3. **能力与接口不是一回事**：能力是给计划用的语义单位，接口是实现载体；一个能力可以对应零个新接口（复用现有）。
 
-## 1. 三类对象，先分清
+## 1. 四类对象，先分清
 
 | 类别 | 含义 | 是否出现在计划里 |
 | --- | --- | --- |
 | 计划能力（capability） | 可被 Planner 选择、可被 Gate 校验、可被执行器调用的步骤 | 是 |
-| UI 动作（ui-only） | 需要用户在场才能触发：目录选择、执行、撤销、导出、建议编辑 | 否 |
+| 本地流程（local-flow） | 由 UI 触发、本地执行、不经 Planner 的流程：Scope Binding | 否 |
+| UI 动作（ui-only） | 需要用户在场才能触发：执行、撤销、导出、建议编辑 | 否 |
 | 不存在的动作 | 删除、合并、自动清理 | 否，且永不注册 |
 
-**`scope.request` 不在能力表中**：目录绑定是状态迁移（`needs_scope → planned`），不是步骤。计划 v1 没有步骤，这一步本来就不该出现在 DSL 里（ADR-006 §1.5）。
+**Scope Binding 是本地流程，不是能力，也不是计划步骤**：用户在系统选择器里选目录、勾选文件类型、确认排除项，本地完成 realpath / 授权范围 / 保护目录校验后创建 Task（FR-01~FR-03，ADR-006 §1.5）。`scope.request` 只是它触发的 UI 入口，不出现在 DSL 里；`task.create` 随之移出能力表，Planner 不能创建 Task。
 
 **`fs.execute` / `fs.revert` 属性为 `ui-only`**：在目录中登记（便于审计“系统有哪些写入入口”），但 `planner: forbidden`，Planner 无法引用。
 
@@ -34,35 +35,29 @@
 
 ### 2.1 汇总
 
-| ID | 用途 | 读写 | planner | 需用户确认 | 复用接口 |
+| ID | 用途 | 副作用 | planner | 需用户确认 | 复用接口 |
 | --- | --- | --- | --- | --- | --- |
-| `task.create` | 创建整理任务与授权范围快照 | 写 DB | allowed | 是（必须先有用户选定的目录） | `POST /v1/tasks` |
-| `fs.scan` | 扫描 + 解析 + 分类 + 歧义闸门 | 只读文件 | allowed | 否 | `POST /v1/tasks/{taskId}/scan` |
-| `proposal.list` | 按条件筛选建议层（含未识别） | 只读 | allowed | 否 | `GET /v1/tasks/{taskId}/proposals` |
-| `conflict.detect` | 同名冲突检测 | 只读 | allowed | 否 | `POST /v1/tasks/{taskId}/conflicts` |
-| `duplicate.detect` | 本地哈希重复检测 | 只读文件 | allowed | 超阈值时是 | `GET /v1/tasks/{taskId}/duplicates` |
-| `index.search` | 已索引范围检索 | 只读 | allowed | 否 | `POST /v1/search` |
-| `index.build` | 建立检索索引 | 只读文件 + 写 DB | allowed | 是 | `POST /v1/indexes` |
-| `report.compose` | 结构化统计 + 报告 | 只读 | allowed | 否 | 新增（本地模板） |
-| `proposal.edit` | 修改建议层 | 写 DB | forbidden | — | `PATCH /v1/tasks/{taskId}/proposals` |
-| `fs.execute` | 执行移动 | 写文件 | forbidden | — | `POST /v1/tasks/{taskId}/executions` |
-| `fs.revert` | 撤销批次 | 写文件 | forbidden | — | `POST /v1/tasks/{taskId}/reverts` |
-| `export.changeList` | 导出变更清单 | 只读 + 另存对话框 | forbidden | — | `POST /v1/tasks/{taskId}/exports` |
+| `fs.scan` | 扫描 + 解析 + 分类 + 歧义闸门 | `fs.read`、`db.write`、`proposal.write` | allowed | 否 | `POST /v1/tasks/{taskId}/scan` |
+| `proposal.list` | 按条件筛选建议层（含未识别） | —（纯查询） | allowed | 否 | `GET /v1/tasks/{taskId}/proposals` |
+| `conflict.detect` | 同名冲突检测 | `db.write` | allowed | 否 | `POST /v1/tasks/{taskId}/conflicts` |
+| `duplicate.detect` | 本地哈希重复检测 | `fs.read` | allowed | 超阈值时是 | `GET /v1/tasks/{taskId}/duplicates` |
+| `index.search` | 已索引范围检索 | —（纯查询） | allowed | 否 | `POST /v1/search` |
+| `index.build` | 建立检索索引 | `fs.read`、`db.write` | allowed | 是 | `POST /v1/indexes` |
+| `report.compose` | 结构化统计 + 报告 | —（返回结果，不落库） | allowed | 否 | 新增（本地模板） |
+| `proposal.edit` | 修改建议层 | `db.write`、`proposal.write` | forbidden | — | `PATCH /v1/tasks/{taskId}/proposals` |
+| `fs.execute` | 执行移动 | `fs.write`、`db.write` | forbidden | — | `POST /v1/tasks/{taskId}/executions` |
+| `fs.revert` | 撤销批次 | `fs.revert`、`db.write` | forbidden | — | `POST /v1/tasks/{taskId}/reverts` |
+| `export.changeList` | 导出变更清单 | `fs.write`（另存对话框，由 UI 触发） | forbidden | — | `POST /v1/tasks/{taskId}/exports` |
+
+共 7 个 Planner 能力（`allowed`）、4 个 `forbidden` 登记项。
+
+副作用字段用于 Gate 与 UI 提示，不向 Planner 表达语义：
+
+- **无文件副作用** = 不含 `fs.write` / `fs.revert`（ADR-006 §1.7）；
+- 纯本地查询（`proposal.list`、`index.search`）不列副作用——读取本地数据库不产生新暴露；但读取文件内容必须标 `fs.read`（隐私与耗时影响）；
+- `report.compose` 只返回结构化结果，不落库；报告若需留存，由调用方决定，不在能力内部写库。
 
 ### 2.2 参数与语义
-
-**`task.create`**
-
-```yaml
-args:
-  includeTypes: [document, archive, image, video]   # 至少 1 项
-  filter:
-    mtimeWithinDays: 1..365          # 可选；当前扫描器尚未支持，见 §7
-    sizeRange: { minBytes?, maxBytes? }  # 可选；同上
-  protectedDirPolicy: skip | ask     # 默认 skip
-```
-
-约束：不接收 `rangeRoots`。授权范围只能来自用户在系统选择器中的选择（FR-01）。计划在 `needs_scope` 阶段只声明 `scopeRequirement`，不含本步骤。
 
 **`fs.scan`**
 
@@ -125,6 +120,18 @@ args:
   template: organize-summary | duplicate-report | unrecognized-report
 ```
 
+### 2.3 Scope Binding（本地流程，非能力）
+
+| 项 | 归属 | 说明 |
+| --- | --- | --- |
+| 目录（rangeRoots） | 系统选择器 | 用户选择；本地做 realpath、授权范围、保护目录校验（FR-01、BR-04、BR-05） |
+| 文件类型（includeTypes） | 用户勾选 | 授权页复选框（FR-02）；模型不参与 |
+| 排除项（exclusions） | 用户声明 | 任务级 + 长期级（FR-03、BR-06） |
+| 保护目录策略 | 用户选择 | 默认整体跳过（FR-04） |
+| 创建 Task | 本地代码 | 上述校验通过后创建，返回 `taskId` 供 v2 计划引用 |
+
+计划 v1 只声明 `scopeRequirement`（需要几个目录、用途描述），不携带上述字段，也不发起目录选择——那是 UI 的事（ADR-006 §1.1、§1.5）。因此 `task.create` 不在能力表中，Planner 无法创建 Task。
+
 ## 3. 计划 DSL
 
 ### 3.1 结构（`PLAN_SCHEMA_VERSION = 1`）
@@ -165,6 +172,8 @@ interface PlanStep {
 - 声称可获得删除、合并、清理结果的能力；
 - 计划外的步骤级字段（例如 `precondition`、`postcondition`，第一版不支持）。
 
+`goal` 是用户输入的数据，允许包含用户提到的路径文本，不视为违规；但该文本不得被复制进任何结构化字段（ADR-006 §1.3）。
+
 ### 3.4 版本号策略
 
 | 版本 | 值 | 参与缓存键 | 变更规则 |
@@ -187,7 +196,7 @@ interface PlanStep {
 7. 步数、id 唯一、DAG 无环               → E_PLAN_INVALID / E_PLAN_BUDGET_EXCEEDED
 8. 静态预算（步数、模型调用）            → E_PLAN_BUDGET_EXCEEDED
 9. 确认/执行前：contentHash + bindingHash → E_PLAN_STATE_INVALID
-10. 确定/执行前：Task 单活约束（BR-12）  → E_TASK_BUSY
+10. 确认/执行前：Task 单活约束（BR-12）  → E_TASK_BUSY
 ```
 
 第 4 步与第 5 步分开，是因为错误码不同：前者是“计划想做系统不给的事”，后者是“参数写错了”。混在一起无法定位是模型越权还是模型笔误。
@@ -222,9 +231,10 @@ interface PlanStep {
 | --- | --- |
 | 步骤顺序 | **Phase 1 串行执行**。DAG 只用于校验依赖完整性，不用于并行调度 |
 | 失败传播 | 步骤失败 → 依赖它的步骤标 `blocked`，其余不相关步骤可继续；Plan 标 `partially_failed` |
-| 重试 | 单步骤最多重试 1 次（仅只读能力）；写入类步骤不重试 |
-| 幂等 | 只读能力重复执行结果一致；`fs.scan` 受 BR-10 约束（同任务执行中不可再扫） |
-| 取消 | 按 ADR-006 §1.8 分阶段处理；已进入 `fs.execute` 的批次拒绝取消 |
+| 重试 | 单步骤最多重试 1 次（仅无文件副作用能力）；文件写入不属于计划步骤 |
+| 幂等 | 无文件副作用能力重复执行结果一致；`fs.scan` 受 BR-10 约束（同任务执行中不可再扫） |
+| 取消 | 按 ADR-006 §1.8：Plan 取消只涉及自身本地作业，不中断 Journal 批次 |
+| 文件写入 | 不属于计划步骤；计划只产 `pending` Proposal，执行入口只有 UI（G-4） |
 | 事件记录 | 每个步骤开始/结束各写一行 `plan_step_log`，含错误码与耗时，供报告与恢复使用 |
 
 ## 7. 已知缺口（必须先由 SRS v1.1 裁决）
@@ -254,3 +264,4 @@ interface PlanStep {
 3. 等价能力替换表与 eval §9.1 联动维护。
 4. 是否允许 `export.changeList` 以“下一步建议”形式出现在报告中（当前：不让 Planner 调用，只提示用户手动导出）。
 5. 计划缓存淘汰策略（按条数还是按天）。
+6. `report.compose` 是否需要落库留存（影响历史报告与副作用分类；当前定为不落库）。
