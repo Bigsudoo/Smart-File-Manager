@@ -1,0 +1,513 @@
+# 非真源草案：plans 分组契约（ADR-006 / SRS v1.1）
+#
+# 状态：Phase 0 草案，待评审。
+# 真源：api/oas.yaml。本文件不参与打包、不参与契约测试、不注册路由。
+# 合并即删除：评审通过后把 paths 与 components 合并进 api/oas.yaml，然后删除本文件。
+# 禁止两份 yaml 长期并存（ADR-001 §8 记录过同类漂移）。
+# 合并检查项见文件末尾 x-merge-checklist。
+openapi: 3.0.3
+info:
+  title: FolioMind plans API（草案）
+  version: 0.3.0-draft
+  description: |
+    仅包含 0.3.x 计划编排相关的新增部分。未列出的路径、schema、Problem 与 ErrorCode
+    定义沿用 api/oas.yaml，不在本文件重复。
+    HTTP 状态码只是传输层提示，业务分支一律按 Problem.code 判断。
+servers:
+  - url: /v1
+tags:
+  - name: plans
+  - name: capabilities
+
+paths:
+  /plans:
+    post:
+      tags: [plans]
+      operationId: createPlan
+      summary: 提交目标文本，生成计划
+      description: |
+        异步生成。同一 clientRequestId 重复提交返回同一计划（幂等），避免双击与重试
+        造成重复消耗模型调用。
+        计划生成期间不产生任何文件操作；返回时状态为 draft 或 needs_scope。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlanGenerationRequest'
+      responses:
+        '202':
+          description: 已受理，计划生成中
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanAccepted'
+        '200':
+          description: clientRequestId 已存在，返回既有计划
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanAccepted'
+        '422':
+          $ref: '#/components/responses/PlanInvalid'
+
+  /plans/{planId}:
+    parameters:
+      - $ref: '#/components/parameters/PlanId'
+    get:
+      tags: [plans]
+      operationId: getPlan
+      summary: 读取计划及其步骤状态
+      responses:
+        '200':
+          description: 计划快照
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanRecord'
+        '404':
+          $ref: '#/components/responses/PlanNotFound'
+    patch:
+      tags: [plans]
+      operationId: editPlan
+      summary: 编辑计划（删步骤 / 改参数 / 换能力）
+      description: |
+        编辑后整份计划重新过权限网关；版本号加一，状态回到 planned；
+        对已确认计划编辑等价于撤销确认并升版。目标文本不可编辑，只能重新生成。
+        请求体是完整步骤数组（替换语义），不做增量补丁，避免"补丁绕过网关"。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlanEditRequest'
+      responses:
+        '200':
+          description: 编辑后计划
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanRecord'
+        '409':
+          $ref: '#/components/responses/PlanStateInvalid'
+        '422':
+          $ref: '#/components/responses/PlanInvalid'
+
+  /plans/{planId}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/PlanId'
+    post:
+      tags: [plans]
+      operationId: confirmPlan
+      summary: 确认并冻结计划
+      description: |
+        重算 contentHash 与 bindingHash（后者要求已绑定范围），记录确认摘要；
+        状态 planned → confirmed。确认后不得原地修改（BR-14）。
+        同一 Task 已存在 confirmed/running 计划时返回 E_TASK_BUSY（BR-12）。
+      responses:
+        '200':
+          description: 已冻结的计划
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanRecord'
+        '409':
+          $ref: '#/components/responses/PlanStateInvalid'
+        '422':
+          $ref: '#/components/responses/PlanInvalid'
+
+  /plans/{planId}/runs:
+    parameters:
+      - $ref: '#/components/parameters/PlanId'
+    post:
+      tags: [plans]
+      operationId: runPlan
+      summary: 开始执行已确认计划
+      description: |
+        仅执行计划内的只读能力步骤；写入能力步骤只能产出 pending Proposal，
+        由用户在既有执行流程中确认（ADR-006 G-4）。
+        执行前再次校验完整性摘要与绑定；状态 confirmed → running。
+        执行期间不允许取消已进入文件写入的批次（ADR-006 §1.8）。
+      responses:
+        '202':
+          description: 已开始执行
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanRunAccepted'
+        '409':
+          $ref: '#/components/responses/PlanStateInvalid'
+        '422':
+          $ref: '#/components/responses/PlanBudgetExceeded'
+
+  /plans/{planId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/PlanId'
+    post:
+      tags: [plans]
+      operationId: cancelPlan
+      summary: 取消计划
+      description: |
+        draft / needs_scope / planned / confirmed 直接取消；
+        running 且当前步骤为只读能力时级联取消该作业；
+        running 且已进入文件写入批次时拒绝，返回 E_PLAN_STATE_INVALID。
+      responses:
+        '200':
+          description: 已取消的计划
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanRecord'
+        '409':
+          $ref: '#/components/responses/PlanStateInvalid'
+        '404':
+          $ref: '#/components/responses/PlanNotFound'
+
+  /capabilities:
+    get:
+      tags: [capabilities]
+      operationId: listCapabilities
+      summary: 读取能力目录
+      description: |
+        返回能力注册表（含 planner 可见性、读写属性、是否需要用户确认）。
+        计划只能引用 planner=allowed 的能力；forbidden 的能力仅用于 UI 展示与审计。
+      responses:
+        '200':
+          description: 能力目录
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, capabilitySetVersion]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CapabilityDescriptor'
+                  capabilitySetVersion:
+                    type: string
+                    example: caps-v1
+
+components:
+  parameters:
+    PlanId:
+      name: planId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    PlanInvalid:
+      description: 计划不合法（字段封闭性、路径、参数、DAG 等）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PlanNotFound:
+      description: 计划不存在
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PlanStateInvalid:
+      description: 状态不允许该操作（含取消被拒绝、完整性校验失败）
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PlanBudgetExceeded:
+      description: 超出静态或动态预算
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    PlanStatus:
+      type: string
+      enum: [draft, needs_scope, planned, confirmed, running, completed, partially_failed, interrupted, cancelled, expired]
+
+    PlanStepStatus:
+      type: string
+      enum: [pending, running, completed, failed, blocked, skipped]
+
+    PlanRecord:
+      type: object
+      additionalProperties: false
+      required: [id, goal, version, status, steps, integrity, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        goal:
+          type: string
+          minLength: 1
+          maxLength: 500
+        version:
+          type: integer
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/PlanStatus'
+        scopeRequirement:
+          description: 仅 needs_scope 阶段出现；声明需要几个目录，不含任何路径
+          type: object
+          additionalProperties: false
+          required: [roots, purpose]
+          properties:
+            roots:
+              type: integer
+              minimum: 1
+              maximum: 3
+            purpose:
+              type: string
+              maxLength: 100
+        steps:
+          type: array
+          maxItems: 12
+          items:
+            $ref: '#/components/schemas/PlanStep'
+        binding:
+          description: 未绑定范围时为 null（v1）；绑定后不可变
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/PlanBinding'
+        integrity:
+          $ref: '#/components/schemas/PlanIntegrity'
+        createdAt:
+          type: string
+          format: date-time
+        confirmedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    PlanStep:
+      type: object
+      additionalProperties: false
+      required: [id, seq, capability, args, dependsOn, status]
+      properties:
+        id:
+          type: string
+          pattern: '^[a-z][a-z0-9_-]{0,15}$'
+        seq:
+          type: integer
+          minimum: 1
+          maximum: 12
+        capability:
+          type: string
+          description: 必须是能力目录中 planner=allowed 的 ID
+        args:
+          type: object
+          additionalProperties: true
+          description: |
+            参数由对应能力的 argsSchema 在网关内逐个封闭校验（additionalProperties:false），
+            本字段在 OAS 层不重复约束；任何路径、命令、URL 均视为非法。
+        dependsOn:
+          type: array
+          maxItems: 12
+          items:
+            type: string
+        status:
+          $ref: '#/components/schemas/PlanStepStatus'
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        errorCode:
+          type: string
+          nullable: true
+
+    PlanBinding:
+      type: object
+      additionalProperties: false
+      required: [taskId, scopeId, scopeRevision]
+      properties:
+        taskId:
+          type: string
+          format: uuid
+        scopeId:
+          type: string
+          format: uuid
+        scopeRevision:
+          type: integer
+          minimum: 1
+          description: 当前授权范围版本；范围变化必须递增并使未完成计划失效（DC-08）
+
+    PlanIntegrity:
+      type: object
+      additionalProperties: false
+      required: [contentHash, bindingHash]
+      properties:
+        contentHash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 规范化后的 goal + steps + schemaVersion 的 SHA-256
+        bindingHash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          nullable: true
+          description: taskId + scopeId + scopeRevision 的 SHA-256；未绑定为 null
+
+    PlanGenerationRequest:
+      type: object
+      additionalProperties: false
+      required: [goal]
+      properties:
+        goal:
+          type: string
+          minLength: 1
+          maxLength: 500
+        clientRequestId:
+          type: string
+          format: uuid
+          description: 幂等键；同一键重复提交返回同一计划
+        includeTypes:
+          type: array
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/FileType'
+
+    PlanEditRequest:
+      type: object
+      additionalProperties: false
+      required: [steps]
+      properties:
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 12
+          items:
+            $ref: '#/components/schemas/PlanStepInput'
+
+    PlanStepInput:
+      type: object
+      additionalProperties: false
+      required: [id, capability, args, dependsOn]
+      properties:
+        id:
+          type: string
+          pattern: '^[a-z][a-z0-9_-]{0,15}$'
+        capability:
+          type: string
+        args:
+          type: object
+        dependsOn:
+          type: array
+          maxItems: 12
+          items:
+            type: string
+
+    PlanAccepted:
+      type: object
+      additionalProperties: false
+      required: [planId, status]
+      properties:
+        planId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/PlanStatus'
+
+    PlanRunAccepted:
+      type: object
+      additionalProperties: false
+      required: [planId, status, runId]
+      properties:
+        planId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/PlanStatus'
+        runId:
+          type: string
+          format: uuid
+
+    CapabilityDescriptor:
+      type: object
+      additionalProperties: false
+      required: [id, title, reads, writes, requiresUserConfirm, planner]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        reads:
+          type: boolean
+        writes:
+          type: boolean
+        requiresUserConfirm:
+          type: boolean
+        planner:
+          type: string
+          enum: [allowed, forbidden]
+        argsSchema:
+          type: object
+          description: '该能力的参数 JSON Schema（additionalProperties: false）'
+
+    FileType:
+      type: string
+      enum: [document, archive, image, video, other]
+
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [code, message, traceId]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+        details:
+          type: object
+        traceId:
+          type: string
+
+    # 合并时：把下列取值追加到 api/oas.yaml 的 ErrorCode 枚举
+    ErrorCode:
+      type: string
+      enum:
+        - E_INVALID_ARGUMENT
+        - E_UNAUTHORIZED
+        - E_CLOUD_NOT_CONSENTED
+        - E_PERMISSION_DENIED
+        - E_TASK_NOT_FOUND
+        - E_TASK_BUSY
+        - E_TASK_STATE_INVALID
+        - E_NAME_CONFLICT
+        - E_HASH_MISMATCH
+        - E_UNDO_WINDOW_EXPIRED
+        - E_UNDO_CONFLICT
+        - E_FILE_OCCUPIED
+        - E_PATH_OUT_OF_SCOPE
+        - E_PATH_PROTECTED
+        - E_PATH_EXCLUDED
+        - E_MODEL_OUTPUT_INVALID
+        - E_INDEX_LIMIT_EXCEEDED
+        - E_FEATURE_DISABLED
+        - E_MODEL_UNAVAILABLE
+        - E_INTERNAL
+        - E_PLAN_INVALID
+        - E_PLAN_NOT_FOUND
+        - E_PLAN_STATE_INVALID
+        - E_PLAN_BUDGET_EXCEEDED
+        - E_CAPABILITY_NOT_ALLOWED
+
+x-merge-checklist:
+  target: api/oas.yaml
+  deleteAfterMerge: api/oas.plans.draft.yaml
+  items:
+    - 7 条 paths 并入 paths，operationId 不得与既有 39 个冲突
+    - 6 个 schemas 并入 components.schemas（PlanStatus / PlanStepStatus / PlanRecord / PlanStep / PlanBinding / PlanIntegrity）
+    - 5 个请求/响应辅助 schema 并入（PlanGenerationRequest / PlanEditRequest / PlanStepInput / PlanAccepted / PlanRunAccepted）
+    - CapabilityDescriptor、Plan 相关 Problem 引用并入
+    - ErrorCode 追加 5 项：E_PLAN_INVALID / E_PLAN_NOT_FOUND / E_PLAN_STATE_INVALID / E_PLAN_BUDGET_EXCEEDED / E_CAPABILITY_NOT_ALLOWED
+    - 更新 test/contract.spec.ts 的 operation 计数（39 → 46）
+    - Phase 1 代码阶段：src/main/routes.ts 白名单新增 7 条；src/ipc/channels.ts 同步
+    - 合并完成后删除本文件，并在提交信息中注明"契约已合并，草案删除"
