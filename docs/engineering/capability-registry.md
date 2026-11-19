@@ -39,12 +39,12 @@
 | --- | --- | --- | --- | --- | --- |
 | `fs.scan` | 扫描 + 解析 + 分类 + 歧义闸门 | `fs.read`、`db.write`、`proposal.write` | allowed | 否 | `POST /v1/tasks/{taskId}/scan` |
 | `proposal.list` | 按条件筛选建议层（含未识别） | —（纯查询） | allowed | 否 | `GET /v1/tasks/{taskId}/proposals` |
-| `conflict.detect` | 同名冲突检测 | `db.write` | allowed | 否 | `POST /v1/tasks/{taskId}/conflicts` |
+| `conflict.detect` | 同名冲突检测 | `proposal.write` | allowed | 否 | `POST /v1/tasks/{taskId}/conflicts` |
 | `duplicate.detect` | 本地哈希重复检测 | `fs.read` | allowed | 超阈值时是 | `GET /v1/tasks/{taskId}/duplicates` |
 | `index.search` | 已索引范围检索 | —（纯查询） | allowed | 否 | `POST /v1/search` |
 | `index.build` | 建立检索索引 | `fs.read`、`db.write` | allowed | 是 | `POST /v1/indexes` |
 | `report.compose` | 结构化统计 + 报告 | —（返回结果，不落库） | allowed | 否 | 新增（本地模板） |
-| `proposal.edit` | 修改建议层 | `db.write`、`proposal.write` | forbidden | — | `PATCH /v1/tasks/{taskId}/proposals` |
+| `proposal.edit` | 修改建议层 | `proposal.write` | forbidden | — | `PATCH /v1/tasks/{taskId}/proposals` |
 | `fs.execute` | 执行移动 | `fs.write`、`db.write` | forbidden | — | `POST /v1/tasks/{taskId}/executions` |
 | `fs.revert` | 撤销批次 | `fs.revert`、`db.write` | forbidden | — | `POST /v1/tasks/{taskId}/reverts` |
 | `export.changeList` | 导出变更清单 | `fs.write`（另存对话框，由 UI 触发） | forbidden | — | `POST /v1/tasks/{taskId}/exports` |
@@ -96,7 +96,7 @@ args:
   taskId: $task
 ```
 
-持久化：写入 `conflicts` 检测记录（`INSERT INTO conflicts`），属于 `db.write`；建议层对象另行计入 `proposal.write`。重复执行可能产生重复冲突记录，因此不自动重试（见 §6）。
+持久化：写入 `conflicts` 检测记录（`INSERT INTO conflicts`）与建议状态（`UPDATE proposals SET status = 'conflict'`）。两者都是**建议层对象**，因此副作用记为 `proposal.write`，**不计 `db.write`**——建议层写入不产生物理影响（BR-01）。重复执行可能产生重复冲突记录，因此不自动重试（见 §6）。
 
 **`duplicate.detect`**
 
@@ -123,7 +123,7 @@ args:
   rebuild: true | false
 ```
 
-`$scope` 由 Scope Binding 绑定后本地注入；Gate 第 6 步校验占位符只出现在声明位置且绑定存在（ADR-006 §1.3）。
+`$scope` 由 Scope Binding 绑定后本地注入；Gate 第 7 步校验占位符只出现在声明位置且绑定存在（ADR-006 §1.3）。
 
 **`report.compose`**
 
@@ -279,7 +279,7 @@ v1 与 v2 不是两套 schema，而是**同一 schema 在状态约束下的两�
 | `report.compose` | 可重试 | 纯计算，不落库 |
 | `duplicate.detect` | 可重试（受预算约束） | 不持久化，只读文件哈希 |
 | `fs.scan` | **不自动重试** | 写 `files` / `proposals`；重试需先有幂等手段（查任务状态），Phase 1 不提供 |
-| `conflict.detect` | **不自动重试** | 写 `conflicts`；重复执行可能产生重复记录 |
+| `conflict.detect` | **不自动重试** | 写 `proposals` / `conflicts`（建议层）；重复执行可能产生重复记录 |
 | `index.build` | **不自动重试** | 重复构建策略未定（§9） |
 
 规则：
