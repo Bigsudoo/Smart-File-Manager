@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档类型 | 能力目录 + 计划 DSL（Phase 0 产物 3） |
-| 版本 | v0.2（草案，已对齐 ADR-006 2026-11-19 修订） |
+| 版本 | v0.3（草案，第二轮对齐 ADR-006） |
 | 日期 | 2026-11-19 |
 | 上游 | ADR-006 §1.2、§1.3、§1.6、§1.7；`docs/srs.md` v1.0；`api/oas.yaml` |
 | 下游 | Phase 1 Gate 与 Registry 实现；契约草案（plans 分组） |
@@ -51,11 +51,19 @@
 
 共 7 个 Planner 能力（`allowed`）、4 个 `forbidden` 登记项。
 
-副作用字段用于 Gate 与 UI 提示，不向 Planner 表达语义：
+副作用字段用于 Gate 与 UI 提示，不向 Planner 表达语义。五类的精确定义：
 
-- **无文件副作用** = 不含 `fs.write` / `fs.revert`（ADR-006 §1.7）；
-- 纯本地查询（`proposal.list`、`index.search`）不列副作用——读取本地数据库不产生新暴露；但读取文件内容必须标 `fs.read`（隐私与耗时影响）；
-- `report.compose` 只返回结构化结果，不落库；报告若需留存，由调用方决定，不在能力内部写库。
+| 类别 | 精确定义 | 边界 |
+| --- | --- | --- |
+| `fs.read` | 读取文件元数据或内容，不修改文件 | 读取文件内容必须标注（隐私与耗时影响）；只读本地数据库不算 |
+| `db.write` | 写本地 SQLite 的非建议层数据：任务、文件快照、Journal、步骤状态、索引 | 与 `proposal.write` 的分界见下 |
+| `proposal.write` | 写建议层对象：`proposals`、`conflicts` | 建议层变更不产生物理影响（BR-01） |
+| `fs.write` | 移动、改名等修改用户文件的操作 | 只允许 UI 触发，`planner: forbidden` |
+| `fs.revert` | 撤销已执行的文件操作 | 只允许 UI 触发，`planner: forbidden` |
+
+`proposal.write` 与 `db.write` 的边界：**建议层对象（proposals、conflicts）归 `proposal.write`，其余持久化归 `db.write`**。这样 Gate 可以单独统计"建议层被写了几次"，而不必把所有数据库写入混为一谈。
+
+纯本地查询（`proposal.list`、`index.search`）不列副作用——读取本地数据库不产生新暴露；`report.compose` 只返回结构化结果，不落库；报告若需留存，由调用方决定，不在能力内部写库。
 
 ### 2.2 参数与语义
 
@@ -65,10 +73,11 @@
 args:
   taskId: $task
   ambiguityGate: true | false        # 默认 true
-  hashFiles: true | false            # 默认 false（哈希由 duplicate.detect 负责）
 ```
 
 语义：一次扫描完成枚举、正文抽取、规则分类、歧义项模型复核。分类**不是**独立能力——它内建于扫描（现状 `job.phase = 'classifying'`）。计划不得出现“先扫描再分类”两步。
+
+扫描**不计算内容哈希**：`files.content_hash` 写入为 `null`（源码 `service.persistBatch`），哈希只由 `duplicate.detect` 计算。因此不提供 `hashFiles` 参数，避免与 `duplicate.detect` 职责重复。
 
 **`proposal.list`**
 
@@ -86,6 +95,8 @@ args:
 args:
   taskId: $task
 ```
+
+持久化：写入 `conflicts` 检测记录（`INSERT INTO conflicts`），属于 `db.write`；建议层对象另行计入 `proposal.write`。重复执行可能产生重复冲突记录，因此不自动重试（见 §6）。
 
 **`duplicate.detect`**
 
@@ -108,9 +119,11 @@ args:
 
 ```yaml
 args:
-  roots: $scope                # 只允许已授权范围
+  roots: $scope                # 本地注入的已授权范围引用，不是模型生成的目录参数
   rebuild: true | false
 ```
+
+`$scope` 由 Scope Binding 绑定后本地注入；Gate 第 6 步校验占位符只出现在声明位置且绑定存在（ADR-006 §1.3）。
 
 **`report.compose`**
 
@@ -139,8 +152,14 @@ args:
 ```ts
 interface PlanDocument {
   schemaVersion: 1
-  goal: string            // 用户原文，1..500 字符，仅展示与审计
-  steps: PlanStep[]       // 1..12 步
+  goal: string                        // 用户原文，1..500 字符；仅展示、审计与 hash
+  scopeRequirement: ScopeRequirement  // v1 必填；v2 保留原值，绑定后不可修改
+  steps: PlanStep[]                   // v1 恒为空；v2 为 1..12
+}
+
+interface ScopeRequirement {
+  roots: number      // 1..3，需要的授权目录数量
+  purpose: string    // ≤100 字符，仅展示，不参与执行
 }
 
 interface PlanStep {
@@ -158,9 +177,22 @@ interface PlanStep {
 | 封闭字段 | `PlanDocument` 与 `PlanStep` 均不接受额外键；未知键 → `E_PLAN_INVALID` |
 | 无自由文本参数 | 除 `goal` 与 `index.search.query` 外，任何参数不得承载自由文本段落 |
 | 占位符 | 仅 `$task` / `$scope` 两种；只能出现在声明的参数位置；解析后才能进入执行 |
-| 步数 | 1..12；0 步只在 `needs_scope` 阶段允许 |
+| 步数 | 由**服务端状态**决定，不看模型声明：`needs_scope` 必为 0；`planned` / `confirmed` / `running` 必须 1..12；不符 → `E_PLAN_INVALID` |
 | 依赖 | `dependsOn` 必须引用已存在的 `id`，且无环；自引用视为环 |
 | 禁止递归 | 计划不能调用 `plan.*` 自身，不能嵌套计划 |
+
+**状态与结构约束（权威）**：
+
+| 计划状态 | `scopeRequirement` | `steps` | 说明 |
+| --- | --- | --- | --- |
+| `draft` | 必填 | 必须为 0 | 目标校验通过前的中间态 |
+| `needs_scope` | 必填 | 必须为 0 | v1；等待 Scope Binding |
+| `planned` / `confirmed` / `running` / `interrupted` | 保留原值，不可修改 | 1..12 | v2；绑定后生成 |
+| `completed` / `partially_failed` / `cancelled` / `expired` | 保留原值 | 只读展示，不接受编辑 | 终态或历史 |
+
+v1 与 v2 不是两套 schema，而是**同一 schema 在状态约束下的两种形态**：`scopeRequirement` 在两种形态中都存在（v2 保留原值参与 `contentHash`），`steps` 数量由状态决定。模型不能通过提交空 `steps` 绕过 `needs_scope`——数量与状态不符即 `E_PLAN_INVALID`。
+
+**状态来源**：Gate 读取的是数据库中的 `PlanRecord.status`，不是请求体中的任何字段；请求体不允许出现 `status`（封闭字段规则），出现即 `E_PLAN_INVALID`。这样模型无法通过声明状态来放宽结构约束。
 
 ### 3.3 禁止出现的内容
 
@@ -187,19 +219,20 @@ interface PlanStep {
 固定顺序，返回第一个失败项（便于诊断；不在多处重复报错）：
 
 ```
-1. JSON 可解析                          → E_PLAN_INVALID
-2. schemaVersion 匹配                   → E_PLAN_INVALID
-3. 字段封闭性 + 禁止内容（§3.3）         → E_PLAN_INVALID
-4. capability 存在且 planner=allowed    → E_CAPABILITY_NOT_ALLOWED
-5. args 参数 Schema                     → E_PLAN_INVALID
-6. 占位符位置与绑定存在性                → E_PLAN_INVALID
-7. 步数、id 唯一、DAG 无环               → E_PLAN_INVALID / E_PLAN_BUDGET_EXCEEDED
-8. 静态预算（步数、模型调用）            → E_PLAN_BUDGET_EXCEEDED
-9. 确认/执行前：contentHash + bindingHash → E_PLAN_STATE_INVALID
-10. 确认/执行前：Task 单活约束（BR-12）  → E_TASK_BUSY
+1. JSON 可解析                              → E_PLAN_INVALID
+2. schemaVersion 匹配                       → E_PLAN_INVALID
+3. 字段封闭性 + 禁止内容（§3.3）             → E_PLAN_INVALID
+4. 状态-结构一致性（§3.2 状态表）            → E_PLAN_INVALID
+5. capability 存在且 planner=allowed        → E_CAPABILITY_NOT_ALLOWED
+6. args 参数 Schema                         → E_PLAN_INVALID
+7. 占位符位置与绑定存在性                    → E_PLAN_INVALID
+8. 步数、id 唯一、DAG 无环                   → E_PLAN_INVALID / E_PLAN_BUDGET_EXCEEDED
+9. 静态预算（步数、模型调用）                → E_PLAN_BUDGET_EXCEEDED
+10. 确认/执行前：contentHash + bindingHash   → E_PLAN_STATE_INVALID
+11. 确认/执行前：Task 单活约束（BR-12）      → E_TASK_BUSY
 ```
 
-第 4 步与第 5 步分开，是因为错误码不同：前者是“计划想做系统不给的事”，后者是“参数写错了”。混在一起无法定位是模型越权还是模型笔误。
+第 5 步与第 6 步分开，是因为错误码不同：前者是“计划想做系统不给的事”，后者是“参数写错了”。混在一起无法定位是模型越权还是模型笔误。
 
 ## 5. 预算
 
@@ -231,11 +264,30 @@ interface PlanStep {
 | --- | --- |
 | 步骤顺序 | **Phase 1 串行执行**。DAG 只用于校验依赖完整性，不用于并行调度 |
 | 失败传播 | 步骤失败 → 依赖它的步骤标 `blocked`，其余不相关步骤可继续；Plan 标 `partially_failed` |
-| 重试 | 单步骤最多重试 1 次（仅无文件副作用能力）；文件写入不属于计划步骤 |
-| 幂等 | 无文件副作用能力重复执行结果一致；`fs.scan` 受 BR-10 约束（同任务执行中不可再扫） |
 | 取消 | 按 ADR-006 §1.8：Plan 取消只涉及自身本地作业，不中断 Journal 批次 |
 | 文件写入 | 不属于计划步骤；计划只产 `pending` Proposal，执行入口只有 UI（G-4） |
 | 事件记录 | 每个步骤开始/结束各写一行 `plan_step_log`，含错误码与耗时，供报告与恢复使用 |
+
+### 6.1 重试安全性（与文件副作用分开判断）
+
+**"无文件副作用"不等于"可安全重试"**。`db.write` 与 `proposal.write` 都不碰用户文件，但重试可能产生重复记录。重试策略必须逐能力声明，不能由副作用类别推导。
+
+| 能力 | 重试策略 | 依据 |
+| --- | --- | --- |
+| `proposal.list` | 可重试 | 纯查询 |
+| `index.search` | 可重试 | 纯查询 |
+| `report.compose` | 可重试 | 纯计算，不落库 |
+| `duplicate.detect` | 可重试（受预算约束） | 不持久化，只读文件哈希 |
+| `fs.scan` | **不自动重试** | 写 `files` / `proposals`；重试需先有幂等手段（查任务状态），Phase 1 不提供 |
+| `conflict.detect` | **不自动重试** | 写 `conflicts`；重复执行可能产生重复记录 |
+| `index.build` | **不自动重试** | 重复构建策略未定（§9） |
+
+规则：
+
+1. 默认只有"纯查询 / 纯计算 / 不持久化"能力允许自动重试；有 `db.write` 或 `proposal.write` 的能力默认不自动重试。
+2. 若要放开某项的重试，必须由实现声明幂等并提供测试（重复执行不产生重复记录），同时更新本表。
+3. 重试是**同一计划步骤的再次执行**，不产生新计划版本，不改变 `contentHash`；步骤 `id` 与 `status` 由本地执行器维护。
+4. 重试次数上限：每个步骤最多 1 次，且仅限上表标"可重试"的能力。
 
 ## 7. 已知缺口（必须先由 SRS v1.1 裁决）
 
@@ -265,3 +317,5 @@ interface PlanStep {
 4. 是否允许 `export.changeList` 以“下一步建议”形式出现在报告中（当前：不让 Planner 调用，只提示用户手动导出）。
 5. 计划缓存淘汰策略（按条数还是按天）。
 6. `report.compose` 是否需要落库留存（影响历史报告与副作用分类；当前定为不落库）。
+7. `conflict.detect` 的幂等实现：重复执行时是否清空旧检测记录，决定能否放开重试。
+8. `index.build` 的重复构建策略：重建还是增量，决定能否放开重试。
