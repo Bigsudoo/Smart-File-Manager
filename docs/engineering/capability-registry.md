@@ -3,9 +3,9 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档类型 | 能力目录 + 计划 DSL（Phase 0 产物 3） |
-| 版本 | v0.7（草案，第六轮：检测状态、接口职责与报告口径） |
+| 版本 | v0.8（草案，第七轮：检测运行态与报告来源） |
 | 日期 | 2026-11-19 |
-| 上游 | ADR-006 §1.2、§1.3、§1.6、§1.7；`docs/srs.md` v1.0；`api/oas.yaml` |
+| 上游 | ADR-006 §1.2、§1.3、§1.6、§1.7；`docs/srs.md` v1.1（冻结）；`api/oas.yaml` |
 | 下游 | Phase 1 Gate 与 Registry 实现；契约草案（plans 分组） |
 
 ## 0. 目的与规则
@@ -128,15 +128,25 @@ args:
 | 状态 | 数据表现 | 报告口径 |
 | --- | --- | --- |
 | 从未检测 | 无 `duplicate_runs` 行 | "尚未检测" |
-| 检测中 | 存在 `running` 行 | "检测中"（正常提交后才可见，见原子边界） |
+| 检测中 | 存在 `running` 行 | "检测中"（`running` 独立提交，外部可见） |
 | 完成且无重复 | `completed` 且 0 组 | "已完成，未发现重复" |
 | 完成且有重复 | `completed` 且 N 组 | 正常展示 |
 | 检测失败 | `failed` 行且无分组 | "最近一次检测失败"，如有旧完成快照则展示旧快照并标注 |
 | 被新检测取代 | `superseded` 行 | 不读取；保留审计 |
 
-**快照选择**：报告读取"最新 `completed` 且未被 `superseded` 的 run"。若最新 run 为 `failed`，展示最近一次可用的 `completed` 快照并标注"最近一次检测失败"；若从未有 completed，则显示"未检测"。
+**快照选择**：报告读取"最新 `completed` 且未被 `superseded` 的 run"。若最新 run 为 `running`，显示"检测中"并保留旧快照入口；若最新为 `failed`，展示最近一次可用的 `completed` 快照并标注"最近一次检测失败"；若从未有 completed，则显示"未检测"。
 
-**原子边界**：一次成功检测在**同一事务**内完成——插入 `run(running)` → 写组 → 写组文件关联 → 将本次 run 置 `completed`、旧 run 置 `superseded`。任一步失败整体回滚，旧快照保持不变。失败记录单独用一个小事务写入 `failed` 行（不含任何分组），失败快照永不与完成快照混淆。
+**执行阶段与可见性（R-07）**：`running` 必须独立提交，否则外部永远看不到检测中：
+
+1. 事务 1：插入 `run(running)` 并提交（外部立即可见）；
+2. 执行哈希（可能耗时较长，不占用写事务）；
+3. 事务 2：写分组 → 写组文件关联 → 本次 run 置 `completed`、旧 run 置 `superseded`，整体提交；
+4. 失败：事务 3 将本次 run 置 `failed`（`error_code` 记录原因），不写任何分组；
+5. 进程异常退出：启动恢复将遗留 `running` 置 `failed`（`error_code = E_TASK_STATE_INVALID`，`reason = "interrupted"`），不自动续跑；已提交的旧快照保持可用。
+
+"完成状态 + 分组"同属事务 2，读取者看不到半成品；`running` 只是检测进行态，不代表快照可用。
+
+**并发互斥**：同一 Task 同一时刻至多一个 `running` 检测。已有 `running` 时再次调用 `POST /duplicates/detect` 返回 `E_TASK_BUSY`（复用现有错误码），不得启动第二个检测。
 
 **一致性读取**：报告在单个读事务内读取 run + groups + files，不得跨事务拼接；完成状态与分组数据同一提交边界，读取者看不到"状态完成但分组只写一半"或反之。
 
@@ -155,7 +165,7 @@ args:
 
 **文件归属校验（R-06）**：写入组文件关联时，必须在同一事务内校验 `files.task_id = run.task_id`；外键 `file_id → files(id)` 负责存在性，跨表归属由事务校验 + 集成测试保证（SQLite 不强制跨表条件），不得只靠业务代码约定。
 
-**截断语义**：`maxFiles` 截断时按"文件大小降序、路径升序"确定性排序取前 N 个；run 记 `truncated = 1`、`hashed_files = N`；报告必须标注"仅检测前 N 个文件，结果不完整"，不得表述为"未发现其他重复"；截断结果记为"完成但被截断"，不视为完整完成。
+**截断语义**：`maxFiles` 截断时按"文件大小降序、路径升序"确定性排序取前 N 个。路径比较规则必须可复现：以 Windows 语义进行 case-fold（大小写不敏感）、分隔符统一为正斜杠、按 Unicode 码元序（ordinal）比较；完全相同的折叠结果再以原始路径 ordinal 作最终 tiebreaker。run 记 `truncated = 1`、`hashed_files = N`；报告必须标注"仅检测前 N 个文件，结果不完整"，不得表述为"未发现其他重复"；截断结果记为"完成但被截断"，不视为完整完成。排序规则必须有单元测试覆盖大小写与分隔符差异。
 
 副作用由 `fs.read` 调整为 `fs.read`、`db.write`；幂等性依赖 run/superseded 语义，实现并测试通过前**不自动重试**。SRS 实体登记（`duplicate_runs` / `duplicate_groups` / `duplicate_group_files`）待两份文档验收后按已授权范围登记至 SRS v1.2。
 
@@ -330,7 +340,7 @@ v1 与 v2 不是两套 schema，而是**同一 schema 在状态约束下的两�
 | `proposal.list` | 可重试 | 纯查询 |
 | `index.search` | 可重试 | 纯查询 |
 | `report.compose` | 可重试 | 纯计算，不落库 |
-| `duplicate.detect` | **暂不自动重试** | A 方案下写 `duplicate_groups`；replace 事务实现并测试通过后按幂等结论放开 |
+| `duplicate.detect` | **暂不自动重试** | A 方案下写 `duplicate_runs` / 分组；run/superseded 语义测试通过后按幂等结论放开 |
 | `fs.scan` | **不自动重试** | 写 `files` / `proposals`；重试需先有幂等手段（查任务状态），Phase 1 不提供 |
 | `conflict.detect` | **不自动重试** | 写 `proposals` / `conflicts`（建议层）；重复执行可能产生重复记录 |
 | `index.build` | **不自动重试** | 重复构建策略未定（§9） |
@@ -346,21 +356,21 @@ v1 与 v2 不是两套 schema，而是**同一 schema 在状态约束下的两�
 
 | 缺口 | 影响 | 建议 |
 | --- | --- | --- |
-| 扫描器不支持 `mtimeWithinDays` / `sizeRange` | 目标文本里的“最近”“上个月”无法落地 | FR-05 增补时间过滤；否则计划只能拒绝该类目标 |
+| 扫描器不支持 `mtimeWithinDays` / `sizeRange` | 目标文本里的“最近”“上个月”无法落地 | **未来需求**：FR-05 增补时间过滤；不纳入本次 SRS v1.2 授权范围 |
 | 无独立的元数据能力 | “找出大文件”只能借道 `proposal.list` | 第一版不新增能力，先拒绝该目标 |
 | `index.build` 耗时 | 可预估（文件数 × 正文抽取吞吐），但精度待性能基线校准 | 需用户确认 + 展示预估；不得声称精确 |
 | 检索为词法匹配 | “讲注意力的论文”可能零命中 | 明确返回“未命中”，不得让模型编造 |
 | `duplicate.detect` 全量哈希 | 10 万文件不可接受 | 用 `maxFiles` 截断并提示；截断语义见 §2.2，禁止表述为完整完成 |
-| ~~步骤输出无传递机制~~ | 已裁决 A：`duplicate.detect` 结果落库（实体与生命周期见 §2.2） | 实现待 Phase 1；SRS v1.2 登记三个实体 |
+| ~~步骤输出无传递机制~~ | 已裁决 A：`duplicate.detect` 结果落库（实体与生命周期见 §2.2） | 实现待 Phase 1；SRS v1.2 登记 `duplicate_runs` / `duplicate_groups` / `duplicate_group_files` 三个实体（第三实体属新增授权，需确认） |
 | 计划外的能力缺口说明无承载字段 | E-03 / E-06 要求"明确说明不支持"，但 PlanRecord 没有对应字段 | 在 plans 契约中定义（响应字段或 UI 文案），不得临时改 PlanDocument |
-| ~~`duplicate-report` 数据来源~~ | 已改为读取 `duplicate_groups` 快照（§8） | 随 A 方案实现同步 |
+| ~~`duplicate-report` 数据来源~~ | 已改为读取 run + 快照（§8） | 随 A 方案实现同步 |
 
 ## 8. 报告模板
 
 | 模板 | 字段 | 数据来源 |
 | --- | --- | --- |
 | `organize-summary` | 扫描数、建议数、高/中/低置信分布、冲突数、下一步建议 | 本地统计 |
-| `duplicate-report` | 重复组数、涉及文件数、可释放空间、最大组 | `duplicate_groups` 快照（仅最新 completed run；stale 组只展示不计入统计；可释放空间按 §2.2 公式计算） |
+| `duplicate-report` | 重复组数、涉及文件数、可释放空间、最大组 | `duplicate_runs`（选快照/判状态）+ `duplicate_groups`（分组）+ `duplicate_group_files`（present/moved 与可释放空间计算）；stale 组只展示不计入统计 |
 | `unrecognized-report` | 未识别文件列表、原因分布、建议动作 | `proposal.list(tier=low)` |
 
 约束：模板中所有数字由本地填充；模型只能改写“下一步建议”等非数字措辞，且改写结果需通过 schema。
