@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档类型 | 能力目录 + 计划 DSL（Phase 0 产物 3） |
-| 版本 | v0.5（草案，第四轮：重复检测输出持久化设计） |
+| 版本 | v0.6（草案，第五轮：A 方案数据契约细化） |
 | 日期 | 2026-11-19 |
 | 上游 | ADR-006 §1.2、§1.3、§1.6、§1.7；`docs/srs.md` v1.0；`api/oas.yaml` |
 | 下游 | Phase 1 Gate 与 Registry 实现；契约草案（plans 分组） |
@@ -112,19 +112,36 @@ args:
 
 | 实体 | 关键字段 | 说明 |
 | --- | --- | --- |
-| `duplicate_groups` | id、task_id、size、hash、total_bytes、created_at | 一次检测的分组快照 |
-| `duplicate_group_files` | group_id、file_id | 分组与文件快照的关联 |
+| `duplicate_groups` | id、task_id、scan_id、size、hash、total_bytes、status、created_at | 一次检测的分组快照；`status ∈ active / stale` |
+| `duplicate_group_files` | group_id、file_id、state | 分组与文件快照的关联；`state ∈ present / moved` |
 
-生命周期与一致性：
+**stale 的落点（二级）**：
 
-1. **生成**：单事务内"删除该 Task 旧分组 → 写入新分组"（replace 语义），重复执行不产生重复记录；
-2. **归属**：分组属于 Task（当前一次扫描对应一个 Task，`startScan` 仅允许 `authorized`），不跨任务复用；
-3. **失效**：任务执行后源文件路径变化，分组中已移动文件标 `stale`；报告只读展示并标注，不静默重算；
-4. **清理**：随 Task 级联删除，或"彻底清除数据"时删除；
-5. **读取**：`report.compose` 按 `taskId` 读取该快照，报告数字来自快照；报告阶段不得重新哈希；
-6. **失败**：事务失败则不写入任何分组，旧快照保持不变（先删后写必须同事务，失败回滚）。
+- 文件级：执行或外部变动导致某个文件离开原路径 → `duplicate_group_files.state = moved`；
+- 组级：组内**全部**文件均为 `moved` → `duplicate_groups.status = stale`；部分移动不标组级 stale；
+- 报告默认只展示 `status = active` 的组；stale 组折叠展示并标注"全部文件已移动"，不参与"可释放空间"统计。
 
-副作用由 `fs.read` 调整为 `fs.read`、`db.write`；幂等性依赖 replace 事务，实现并测试通过前**不自动重试**。SRS 实体登记（`duplicate_groups` / `duplicate_group_files`）需单独授权后补充。
+**快照身份**：当前 Task 生命周期下 `startScan` 仅允许 `authorized`，扫描完成后进入 `ready`，不存在同一 Task 内二次扫描，因此 `task_id` 即快照身份。`scan_id` 为前瞻字段（nullable）：未来若放开重扫，必须持久化 `ScanJob.scanId` 并纳入唯一约束，否则旧快照会与新快照混淆。
+
+**replace 的原子边界**（同一事务，任一步失败整体回滚）：
+
+1. 清除该 `task_id` 下旧分组与关联；
+2. 写入新分组；
+3. 写入组与文件关联；
+4. 更新快照状态（`active`）。
+
+禁止出现"旧分组已删、新分组只写一半"的中间态；事务失败时旧快照保持不变。
+
+**唯一约束**：
+
+- `duplicate_groups`：`UNIQUE(task_id, hash)`——同一 Task 内同内容只允许一个分组；`size` 用于辅助校验，同 hash 不同 size 视为异常，不合并、记入异常清单（不进入分组结果）；
+- `duplicate_group_files`：主键 `(group_id, file_id)`，防止重复关联。
+
+**归属与清理**：分组属于 Task、不跨任务复用；随 Task 级联删除，或在"彻底清除数据"时删除。
+
+**报告读取**：`report.compose` 按 `taskId` 读取该快照，报告数字来自快照；报告阶段不得重新哈希，也不得读取 stale 组参与统计。
+
+副作用由 `fs.read` 调整为 `fs.read`、`db.write`；幂等性依赖 replace 事务，实现并测试通过前**不自动重试**。SRS 实体登记（`duplicate_groups` / `duplicate_group_files`）待授权后补充（授权已给出，按评审要求延后到两份文档最新版验收通过）。
 
 **`index.search`**
 
