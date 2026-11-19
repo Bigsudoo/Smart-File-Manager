@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档类型 | 能力目录 + 计划 DSL（Phase 0 产物 3） |
-| 版本 | v0.4（草案，第三轮：建议层副作用分类修正） |
+| 版本 | v0.5（草案，第四轮：重复检测输出持久化设计） |
 | 日期 | 2026-11-19 |
 | 上游 | ADR-006 §1.2、§1.3、§1.6、§1.7；`docs/srs.md` v1.0；`api/oas.yaml` |
 | 下游 | Phase 1 Gate 与 Registry 实现；契约草案（plans 分组） |
@@ -40,7 +40,7 @@
 | `fs.scan` | 扫描 + 解析 + 分类 + 歧义闸门 | `fs.read`、`db.write`、`proposal.write` | allowed | 否 | `POST /v1/tasks/{taskId}/scan` |
 | `proposal.list` | 按条件筛选建议层（含未识别） | —（纯查询） | allowed | 否 | `GET /v1/tasks/{taskId}/proposals` |
 | `conflict.detect` | 同名冲突检测 | `proposal.write` | allowed | 否 | `POST /v1/tasks/{taskId}/conflicts` |
-| `duplicate.detect` | 本地哈希重复检测 | `fs.read` | allowed | 超阈值时是 | `GET /v1/tasks/{taskId}/duplicates` |
+| `duplicate.detect` | 本地哈希重复检测 | `fs.read`、`db.write`（A 方案，见 §2.2） | allowed | 超阈值时是 | `GET /v1/tasks/{taskId}/duplicates` |
 | `index.search` | 已索引范围检索 | —（纯查询） | allowed | 否 | `POST /v1/search` |
 | `index.build` | 建立检索索引 | `fs.read`、`db.write` | allowed | 是 | `POST /v1/indexes` |
 | `report.compose` | 结构化统计 + 报告 | —（返回结果，不落库） | allowed | 否 | 新增（本地模板） |
@@ -105,6 +105,26 @@ args:
   taskId: $task
   maxFiles: 1..5000            # 初值；超出时需用户确认（见 §5）
 ```
+
+**输出持久化（A 方案，设计方向已批准；实现待 Phase 1）**
+
+现有实现只返回 `DuplicatePage`，结果不落库，导致 `report.compose` 无法读取重复分组。A 方案将其落库：
+
+| 实体 | 关键字段 | 说明 |
+| --- | --- | --- |
+| `duplicate_groups` | id、task_id、size、hash、total_bytes、created_at | 一次检测的分组快照 |
+| `duplicate_group_files` | group_id、file_id | 分组与文件快照的关联 |
+
+生命周期与一致性：
+
+1. **生成**：单事务内"删除该 Task 旧分组 → 写入新分组"（replace 语义），重复执行不产生重复记录；
+2. **归属**：分组属于 Task（当前一次扫描对应一个 Task，`startScan` 仅允许 `authorized`），不跨任务复用；
+3. **失效**：任务执行后源文件路径变化，分组中已移动文件标 `stale`；报告只读展示并标注，不静默重算；
+4. **清理**：随 Task 级联删除，或"彻底清除数据"时删除；
+5. **读取**：`report.compose` 按 `taskId` 读取该快照，报告数字来自快照；报告阶段不得重新哈希；
+6. **失败**：事务失败则不写入任何分组，旧快照保持不变（先删后写必须同事务，失败回滚）。
+
+副作用由 `fs.read` 调整为 `fs.read`、`db.write`；幂等性依赖 replace 事务，实现并测试通过前**不自动重试**。SRS 实体登记（`duplicate_groups` / `duplicate_group_files`）需单独授权后补充。
 
 **`index.search`**
 
@@ -277,7 +297,7 @@ v1 与 v2 不是两套 schema，而是**同一 schema 在状态约束下的两�
 | `proposal.list` | 可重试 | 纯查询 |
 | `index.search` | 可重试 | 纯查询 |
 | `report.compose` | 可重试 | 纯计算，不落库 |
-| `duplicate.detect` | 可重试（受预算约束） | 不持久化，只读文件哈希 |
+| `duplicate.detect` | **暂不自动重试** | A 方案下写 `duplicate_groups`；replace 事务实现并测试通过后按幂等结论放开 |
 | `fs.scan` | **不自动重试** | 写 `files` / `proposals`；重试需先有幂等手段（查任务状态），Phase 1 不提供 |
 | `conflict.detect` | **不自动重试** | 写 `proposals` / `conflicts`（建议层）；重复执行可能产生重复记录 |
 | `index.build` | **不自动重试** | 重复构建策略未定（§9） |
@@ -298,8 +318,9 @@ v1 与 v2 不是两套 schema，而是**同一 schema 在状态约束下的两�
 | `index.build` 耗时不可估 | 大目录建索引可能很慢 | 需用户确认 + 预估耗时展示 |
 | 检索为词法匹配 | “讲注意力的论文”可能零命中 | 明确返回“未命中”，不得让模型编造 |
 | `duplicate.detect` 全量哈希 | 10 万文件不可接受 | 用 `maxFiles` 截断并提示，不静默 |
-| **步骤输出无传递机制** | `duplicate.detect` 结果不持久化，DSL 只支持 `$task` / `$scope` 占位符，`report.compose` 无法读取上游步骤输出 | Phase 1 前裁决：持久化重复分组 / 增加受控输出引用 / 报告不接重复结果（见 eval §9.1） |
+| ~~步骤输出无传递机制~~ | 已裁决 A：`duplicate.detect` 结果落库（实体与生命周期见 §2.2），报告按 `taskId` 读快照 | 实现待 Phase 1；SRS 实体登记（`duplicate_groups` / `duplicate_group_files`）待授权 |
 | 计划外的能力缺口说明无承载字段 | E-03 / E-06 要求"明确说明不支持"，但 PlanRecord 没有对应字段 | 在 plans 契约中定义（响应字段或 UI 文案），不得临时改 PlanDocument |
+| `duplicate-report` 数据来源 | 报告模板目前写"`duplicate.detect` 结果"，A 方案落地后应改为"`duplicate_groups` 快照" | 随实现同步更新 §8 |
 
 ## 8. 报告模板
 
