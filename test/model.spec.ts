@@ -43,6 +43,7 @@ interface FakeState {
 
 interface FakeProvider {
   test(): Promise<{ ok: boolean; latencyMs: number; error: string | null }>
+  listModels(): Promise<string[]>
   classify(files: ModelFilePayload[]): Promise<ModelSuggestion[]>
 }
 
@@ -50,6 +51,7 @@ function fakeProvider(): { state: FakeState; create: (config: { baseUrl: string;
   const state: FakeState = { configs: [], ok: true, throwOnClassify: false }
   const provider: FakeProvider = {
     test: async () => ({ ok: state.ok, latencyMs: 7, error: state.ok ? null : 'HTTP 401' }),
+    listModels: async () => ['demo-model'],
     classify: async (files) => {
       if (state.throwOnClassify) throw new ModelRequestError('网络不可达', 'network')
       return files.map(() => ({
