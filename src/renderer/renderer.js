@@ -1313,6 +1313,28 @@ async function clearModelKey() {
   }
 }
 
+async function discoverModel() {
+  setModelStatus('正在探测本机模型（只读模型列表，不发送文件）…')
+  try {
+    const result = await invoke('POST /v1/model/discover', {})
+    const reachable = result.candidates.filter((entry) => entry.reachable && entry.models.length > 0)
+    if (reachable.length === 0) {
+      setModelStatus(result.note)
+      return
+    }
+    const first = reachable[0]
+    $('set-modelProvider').value = 'local'
+    $('set-modelBaseUrl').value = first.baseUrl
+    $('set-modelName').value = first.models[0]
+    const summary = reachable
+      .map((entry) => `${entry.baseUrl} → ${entry.models.slice(0, 3).join(' / ')}`)
+      .join('；')
+    setModelStatus(`已发现本机服务：${summary}（已填入第一个，保存后生效）`)
+  } catch (error) {
+    setModelStatus(`探测失败：${error.message}`)
+  }
+}
+
 async function testModel() {
   setModelStatus('测试中…')
   try {
@@ -1714,6 +1736,13 @@ $('exclusion-rule-type').addEventListener('change', () => {
 $('save-settings').addEventListener('click', saveAppSettings)
 $('reload-settings').addEventListener('click', () => void loadAppSettings())
 $('save-model-config').addEventListener('click', saveModelConfig)
+$('discover-model').addEventListener('click', discoverModel)
+$('set-modelProvider').addEventListener('change', () => {
+  if ($('set-modelProvider').value !== 'local') return
+  if ($('set-modelBaseUrl').value.trim() === '') $('set-modelBaseUrl').value = 'http://127.0.0.1:11434/v1'
+  // 选到本地模型且还没填端点时，顺手探测一次，省掉“先查端口再手填”的步骤。
+  if ($('set-modelName').value.trim() === '') void discoverModel()
+})
 $('save-model-key').addEventListener('click', saveModelKey)
 $('clear-model-key').addEventListener('click', clearModelKey)
 $('test-model').addEventListener('click', testModel)
