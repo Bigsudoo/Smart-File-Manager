@@ -104,6 +104,32 @@ export function isLocalUrl(value: string): boolean {
   }
 }
 
+/**
+ * 常见本机 OpenAI 兼容服务端点（ADR-004 §1.1：local 只允许回环地址）。
+ *
+ * 探测只读 `GET {baseUrl}/models`，不发送任何用户文件；端口顺序即默认优先级。
+ */
+export const DEFAULT_LOCAL_ENDPOINTS: readonly string[] = [
+  'http://127.0.0.1:11434/v1', // Ollama
+  'http://127.0.0.1:1234/v1', // LM Studio
+  'http://127.0.0.1:8080/v1', // llama.cpp server
+]
+
+/** 单个本机端点的探测结果（OAS: ModelDiscoveryCandidate）。 */
+export interface ModelDiscoveryCandidate {
+  baseUrl: string
+  reachable: boolean
+  models: string[]
+  latencyMs: number
+  error: string | null
+}
+
+/** 本机模型探测结果（OAS: ModelDiscovery）。 */
+export interface ModelDiscovery {
+  candidates: ModelDiscoveryCandidate[]
+  note: string
+}
+
 function stripFence(text: string): string {
   const trimmed = text.trim()
   const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(trimmed)
@@ -137,6 +163,47 @@ export class OpenAIClient {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       return { ok: false, latencyMs: Date.now() - started, error: message }
+    }
+  }
+
+  /**
+   * 读取模型列表：只发 `GET {baseUrl}/models`，不含任何用户文件内容。
+   *
+   * 用于设置页「检测本机模型」与接入前的可用性判断；兼容 OpenAI 形状（data[].id）
+   * 与部分服务的 `models[].name` 形状。数量为 0 视为不可用（避免选中空服务）。
+   */
+  async listModels(timeoutMs = 2000): Promise<string[]> {
+    const base = this.config.baseUrl.replace(/\/+$/, '')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const response = await this.fetchImpl(`${base}/models`, {
+        method: 'GET',
+        headers: this.config.apiKey ? { authorization: `Bearer ${this.config.apiKey}` } : {},
+        signal: controller.signal,
+      })
+      if (!response.ok) {
+        throw new ModelRequestError(`模型服务返回 HTTP ${response.status}`, 'http', response.status)
+      }
+      const body = (await response.json()) as {
+        data?: Array<{ id?: unknown }>
+        models?: Array<{ name?: unknown }>
+      }
+      const ids = Array.isArray(body.data)
+        ? body.data.map((entry) => (typeof entry?.id === 'string' ? entry.id : '')).filter((id) => id !== '')
+        : Array.isArray(body.models)
+          ? body.models.map((entry) => (typeof entry?.name === 'string' ? entry.name : '')).filter((id) => id !== '')
+          : []
+      if (ids.length === 0) throw new ModelRequestError('模型服务没有返回任何模型', 'output')
+      return ids
+    } catch (error) {
+      if (error instanceof ModelRequestError) throw error
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new ModelRequestError(`模型探测超时（${timeoutMs}ms）`, 'network')
+      }
+      throw new ModelRequestError(error instanceof Error ? error.message : String(error), 'network')
+    } finally {
+      clearTimeout(timer)
     }
   }
 

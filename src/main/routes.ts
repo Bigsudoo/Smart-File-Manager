@@ -339,6 +339,13 @@ export const ROUTES: Route[] = [
     handle: (service, ctx) => service.previewModelPayload(body<{ taskId?: string }>(ctx).taskId),
   },
   {
+    method: 'POST',
+    path: '/v1/model/discover',
+    operationId: 'discoverLocalModels',
+    status: 200,
+    handle: (service, ctx) => service.discoverLocalModels(body<{ baseUrls?: string[] }>(ctx)),
+  },
+  {
     method: 'GET',
     path: '/v1/settings',
     operationId: 'getSettings',
