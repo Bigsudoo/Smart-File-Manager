@@ -30,6 +30,7 @@ interface Recorded {
 interface FakeServer {
   baseUrl: string
   requests: Recorded[]
+  stats: { inFlight: number; maxInFlight: number }
   close(): Promise<void>
 }
 
@@ -37,6 +38,7 @@ type Handler = (recorded: Recorded, response: ServerResponse) => void
 
 async function startServer(handler: Handler): Promise<FakeServer> {
   const requests: Recorded[] = []
+  const stats = { inFlight: 0, maxInFlight: 0 }
   const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const chunks: Buffer[] = []
     request.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -54,6 +56,11 @@ async function startServer(handler: Handler): Promise<FakeServer> {
         body,
       }
       requests.push(recorded)
+      stats.inFlight += 1
+      stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight)
+      response.on('close', () => {
+        stats.inFlight -= 1
+      })
       handler(recorded, response)
     })
   })
@@ -63,6 +70,7 @@ async function startServer(handler: Handler): Promise<FakeServer> {
   return {
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
     requests,
+    stats,
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections?.()
@@ -222,5 +230,27 @@ describe('服务层：真实 HTTP 链路', () => {
     assert.ok(apple)
     assert.ok(apple.targetPath.replace(/[\\/][^\\/]*$/, '').endsWith('未归类'), '非法输出应回退规则分类')
     assert.equal(apple.confidenceTier, 'low')
+  })
+
+  it('几十份歧义文件按批次并发请求（不再串行等待）', async () => {
+    server = await startServer((recorded, response) => {
+      setTimeout(() => replyWithSuggestions(recorded, response), 200)
+    })
+    const service = new TaskService(db, fakePolicy())
+    service.patchModelConfig({ mode: 'local', baseUrl: server.baseUrl, model: 'fake-model' })
+
+    for (let index = 0; index < 45; index += 1) {
+      await touch(scanRoot, `资料${String(index).padStart(2, '0')}.txt`, `第 ${index} 份普通内容`)
+    }
+
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    const job = await scanAndWait(service, task.id)
+
+    assert.equal(job.status, 'completed')
+    assert.equal(server.requests.length, 3, '45 个文件应按每批 20 条拆成 3 批')
+    assert.ok(server.stats.maxInFlight >= 2, `批次应并发发出，实际最大并发 ${server.stats.maxInFlight}`)
+    const batchSizes = server.requests.map((request) => payloadFiles(request).length).sort((a, b) => b - a)
+    assert.deepEqual(batchSizes, [20, 20, 5])
+    assert.equal(service.listProposals(task.id).items.length, 45)
   })
 })

@@ -23,7 +23,7 @@ let db: Database
 
 interface Recorder {
   calls: ModelFilePayload[][]
-  factory: (config: { baseUrl: string; model: string; apiKey: string }) => Pick<OpenAIClient, 'test' | 'classify'>
+  factory: (config: { baseUrl: string; model: string; apiKey: string }) => Pick<OpenAIClient, 'test' | 'classify' | 'listModels'>
 }
 
 function recorder(
@@ -35,6 +35,9 @@ function recorder(
     factory: () => ({
       async test() {
         return { ok: true, latencyMs: 1, error: null }
+      },
+      async listModels() {
+        return ['fake-model']
       },
       async classify(files) {
         calls.push(files)
