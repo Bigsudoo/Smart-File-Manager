@@ -30,6 +30,7 @@ import {
 } from './classify.ts'
 import {
   CLASSIFY_PROMPT_VERSION,
+  DEFAULT_LOCAL_ENDPOINTS,
   DEFAULT_MODEL_CONFIG,
   ModelRequestError,
   OpenAIClient,
@@ -37,6 +38,7 @@ import {
   isHttpUrl,
   isLocalUrl,
   type ModelConfig,
+  type ModelDiscovery,
   type ModelFilePayload,
   type ModelSuggestion,
   type ModelTestResult,
@@ -267,7 +269,7 @@ export class TaskService {
     baseUrl: string
     model: string
     apiKey: string
-  }) => Pick<OpenAIClient, 'test' | 'classify'>
+  }) => Pick<OpenAIClient, 'test' | 'classify' | 'listModels'>
   /** FR-19：按任务保存扫描作业（内存态，不落库）。 */
   private readonly scans = new Map<string, ScanJobState>()
   private readonly journalNote = '执行与撤销均已接入（FR-09 ~ FR-12）；撤销窗口由设置项 undoWindowHours 控制'
@@ -278,7 +280,7 @@ export class TaskService {
     adapter?: ModelAdapter,
     ops?: FileOps,
     secrets?: SecretStore,
-    modelClientFactory?: (config: { baseUrl: string; model: string; apiKey: string }) => Pick<OpenAIClient, 'test' | 'classify'>,
+    modelClientFactory?: (config: { baseUrl: string; model: string; apiKey: string }) => Pick<OpenAIClient, 'test' | 'classify' | 'listModels'>,
   ) {
     this.db = db
     this.policy = policy
@@ -548,8 +550,12 @@ export class TaskService {
       if (this.modelEnabled()) {
         try {
           job.currentPath = '模型分类中…'
-          modelMap = await this.classifyWithModel(allFiles, job.control, snippets)
-        } catch {
+          modelMap = await this.classifyWithModel(allFiles, job.control, snippets, (done, total) => {
+            job.currentPath = `模型分类 ${done}/${total}`
+          })
+        } catch (error) {
+          // 取消/暂停触发的检查点异常必须继续上抛，不能被模型降级吞掉（FR-19）。
+          if (error instanceof ScanAbortError) throw error
           modelMap = null
         } finally {
           job.currentPath = null
@@ -1521,6 +1527,52 @@ export class TaskService {
 
   /* ---------------- 云端模型 Provider（ADR-004） ---------------- */
 
+  /**
+   * 探测本机 OpenAI 兼容服务（Ollama / LM Studio / llama.cpp），供设置页一键接入。
+   *
+   * 只允许回环地址：只读模型列表，不发送任何用户文件（BR-08 的本地同构约束）。
+   * 探测失败不抛错，返回 reachable=false 与原因，避免把「本机没装模型」当成异常。
+   */
+  async discoverLocalModels(input: { baseUrls?: string[] } = {}): Promise<ModelDiscovery> {
+    const raw = Array.isArray(input.baseUrls) && input.baseUrls.length > 0 ? input.baseUrls : [...DEFAULT_LOCAL_ENDPOINTS]
+    const endpoints: string[] = []
+    for (const value of raw) {
+      const baseUrl = String(value).trim().replace(/\/+$/, '')
+      if (!isLocalUrl(baseUrl)) {
+        throw new DomainError('E_INVALID_ARGUMENT', '只能探测本机端点（localhost / 127.0.0.1 / ::1）', { baseUrl })
+      }
+      if (!endpoints.includes(baseUrl)) endpoints.push(baseUrl)
+    }
+
+    const candidates = await Promise.all(
+      endpoints.map(async (baseUrl) => {
+        const started = Date.now()
+        try {
+          const client = this.modelClientFactory({ baseUrl, model: '', apiKey: 'local' })
+          const models = await client.listModels(1500)
+          return { baseUrl, reachable: true, models, latencyMs: Date.now() - started, error: null }
+        } catch (error) {
+          return {
+            baseUrl,
+            reachable: false,
+            models: [],
+            latencyMs: Date.now() - started,
+            error: error instanceof Error ? error.message : String(error),
+          }
+        }
+      }),
+    )
+
+    const reachable = candidates.filter((entry) => entry.reachable)
+    return {
+      candidates,
+      note:
+        reachable.length === 0
+          ? '未发现可用的本机模型：请先启动 Ollama（默认端口 11434）或 LM Studio（默认端口 1234）后重试。'
+          : `发现 ${reachable.length} 个本机服务；选定端点与模型后保存，即可让本地模型参与整理建议（探测只读模型列表，不发送文件）。`,
+    }
+  }
+
   /** 读取模型配置；缺省为 rules，不联网。 */
   private storedModelConfig(): ModelConfig {
     const row = this.db.prepare("SELECT value FROM settings WHERE key = 'model_config'").get() as
@@ -1781,6 +1833,7 @@ export class TaskService {
     files: ScannedFile[],
     control?: ScanControl,
     snippets?: Map<string, SnippetResult>,
+    onProgress?: (done: number, total: number) => void,
   ): Promise<Map<string, Classification>> {
     const config = this.storedModelConfig()
     if (config.mode === 'rules') return new Map()
@@ -1805,15 +1858,28 @@ export class TaskService {
     }
     if (pending.length === 0) return result
 
+    // ADR-004 §1.4：单次扫描最多 100 个文件、每批 20 条。
     const MAX_MODEL_FILES = 100
     const BATCH = 20
-    const subset = pending.slice(0, MAX_MODEL_FILES)
-    const client = this.modelClientFactory({ baseUrl: config.baseUrl, model: config.model, apiKey })
+    // 并行批次数：本机服务可并行推理时，「几十份不确定文件」从串行等待降为 1~2 个批次耗时。
+    const CONCURRENCY = 3
+    // 连续失败 2 批即停止排队（E06）：剩余文件回退规则，不再逐批耗满 30s 超时。
+    const MAX_FAILURES = 2
 
-    try {
-      for (let offset = 0; offset < subset.length; offset += BATCH) {
-        await control?.checkpoint()
-        const batch = subset.slice(offset, offset + BATCH)
+    const subset = pending.slice(0, MAX_MODEL_FILES)
+    const batches: Array<Array<{ file: ScannedFile; key: string; snippet: string }>> = []
+    for (let offset = 0; offset < subset.length; offset += BATCH) batches.push(subset.slice(offset, offset + BATCH))
+
+    const client = this.modelClientFactory({ baseUrl: config.baseUrl, model: config.model, apiKey })
+    const cacheHits = result.size
+    let processed = 0
+    let failed = 0
+    let stopped = false
+    let next = 0
+
+    const runBatch = async (batch: Array<{ file: ScannedFile; key: string; snippet: string }>): Promise<void> => {
+      await control?.checkpoint()
+      try {
         const suggestions = await client.classify(
           batch.map((entry) => ({
             fileName: basename(entry.file.absPath),
@@ -1830,10 +1896,34 @@ export class TaskService {
           result.set(entry.file.absPath, classification)
           this.writeModelCache(entry.key, classification)
         })
+      } catch (error) {
+        failed += 1
+        // E06：失败批次回退规则分类；网络类错误说明服务不可达，立即停止排队，避免连续等满超时。
+        if ((error instanceof ModelRequestError && error.kind === 'network') || failed >= MAX_FAILURES) {
+          stopped = true
+        }
+      } finally {
+        processed += batch.length
+        onProgress?.(Math.min(cacheHits + processed, ambiguous.length), ambiguous.length)
       }
-    } catch {
-      // E06：模型不可用时只回退本次新请求；已命中的缓存与已完成的批次保留。
     }
+
+    const workerCount = Math.min(CONCURRENCY, batches.length)
+    const workers: Array<Promise<void>> = []
+    for (let index = 0; index < workerCount; index += 1) {
+      workers.push(
+        (async () => {
+          while (!stopped) {
+            const current = next
+            next += 1
+            if (current >= batches.length) return
+            await runBatch(batches[current]!)
+          }
+        })(),
+      )
+    }
+    await Promise.all(workers)
+
     this.pruneModelCache()
     return result
   }

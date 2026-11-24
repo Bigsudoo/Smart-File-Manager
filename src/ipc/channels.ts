@@ -37,6 +37,7 @@ export const OAS_PATHS = {
   clearModelKey: '/v1/model/key',
   testModel: '/v1/model/test',
   previewModelPayload: '/v1/model/preview',
+  discoverLocalModels: '/v1/model/discover',
   listIndexes: '/v1/indexes',
   buildIndex: '/v1/indexes',
   deleteIndex: '/v1/indexes/{indexId}',

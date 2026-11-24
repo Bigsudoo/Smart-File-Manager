@@ -903,6 +903,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/ModelPreview'
 
+  /v1/model/discover:
+    post:
+      tags: [model]
+      operationId: discoverLocalModels
+      summary: 探测本机 OpenAI 兼容服务（Ollama / LM Studio / llama.cpp）
+      description: |
+        只访问本机回环地址（localhost / 127.0.0.1 / ::1）。默认探测 11434 / 1234 / 8080；
+        通过 GET {baseUrl}/models 读取模型列表，不发送任何用户文件（BR-08 的本地同构约束）。
+        探测失败不返回 5xx，而是 reachable=false 且带 error，由设置页提示用户先启动服务。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelDiscoveryInput'
+      responses:
+        '200':
+          description: 探测结果（按候选端点逐条返回，含不可达项）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelDiscovery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
   /v1/indexes:
     get:
       tags: [index]
@@ -1934,6 +1959,44 @@ components:
                 type: string
               snippet:
                 type: string
+        note:
+          type: string
+
+    ModelDiscoveryInput:
+      type: object
+      properties:
+        baseUrls:
+          type: array
+          description: 只允许本机回环端点；缺省探测 11434 / 1234 / 8080
+          items:
+            type: string
+
+    ModelDiscoveryCandidate:
+      type: object
+      required: [baseUrl, reachable, models, latencyMs]
+      properties:
+        baseUrl:
+          type: string
+        reachable:
+          type: boolean
+        models:
+          type: array
+          items:
+            type: string
+        latencyMs:
+          type: integer
+        error:
+          type: string
+          nullable: true
+
+    ModelDiscovery:
+      type: object
+      required: [candidates, note]
+      properties:
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelDiscoveryCandidate'
         note:
           type: string
 
