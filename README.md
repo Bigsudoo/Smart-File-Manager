@@ -12,7 +12,7 @@
 | --- | --- |
 | 授权目录与排除项（目录/关键词/后缀，任务级 + 长期级） | ✅ |
 | 扫描（暂停 / 继续 / 取消，10 万文件上限与截断提示） | ✅ |
-| 语义分类建议（本地规则 + 可选模型增强，输出必须过 schema） | ✅ |
+| 语义分类建议（本地规则默认；本机模型一键探测接入，只送不确定文件，输出必须过 schema） | ✅ |
 | 可编辑预览（目录树 / 主题视图、分页、批量改目标、排除） | ✅ |
 | 同名冲突（默认跳过 / 保留两份，绝不静默覆盖） | ✅ |
 | 执行（按批上限拆批，Journal 事务 + 跨卷 copy→verify→delete） | ✅ |
@@ -120,7 +120,7 @@ node scripts/build-release.mjs --skip-smoke   # 非交互环境：只做结构�
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | 工程约束与禁止清单（先读） |
 | [`docs/srs.md`](docs/srs.md) | 需求基线 v1.0（FR/BR/NFR/DC 编号即契约） |
-| [`api/oas.yaml`](api/oas.yaml) | 接口契约（38 个 operation） |
+| [`api/oas.yaml`](api/oas.yaml) | 接口契约（40 个 operation） |
 | [`docs/adr/`](docs/adr/) | 架构决策：Electron、事务协议、路径校验、模型接入、AI 边界 |
 | [`docs/engineering/性能基线.md`](docs/engineering/性能基线.md) | 扫描 / 执行 / 撤销 / 哈希的实测数据与崩溃注入结果 |
 | [`docs/engineering/发行说明-0.2.1-demo.md`](docs/engineering/发行说明-0.2.1-demo.md) | Demo 版本说明、运行方式与已知限制 |
