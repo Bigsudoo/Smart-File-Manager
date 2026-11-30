@@ -1888,11 +1888,25 @@ export class TaskService {
             snippet: entry.snippet.slice(0, 800),
           })),
         )
-        if (suggestions.length !== batch.length) {
-          throw new ModelRequestError('模型返回的条目数与请求不一致', 'output')
+        // 按 fileName 回填：模型偶尔漏项或换序时，只让受影响的那条回退规则，而不是整批作废。
+        // 条目字段已在 parseSuggestions 里逐项校验（BR-07），这里只做对齐。
+        if (suggestions.length > batch.length) {
+          throw new ModelRequestError('模型返回的条目数多于请求', 'output')
         }
+        const byName = new Map<string, ModelSuggestion[]>()
+        for (const suggestion of suggestions) {
+          if (!suggestion.fileName) continue
+          const queue = byName.get(suggestion.fileName) ?? []
+          queue.push(suggestion)
+          byName.set(suggestion.fileName, queue)
+        }
+        const positionalOnly = byName.size === 0 && suggestions.length === batch.length
         batch.forEach((entry, index) => {
-          const classification = toClassification(suggestions[index]!, entry.snippet)
+          const fileName = basename(entry.file.absPath)
+          const matched = byName.get(fileName)?.shift()
+          const suggestion = matched ?? (positionalOnly ? suggestions[index] : undefined)
+          if (!suggestion) return
+          const classification = toClassification(suggestion, entry.snippet)
           result.set(entry.file.absPath, classification)
           this.writeModelCache(entry.key, classification)
         })

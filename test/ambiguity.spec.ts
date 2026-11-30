@@ -173,4 +173,28 @@ describe('E06：模型失败不阻塞扫描', () => {
     assert.equal(apple.confidenceTier, 'low')
     assert.equal(service.getTask(taskId).status, 'ready', '任务不得因模型失败而失败')
   })
+
+  it('模型漏项时按 fileName 回填，缺失项单独回退规则（不让整批作废）', async () => {
+    await touch(scanRoot, '香蕉.txt', '香蕉的种植方法')
+    const rec = recorder(() => [
+      {
+        fileName: '苹果.txt',
+        subdir: '笔记',
+        topic: '笔记',
+        keywords: ['水果'],
+        confidenceTier: 'medium' as const,
+        reason: '按文件名判断',
+      },
+    ])
+    const service = await newService(rec.factory)
+    const taskId = await scanNewTask(service)
+
+    const apple = proposalOf(service, taskId, '苹果.txt')
+    assert.ok(dirname(apple.targetPath).endsWith('笔记'), '模型回填应落到对应文件')
+    assert.equal(apple.confidenceTier, 'medium')
+
+    const banana = proposalOf(service, taskId, '香蕉.txt')
+    assert.ok(dirname(banana.targetPath).endsWith('未归类'), '漏掉的条目应回退规则分类')
+    assert.equal(banana.confidenceTier, 'low')
+  })
 })
