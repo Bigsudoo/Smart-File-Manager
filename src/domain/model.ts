@@ -49,7 +49,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v1'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v2'
 
 /** 发送给模型的单条文件信息：文件名、相对路径与最多 800 字正文片段（BR-08 预览可核对）。 */
 export interface ModelFilePayload {
@@ -60,6 +60,8 @@ export interface ModelFilePayload {
 }
 
 export interface ModelSuggestion {
+  /** 模型回显的文件名：用于按文件名回填，容忍漏项与换序；缺失时为 null。 */
+  fileName?: string | null
   subdir: string
   topic: string | null
   keywords: string[]
@@ -207,13 +209,21 @@ export class OpenAIClient {
     }
   }
 
-  async classify(files: ModelFilePayload[], timeoutMs = 30_000): Promise<ModelSuggestion[]> {
+  async classify(files: ModelFilePayload[], timeoutMs = 120_000): Promise<ModelSuggestion[]> {
     if (files.length === 0) return []
     const prompt = [
-      '你是文件整理助手。根据文件名与相对路径判断文件应归入哪个用途子目录。',
+      '你是文件整理助手。根据文件名、相对路径与正文片段（可能为空，PDF 常为空）判断文件应归入哪个用途子目录。',
       '只输出 JSON，格式：{"items":[{"fileName":"...","subdir":"实验报告","topic":"实验报告","keywords":["实验"],"confidenceTier":"high","reason":"..."}]}',
-      'subdir 从以下词表中选择（无法判断用“未归类”）：实验报告、作业、课件、文献、笔记、报告、未归类。',
-      'confidenceTier 只能是 high / medium / low。reason 用一句中文说明，不得编造正文内容。',
+      'subdir 只能取以下词表之一：实验报告、作业、课件、文献、笔记、报告、未归类。',
+      '判定口径（按文件名语义，片段为空时同样适用）：',
+      '- 讲/讲座/第X讲/课件/PPT/课程资料 → 课件',
+      '- 实验/实验报告 → 实验报告',
+      '- 作业/习题/练习/答案/试卷/考卷/期中/期末 → 作业',
+      '- 教材/论文/文献/手册/指南/规范/参考书 → 文献',
+      '- 笔记/复习/总结 → 笔记',
+      '- 报告/汇报/调研 → 报告',
+      '- 只有文件名与路径都没有任何用途线索时才用未归类；缺少正文片段不能作为一律未归类的理由。',
+      'confidenceTier 只能是 high / medium / low。reason 用不超过 20 字的中文说明，不得编造正文内容。',
       '输入：',
       JSON.stringify(
         files.map((file) => ({
@@ -283,8 +293,11 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
   } catch {
     throw new ModelRequestError('模型输出不是合法 JSON', 'output')
   }
-  const items = (parsed as { items?: unknown }).items
-  if (!Array.isArray(items)) throw new ModelRequestError('模型输出缺少 items 数组', 'output')
+  // 兼容两种真实输出：`{"items":[...]}` 与顶层数组（qwen / 部分本机模型的常见形状）。
+  // 只放宽外层容器，条目字段仍然逐项严格校验（BR-07）。
+  const container = parsed as { items?: unknown } | unknown[]
+  const items = Array.isArray(container) ? container : Array.isArray(container.items) ? container.items : null
+  if (items === null) throw new ModelRequestError('模型输出缺少条目数组', 'output')
 
   const allowedSubdirs = new Set(['实验报告', '作业', '课件', '文献', '笔记', '报告', '未归类'])
   const allowedTiers = new Set(['high', 'medium', 'low'])
@@ -305,7 +318,8 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
       : []
     const reason = typeof item.reason === 'string' ? item.reason.trim().slice(0, 200) : ''
     const topic = typeof item.topic === 'string' && item.topic.trim() !== '' ? item.topic.trim().slice(0, 60) : null
-    suggestions.push({ subdir, topic, keywords, confidenceTier: tier as ConfidenceTier, reason })
+    const fileName = typeof item.fileName === 'string' && item.fileName.trim() !== '' ? item.fileName.trim() : null
+    suggestions.push({ fileName, subdir, topic, keywords, confidenceTier: tier as ConfidenceTier, reason })
   }
   return suggestions
 }

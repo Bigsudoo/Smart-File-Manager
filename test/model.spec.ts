@@ -276,4 +276,22 @@ describe('模型输出校验（BR-07）', () => {
     assert.equal(parsed.length, 1)
     assert.equal(parsed[0]?.subdir, '课件')
   })
+
+  it('接受顶层数组形状（本机模型常见输出），并保留 fileName', () => {
+    const parsed = parseSuggestions(
+      JSON.stringify([
+        { fileName: '编译原理-第2讲.pdf', subdir: '课件', topic: '课件', keywords: ['讲'], confidenceTier: 'high', reason: '讲座' },
+      ]),
+    )
+    assert.equal(parsed.length, 1)
+    assert.equal(parsed[0]?.fileName, '编译原理-第2讲.pdf')
+    assert.equal(parsed[0]?.subdir, '课件')
+  })
+
+  it('顶层数组里出现非法条目仍然整体拒绝（BR-07 不放宽）', () => {
+    assert.throws(
+      () => parseSuggestions(JSON.stringify([{ fileName: 'a.pdf', subdir: '../escape', confidenceTier: 'high' }])),
+      ModelRequestError,
+    )
+  })
 })
