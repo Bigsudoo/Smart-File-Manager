@@ -5,7 +5,7 @@
  * PDF 不做启发式解析（容易抽出乱码或伪造依据），明确返回 note，由上层标「需复核」。
  */
 
-import { readFile } from 'node:fs/promises'
+import { open, readFile } from 'node:fs/promises'
 import { inflateRawSync } from 'node:zlib'
 
 const TEXT_EXT = new Set([
@@ -93,8 +93,19 @@ export async function extractText(path, options = {}) {
   const extension = extensionOf(name)
 
   if (TEXT_EXT.has(extension)) {
-    const buffer = await readFile(path)
-    return { text: normalize(buffer.subarray(0, 262144).toString('utf8'), maxChars), note: null }
+    const file = await open(path, 'r')
+    try {
+      const buffer = Buffer.allocUnsafe(262144)
+      let length = 0
+      while (length < buffer.length) {
+        const { bytesRead } = await file.read(buffer, length, buffer.length - length, null)
+        if (bytesRead === 0) break
+        length += bytesRead
+      }
+      return { text: normalize(buffer.subarray(0, length).toString('utf8'), maxChars), note: null }
+    } finally {
+      await file.close()
+    }
   }
 
   if (extension === 'docx') {

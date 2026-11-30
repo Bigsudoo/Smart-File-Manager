@@ -37,6 +37,13 @@ describe('歧义判定：analyzeRuleMatches', () => {
     assert.deepEqual(analysis.ambiguityReasons, ['unmatched'])
   })
 
+  it('正文提及特定用途时不套用文件名规则，文件名有多个用途时仍送复核', () => {
+    assert.equal(analyzeRuleMatches(file('附件.txt'), '见会议纪要').isAmbiguous, true)
+    const conflict = analyzeRuleMatches(file('会议纪要及电子发票.docx'))
+    assert.deepEqual(conflict.matchedSubdirs, ['会议纪要', '票据'])
+    assert.ok(conflict.ambiguityReasons.includes('rule-conflict'))
+  })
+
   it('命中多条规则且目录不同：标记 rule-conflict，建议保留首个命中', () => {
     const analysis = analyzeRuleMatches(file('实验报告.docx'), '')
     assert.deepEqual(analysis.matchedSubdirs, ['实验报告', '报告'])

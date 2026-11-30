@@ -31,6 +31,7 @@ interface Rule {
   subdir: string
   /** 与文档类扩展名同时命中时提升为 high。 */
   documentOnly: boolean
+  fileNameOnly?: boolean
 }
 
 const RULES: Rule[] = [
@@ -42,6 +43,16 @@ const RULES: Rule[] = [
   { keyword: '课件', subdir: '课件', documentOnly: false },
   { keyword: 'ppt', subdir: '课件', documentOnly: false },
   { keyword: '笔记', subdir: '笔记', documentOnly: true },
+  { keyword: '会议纪要', subdir: '会议纪要', documentOnly: true, fileNameOnly: true },
+  { keyword: '会议记录', subdir: '会议纪要', documentOnly: true, fileNameOnly: true },
+  { keyword: '采购合同', subdir: '合同', documentOnly: true, fileNameOnly: true },
+  { keyword: '租赁合同', subdir: '合同', documentOnly: true, fileNameOnly: true },
+  { keyword: '劳动合同', subdir: '合同', documentOnly: true, fileNameOnly: true },
+  { keyword: '增值税发票', subdir: '票据', documentOnly: true, fileNameOnly: true },
+  { keyword: '电子发票', subdir: '票据', documentOnly: true, fileNameOnly: true },
+  { keyword: '报销凭证', subdir: '票据', documentOnly: true, fileNameOnly: true },
+  { keyword: '课程讲义', subdir: '课件', documentOnly: true, fileNameOnly: true },
+  { keyword: '读书摘录', subdir: '笔记', documentOnly: true, fileNameOnly: true },
 ]
 
 const UNCLASSIFIED = '未归类'
@@ -72,11 +83,14 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
 
   const matched: MatchedRule[] = []
   for (const rule of RULES) {
+    if (rule.fileNameOnly && !isDocument) continue
     const inName = loweredName.includes(rule.keyword)
-    const inSnippet = loweredSnippet.includes(rule.keyword)
+    const inSnippet = !rule.fileNameOnly && loweredSnippet.includes(rule.keyword)
     if (!inName && !inSnippet) continue
 
-    const tier: ConfidenceTier = inSnippet
+    const tier: ConfidenceTier = rule.fileNameOnly
+      ? 'medium'
+      : inSnippet
       ? isDocument
         ? 'high'
         : 'medium'
@@ -124,7 +138,7 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
   const reasons: AmbiguityReason[] = []
   if (matchedSubdirs.length > 1) reasons.push('rule-conflict')
   // 置信不足，且没有正文证据（或本身多候选）时，才值得付出模型调用成本。
-  if (first.tier !== 'high' && (snippet === '' || matchedSubdirs.length > 1)) {
+  if (first.tier !== 'high' && ((!first.rule.fileNameOnly && snippet === '') || matchedSubdirs.length > 1)) {
     reasons.push('medium-confidence')
   }
 

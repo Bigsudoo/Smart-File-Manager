@@ -91,6 +91,27 @@ afterEach(async () => {
 })
 
 describe('歧义闸门：只送歧义子集', () => {
+  it('文件名用途明确时，本地规则分类并保留正文片段供复核', async () => {
+    await touch(scanRoot, '财务部电子发票.txt', '金额与付款日期')
+    await touch(scanRoot, '项目会议纪要.txt', '整理参会人员与待办事项')
+    await touch(scanRoot, '房屋租赁合同.txt', '约定租赁期限')
+    const rec = recorder()
+    const service = await newService(rec.factory)
+    const taskId = await scanNewTask(service)
+
+    assert.deepEqual(rec.calls.flat().map((file) => file.fileName), ['苹果.txt'])
+    for (const [name, target, snippet] of [
+      ['财务部电子发票.txt', '票据', '金额与付款日期'],
+      ['项目会议纪要.txt', '会议纪要', '整理参会人员与待办事项'],
+      ['房屋租赁合同.txt', '合同', '约定租赁期限'],
+    ] as const) {
+      const proposal = proposalOf(service, taskId, name)
+      assert.ok(dirname(proposal.targetPath).endsWith(target))
+      assert.equal(proposal.confidenceTier, 'medium')
+      assert.equal(proposal.snippet, snippet)
+    }
+  })
+
   it('非歧义文件不发请求，模型只收到未命中的文件', async () => {
     const rec = recorder()
     const service = await newService(rec.factory)
