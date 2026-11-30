@@ -181,6 +181,7 @@ export class OpenAIClient {
     try {
       const response = await this.fetchImpl(`${base}/models`, {
         method: 'GET',
+        redirect: isLocalUrl(base) ? 'error' : 'follow',
         headers: this.config.apiKey ? { authorization: `Bearer ${this.config.apiKey}` } : {},
         signal: controller.signal,
       })
@@ -257,6 +258,7 @@ export class OpenAIClient {
     try {
       const response = await this.fetchImpl(`${base}/chat/completions`, {
         method: 'POST',
+        redirect: isLocalUrl(base) ? 'error' : 'follow',
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${this.config.apiKey}`,

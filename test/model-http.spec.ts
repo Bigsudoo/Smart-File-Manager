@@ -153,6 +153,20 @@ describe('OpenAIClient：真实 HTTP 请求', () => {
     assert.ok(!JSON.stringify(files).includes(scanRoot), '请求中不得出现绝对路径（BR-08）')
   })
 
+  it('本地模型的探测和分类均不跟随重定向', async () => {
+    server = await startServer((_recorded, response) => {
+      response.writeHead(307, { location: '/redirected' })
+      response.end()
+    })
+    const client = new OpenAIClient({ baseUrl: server.baseUrl, model: 'm', apiKey: 'k' })
+    await assert.rejects(client.listModels(), ModelRequestError)
+    await assert.rejects(
+      client.classify([{ fileName: 'a.txt', relPath: 'a.txt', fileType: 'document', snippet: '本地片段' }]),
+      ModelRequestError,
+    )
+    assert.deepEqual(server.requests.map((request) => request.url), ['/v1/models', '/v1/chat/completions'])
+  })
+
   it('HTTP 500 抛出可分类的错误（kind=http）', async () => {
     server = await startServer((_recorded, response) => {
       response.writeHead(500, { 'content-type': 'application/json' })

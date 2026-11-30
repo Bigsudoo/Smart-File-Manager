@@ -528,16 +528,23 @@ export class TaskService {
 
       job.stats.succeeded = allFiles.length
       job.stats.skipped = skipped
-      // 正文抽取（FR-04/06）：文档与文本类文件生成 400 字片段；PDF 明确标注未解析。
+      // 正文抽取（FR-06）：限制同时在途的请求，并在每批之间处理暂停与取消。
       const snippets = new Map<string, SnippetResult>()
-      let parsedCount = 0
-      for (const file of allFiles) {
-        if (parsedCount >= 500) break
-        if (file.size > 2_000_000) continue
-        if (file.fileType !== 'document' && file.fileType !== 'other') continue
-        snippets.set(file.absPath, await extractSnippet(file.absPath))
-        parsedCount += 1
-        if (parsedCount % 20 === 0) await job.control.checkpoint()
+      const parseCandidates = allFiles.filter(
+        (file) => file.size <= 2_000_000 && (file.fileType === 'document' || file.fileType === 'other'),
+      ).slice(0, 500)
+      const PARSE_BATCH = 8
+      job.phase = 'parsing'
+      job.total = parseCandidates.length
+      job.processed = 0
+      job.currentPath = null
+      for (let offset = 0; offset < parseCandidates.length; offset += PARSE_BATCH) {
+        await job.control.checkpoint()
+        const batch = parseCandidates.slice(offset, offset + PARSE_BATCH)
+        await Promise.all(batch.map(async (file) => {
+          snippets.set(file.absPath, await extractSnippet(file.absPath))
+        }))
+        job.processed += batch.length
       }
 
       job.phase = 'classifying'
