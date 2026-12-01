@@ -639,13 +639,10 @@ export class TaskService {
       if (!office && !isTextLike(file.absPath)) continue
       if (office && file.size > OFFICE_MAX_BYTES) {
         snippets.set(file.absPath, { snippet: '', note: 'Office 正文未解析（超过 2 MB 读取上限）' })
-      } else if (regular.length < 500) {
-        regular.push(file)
       } else {
-        snippets.set(file.absPath, { snippet: '', note: '正文未解析（本次正文抽取数量已达上限）' })
+        regular.push(file)
       }
     }
-    const pdfDeadlineMs = 25_000
     const parseBatch = 8
     job.phase = 'parsing'
     job.total = regular.length + pdfs.length
@@ -662,27 +659,24 @@ export class TaskService {
       job.processed += batch.length
     }
 
-    const deadline = performance.now() + pdfDeadlineMs
     let ocrRemaining = 6
     for (const file of pdfs) {
       await job.control.checkpoint()
-      const remaining = Math.floor(deadline - performance.now())
-      let result: SnippetResult = { snippet: '', note: 'PDF 正文未解析（本次 PDF 解析预算已用完）' }
+      let result: SnippetResult
       if (file.size > PDF_MAX_BYTES) {
         result = { snippet: '', note: 'PDF 正文未解析（超过 64 MiB 读取上限）' }
-      } else if (remaining > 0) {
+      } else {
         const path = await this.scanReadPath(task, scopes, file.absPath)
         if (!path) {
           result = { snippet: '', note: 'PDF 正文未解析（文件路径或权限已变化）' }
         } else {
-          const text = await extractPdfText(path, Math.min(remaining, 3_000))
+          const text = await extractPdfText(path, 3_000)
           result = text
           if (text.needsOcr) {
-            const ocrTimeout = Math.min(Math.floor(deadline - performance.now()), 5_000)
-            const ocrPath = ocrRemaining > 0 && ocrTimeout > 0 ? await this.scanReadPath(task, scopes, path) : null
+            const ocrPath = ocrRemaining > 0 ? await this.scanReadPath(task, scopes, path) : null
             if (ocrPath) {
               ocrRemaining -= 1
-              result = await extractPdfOcr(ocrPath, ocrTimeout)
+              result = await extractPdfOcr(ocrPath, 5_000)
             } else {
               result = { snippet: '', note: '扫描件需复核（本次 OCR 预算已用完或文件路径已变化）' }
             }

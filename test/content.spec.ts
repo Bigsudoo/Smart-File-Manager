@@ -181,6 +181,17 @@ describe('extractText', () => {
 })
 
 describe('正文参与分类', () => {
+  it('超过原先 500 份额度后仍逐份提取可处理的正文', async () => {
+    const root = join(dir, 'root')
+    const filenames = Array.from({ length: 501 }, (_, index) => `附件-${index}.txt`)
+    for (const name of filenames) await touch(root, name, '本实验完成路由配置')
+    const task = await service.createTask({ rangeRoots: [root] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const { items } = service.listProposals(task.id, { limit: 1000 })
+    assert.equal(items.length, filenames.length)
+    assert.ok(items.every((item) => item.topic === '实验报告' && item.snippet === '本实验完成路由配置'))
+  })
+
   it('PDF 文字层可使文件名无关键词的文档归入书籍', {
     skip: !existsSync(join(process.env.FOLIOMIND_PDFJS_DIR ?? 'D:/tools/folio-pdf-runtime/node_modules/pdfjs-dist', 'legacy/build/pdf.mjs')),
   }, async () => {
