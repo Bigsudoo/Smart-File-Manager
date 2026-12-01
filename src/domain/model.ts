@@ -6,6 +6,7 @@
  * 所有请求都遵守 BR-08：仅在用户同意云端且已展示发送内容后才发起；失败降级由调用方处理（E06）。
  */
 
+import { CLASSIFICATION_SUBDIRS } from './classify.ts'
 import type { ConfidenceTier } from './types.ts'
 
 export interface SecretStore {
@@ -49,7 +50,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v2'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v3'
 
 /** 发送给模型的单条文件信息：文件名、相对路径与最多 800 字正文片段（BR-08 预览可核对）。 */
 export interface ModelFilePayload {
@@ -215,12 +216,14 @@ export class OpenAIClient {
     const prompt = [
       '你是文件整理助手。根据文件名、相对路径与正文片段（可能为空，PDF 常为空）判断文件应归入哪个用途子目录。',
       '只输出 JSON，格式：{"items":[{"fileName":"...","subdir":"实验报告","topic":"实验报告","keywords":["实验"],"confidenceTier":"high","reason":"..."}]}',
-      'subdir 只能取以下词表之一：实验报告、作业、课件、文献、笔记、报告、未归类。',
+      `subdir 只能取以下词表之一：${[...CLASSIFICATION_SUBDIRS].join('、')}。`,
       '判定口径（按文件名语义，片段为空时同样适用）：',
       '- 讲/讲座/第X讲/课件/PPT/课程资料 → 课件',
       '- 实验/实验报告 → 实验报告',
-      '- 作业/习题/练习/答案/试卷/考卷/期中/期末 → 作业',
-      '- 教材/论文/文献/手册/指南/规范/参考书 → 文献',
+      '- 作业/习题/练习/题解 → 作业；试卷/考试大纲/考试答案 → 考试资料',
+      '- 论文/文献 → 文献；教材/参考书/学习手册 → 教材与参考资料',
+      '- 评价标准/评分细则/课程表/教学大纲 → 教学管理',
+      '- 会议记录 → 会议纪要；协议/合同 → 合同；发票/报销凭证 → 票据',
       '- 笔记/复习/总结 → 笔记',
       '- 报告/汇报/调研 → 报告',
       '- 只有文件名与路径都没有任何用途线索时才用未归类；缺少正文片段不能作为一律未归类的理由。',
@@ -301,7 +304,6 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
   const items = Array.isArray(container) ? container : Array.isArray(container.items) ? container.items : null
   if (items === null) throw new ModelRequestError('模型输出缺少条目数组', 'output')
 
-  const allowedSubdirs = new Set(['实验报告', '作业', '课件', '文献', '笔记', '报告', '未归类'])
   const allowedTiers = new Set(['high', 'medium', 'low'])
   const suggestions: ModelSuggestion[] = []
 
@@ -309,7 +311,7 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
     if (typeof raw !== 'object' || raw === null) throw new ModelRequestError('模型输出项不是对象', 'output')
     const item = raw as Record<string, unknown>
     const subdir = typeof item.subdir === 'string' ? item.subdir.trim() : ''
-    if (!allowedSubdirs.has(subdir)) throw new ModelRequestError(`模型给出的目标目录不在词表内：${subdir}`, 'output')
+    if (!CLASSIFICATION_SUBDIRS.has(subdir)) throw new ModelRequestError(`模型给出的目标目录不在词表内：${subdir}`, 'output')
     if (/[\\/]/.test(subdir) || subdir === '.' || subdir === '..') {
       throw new ModelRequestError('模型给出的目标目录包含路径分隔符', 'output')
     }

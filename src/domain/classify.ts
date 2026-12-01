@@ -53,9 +53,26 @@ const RULES: Rule[] = [
   { keyword: '报销凭证', subdir: '票据', documentOnly: true, fileNameOnly: true },
   { keyword: '课程讲义', subdir: '课件', documentOnly: true, fileNameOnly: true },
   { keyword: '读书摘录', subdir: '笔记', documentOnly: true, fileNameOnly: true },
+  { keyword: '题解', subdir: '作业', documentOnly: true, fileNameOnly: true },
+  { keyword: '习题', subdir: '作业', documentOnly: true, fileNameOnly: true },
+  { keyword: '复习题', subdir: '作业', documentOnly: true, fileNameOnly: true },
+  { keyword: '练习题', subdir: '作业', documentOnly: true, fileNameOnly: true },
+  { keyword: '试卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true },
+  { keyword: '考卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true },
+  { keyword: '考试大纲', subdir: '考试资料', documentOnly: true, fileNameOnly: true },
+  { keyword: '教材', subdir: '教材与参考资料', documentOnly: true, fileNameOnly: true },
+  { keyword: '参考书', subdir: '教材与参考资料', documentOnly: true, fileNameOnly: true },
+  { keyword: '教学大纲', subdir: '教学管理', documentOnly: true, fileNameOnly: true },
+  { keyword: '评价标准', subdir: '教学管理', documentOnly: true, fileNameOnly: true },
+  { keyword: '评分细则', subdir: '教学管理', documentOnly: true, fileNameOnly: true },
+  { keyword: '课程表', subdir: '教学管理', documentOnly: true, fileNameOnly: true },
 ]
 
 const UNCLASSIFIED = '未归类'
+export const CLASSIFICATION_SUBDIRS: ReadonlySet<string> = new Set([
+  ...RULES.map((rule) => rule.subdir),
+  UNCLASSIFIED,
+])
 
 /** 歧义原因：交给模型复核的理由，必须可解释（BR-07、D-01）。 */
 export type AmbiguityReason = 'unmatched' | 'medium-confidence' | 'rule-conflict'
@@ -79,13 +96,17 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
   const baseName = file.absPath.split(/[\\/]/).pop() ?? file.absPath
   const loweredName = baseName.toLowerCase()
   const loweredSnippet = snippet.toLowerCase()
+  // 「实验报告」整体属于实验类，其中的「报告」不能作为第二个类别的证据。
+  const nameWithoutExperimentReport = loweredName.replaceAll('实验报告', '')
+  const snippetWithoutExperimentReport = loweredSnippet.replaceAll('实验报告', '')
   const isDocument = file.fileType === 'document'
 
   const matched: MatchedRule[] = []
   for (const rule of RULES) {
     if (rule.fileNameOnly && !isDocument) continue
-    const inName = loweredName.includes(rule.keyword)
-    const inSnippet = !rule.fileNameOnly && loweredSnippet.includes(rule.keyword)
+    const inName = (rule.keyword === '报告' ? nameWithoutExperimentReport : loweredName).includes(rule.keyword)
+    const inSnippet = !rule.fileNameOnly &&
+      (rule.keyword === '报告' ? snippetWithoutExperimentReport : loweredSnippet).includes(rule.keyword)
     if (!inName && !inSnippet) continue
 
     const tier: ConfidenceTier = rule.fileNameOnly
