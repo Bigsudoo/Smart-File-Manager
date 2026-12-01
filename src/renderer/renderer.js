@@ -563,6 +563,7 @@ function openDrawer(proposal) {
   actions.replaceChildren()
   const retarget = el('button', 'btn btn-sm', '改目标…')
   retarget.type = 'button'
+  retarget.disabled = proposal.status === 'excluded' || state.taskStatus !== 'ready'
   retarget.addEventListener('click', () => {
     void retargetProposal(proposal)
   })
@@ -618,6 +619,15 @@ function renderProposalRow(proposal) {
   if (proposal.reason) body.append(el('div', 'reason-line', proposal.reason))
 
   const actions = el('div', 'row-actions')
+  if (proposal.status !== 'excluded' && state.taskStatus === 'ready') {
+    const retarget = el('button', 'btn btn-sm', '改目标…')
+    retarget.type = 'button'
+    retarget.addEventListener('click', (event) => {
+      event.stopPropagation()
+      void retargetProposal(proposal)
+    })
+    actions.append(retarget)
+  }
   const detail = el('button', 'btn btn-sm', '依据')
   detail.type = 'button'
   detail.addEventListener('click', (event) => {
@@ -640,6 +650,7 @@ function renderPreview() {
   $('preview-card').hidden = false
   const counts = state.counts ?? { total: 0, pending: 0, confirmed: 0, excluded: 0, conflict: 0, needReview: 0 }
   $('preview-summary').textContent = `共 ${counts.total} 条 · 已加载 ${state.proposals.length} · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
+  $('preview-summary').append('。未归类项可改目标，或确认后移入「未归类」。')
   $('count-pending').textContent = String(counts.pending)
   $('count-confirmed').textContent = String(counts.confirmed)
   $('count-conflict').textContent = String(counts.conflict)
@@ -801,6 +812,7 @@ async function patchProposals(operations) {
       setStatus(`已应用 ${result.applied} 条修改`)
     }
     await loadPreview(state.taskId)
+    return result
   } catch (error) {
     setStatus(`操作失败：${error.message}`)
   }
@@ -821,29 +833,60 @@ async function unconfirmSelected() {
   if (ids.length) await patchProposals([{ op: 'unconfirm', proposalIds: ids }])
 }
 
+function askTargetDirectory(initial = '') {
+  const modal = $('retarget-modal')
+  const form = $('retarget-form')
+  const input = $('retarget-path')
+  input.value = initial
+  const dirs = new Set(state.proposals.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))
+  $('retarget-suggestions').replaceChildren(...[...dirs].map((dir) => {
+    const option = document.createElement('option')
+    option.value = dir
+    return option
+  }))
+  modal.hidden = false
+  input.focus()
+  input.select()
+  return new Promise((resolve) => {
+    const finish = (value) => {
+      modal.hidden = true
+      form.onsubmit = null
+      modal.onkeydown = null
+      $('retarget-cancel').onclick = null
+      $('retarget-browse').onclick = null
+      resolve(value)
+    }
+    form.onsubmit = (event) => {
+      event.preventDefault()
+      if (input.value.trim()) finish(input.value.trim())
+    }
+    modal.onkeydown = (event) => {
+      if (event.key === 'Escape') finish(null)
+    }
+    $('retarget-cancel').onclick = () => finish(null)
+    $('retarget-browse').onclick = async () => {
+      try {
+        const path = await pickDirectory('选择新的目标目录（必须在授权范围内）')
+        if (path && !modal.hidden) input.value = path
+      } catch (error) {
+        setStatus(`选择目录失败：${error.message}`)
+      }
+    }
+  })
+}
+
 async function retargetProposal(proposal) {
-  try {
-    const targetPath = await pickDirectory('选择新的目标目录（必须在授权范围内）')
-    if (!targetPath) return setStatus('已取消改目标')
-    await patchProposals([{ op: 'setTarget', proposalIds: [proposal.id], targetPath }])
-    setStatus(`已改目标：${proposal.fileName}`)
-    closeDrawer()
-  } catch (error) {
-    setStatus(`改目标失败：${error.message}`)
-  }
+  const targetPath = await askTargetDirectory(proposal.targetPath.replace(/[\\/][^\\/]*$/, ''))
+  if (!targetPath) return
+  const result = await patchProposals([{ op: 'setTarget', proposalIds: [proposal.id], targetPath }])
+  if (result?.applied) closeDrawer()
 }
 
 async function retargetSelected() {
   const ids = selectedPending()
   if (ids.length === 0) return
-  try {
-    const targetPath = await pickDirectory('选择新的目标目录（必须在授权范围内）')
-    if (!targetPath) return setStatus('已取消改目标')
-    await patchProposals([{ op: 'setTarget', proposalIds: ids, targetPath }])
-    setStatus(`已把 ${ids.length} 条建议的目标改到：${targetPath}`)
-  } catch (error) {
-    setStatus(`改目标失败：${error.message}`)
-  }
+  const targetPath = await askTargetDirectory()
+  if (targetPath) await patchProposals([{ op: 'setTarget', proposalIds: ids, targetPath }])
 }
 
 /* ---------------- 执行与撤销 ---------------- */

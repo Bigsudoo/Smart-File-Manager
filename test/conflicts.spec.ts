@@ -91,6 +91,23 @@ describe('DC-06：批次内抢占同一 targetPath', () => {
 })
 
 describe('BR-02：目标位置已有同名文件', () => {
+  it('手动改目标后重新检测新目录的同名冲突', async () => {
+    const taskId = await scannedTask()
+    const { proposalId, conflictId } = await makeExistingTarget(taskId)
+    const newDir = join(scanRoot, '其他分类')
+    await touch(newDir, '实验三.pdf', 'another existing file')
+    const before = await snapshotTree(scanRoot)
+
+    const result = service.patchProposals(taskId, [{ op: 'setTarget', proposalIds: [proposalId], targetPath: newDir }])
+    assert.equal(result.applied, 1)
+    await service.detectConflicts(taskId)
+    const [conflict] = service.listConflicts(taskId).items
+    assert.ok(conflict)
+    assert.notEqual(conflict.id, conflictId)
+    assert.equal(conflict.targetPath, join(newDir, '实验三.pdf'))
+    assert.deepEqual(await snapshotTree(scanRoot), before)
+  })
+
   it('检测出冲突并记录既有文件信息，且不写物理层（BR-01）', async () => {
     const taskId = await scannedTask()
     await touch(join(scanRoot, '实验报告'), '实验三.pdf', 'existing-content')

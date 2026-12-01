@@ -151,6 +151,8 @@ describe('BR-01：预览阶段不写物理层', () => {
     const updated = service.listProposals(task.id).items.find((item) => item.id === first.id)!
     assert.equal(updated.status, 'confirmed')
     assert.equal(updated.targetPath, join(target, first.fileName))
+    assert.equal(updated.topic, '课件')
+    assert.equal(updated.reason, '目标目录由用户指定')
   })
 })
 
