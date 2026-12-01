@@ -44,12 +44,26 @@ describe('歧义判定：analyzeRuleMatches', () => {
     assert.ok(conflict.ambiguityReasons.includes('rule-conflict'))
   })
 
-  it('命中多条规则且目录不同：标记 rule-conflict，建议保留首个命中', () => {
+  it('实验报告的通用后缀不导致歧义，独立的报告命中仍保留', () => {
     const analysis = analyzeRuleMatches(file('实验报告.docx'), '')
-    assert.deepEqual(analysis.matchedSubdirs, ['实验报告', '报告'])
-    assert.equal(analysis.classification.subdir, '实验报告', '保持规则表顺序的优先级')
-    assert.equal(analysis.isAmbiguous, true)
-    assert.ok(analysis.ambiguityReasons.includes('rule-conflict'))
+    assert.deepEqual(analysis.matchedSubdirs, ['实验报告'])
+    assert.equal(analysis.isAmbiguous, false)
+    const conflict = analyzeRuleMatches(file('实验报告与项目报告.docx'))
+    assert.deepEqual(conflict.matchedSubdirs, ['实验报告', '报告'])
+    assert.ok(conflict.ambiguityReasons.includes('rule-conflict'))
+  })
+
+  it('正文为空的复习题、试卷和评价标准由本地规则给出建议', () => {
+    for (const [name, category] of [
+      ['第8章复习题（高等数学下）.pdf', '作业'],
+      ['高等数学期末试卷.pdf', '考试资料'],
+      ['学生综合素质评价标准.xls', '教学管理'],
+    ]) {
+      const analysis = analyzeRuleMatches(file(name!))
+      assert.equal(analysis.classification.subdir, category)
+      assert.equal(analysis.classification.confidenceTier, 'medium')
+      assert.equal(analysis.isAmbiguous, false)
+    }
   })
 
   it('置信不足且无正文证据：标记 medium-confidence', () => {
