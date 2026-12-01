@@ -12,12 +12,12 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { access, readFile, stat } from 'node:fs/promises'
-import { basename, dirname, join, parse, resolve } from 'node:path'
+import { access, readFile, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, extname, join, parse, resolve } from 'node:path'
 import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
-import { assertWritableTarget, emptyExclusions } from './paths.ts'
+import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath } from './paths.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
 import {
   RuleBasedAdapter,
@@ -35,7 +35,7 @@ import {
   ModelRequestError,
   OpenAIClient,
   UNAVAILABLE_SECRET_STORE,
-  isHttpUrl,
+  isCloudModelName,
   isLocalUrl,
   type ModelConfig,
   type ModelDiscovery,
@@ -46,7 +46,8 @@ import {
 } from './model.ts'
 import { ScanAbortError, ScanControl, walkRoot } from './scan.ts'
 import { NodeFileOps, type FileOps } from './file-ops.ts'
-import { extractSnippet, type SnippetResult } from './content.ts'
+import { extractPdfOcr, extractPdfText, extractSnippet, PDF_MAX_BYTES, type SnippetResult } from './content.ts'
+import { isTextLike } from '../shared/text-extract.mjs'
 import { Journal } from './journal.ts'
 import { MoveTransaction } from './executor.ts'
 import { RecoveryService, type RecoveryResult } from './recovery.ts'
@@ -528,31 +529,14 @@ export class TaskService {
 
       job.stats.succeeded = allFiles.length
       job.stats.skipped = skipped
-      // 正文抽取（FR-06）：限制同时在途的请求，并在每批之间处理暂停与取消。
-      const snippets = new Map<string, SnippetResult>()
-      const parseCandidates = allFiles.filter(
-        (file) => file.size <= 2_000_000 && (file.fileType === 'document' || file.fileType === 'other'),
-      ).slice(0, 500)
-      const PARSE_BATCH = 8
-      job.phase = 'parsing'
-      job.total = parseCandidates.length
-      job.processed = 0
-      job.currentPath = null
-      for (let offset = 0; offset < parseCandidates.length; offset += PARSE_BATCH) {
-        await job.control.checkpoint()
-        const batch = parseCandidates.slice(offset, offset + PARSE_BATCH)
-        await Promise.all(batch.map(async (file) => {
-          snippets.set(file.absPath, await extractSnippet(file.absPath))
-        }))
-        job.processed += batch.length
-      }
+      const snippets = await this.collectScanSnippets(task, allFiles, job)
 
       job.phase = 'classifying'
       job.total = allFiles.length
       job.processed = 0
       job.currentPath = null
 
-      // ADR-004：云端 Provider 是可选增强；不可用时整体回退规则分类（E06），不阻塞扫描。
+      // ADR-004：本机模型不可用时回退规则分类（E06）。
       let modelMap: Map<string, Classification> | null = null
       if (this.modelEnabled()) {
         try {
@@ -623,6 +607,80 @@ export class TaskService {
     })
   }
 
+  /** 正文只读取主进程复核过的授权路径，重定向到其他位置时停止。 */
+  private async scanReadPath(task: Task, paths: readonly string[], path: string): Promise<string | null> {
+    try {
+      const canonical = await realpath(path)
+      if (foldFilesystemPath(canonical) !== foldFilesystemPath(path)) return null
+      assertWritableTarget(canonical, paths, task.exclusions, this.policy)
+      return canonical
+    } catch {
+      return null
+    }
+  }
+
+  private async collectScanSnippets(task: Task, files: ScannedFile[], job: ScanJobState): Promise<Map<string, SnippetResult>> {
+    const snippets = new Map<string, SnippetResult>()
+    const scopes = task.rangeRoots.map((scope) => scope.path)
+    const documents = files.filter((file) => file.fileType === 'document' || file.fileType === 'other')
+    const regular = documents.filter((file) => extname(file.absPath).toLowerCase() !== '.pdf' &&
+      (file.size <= 2_000_000 || isTextLike(file.absPath))).slice(0, 500)
+    const pdfs = documents.filter((file) => extname(file.absPath).toLowerCase() === '.pdf')
+    for (const file of documents) {
+      if (file.size > 2_000_000 && /\.(?:docx|pptx|xlsx)$/i.test(file.absPath)) {
+        snippets.set(file.absPath, { snippet: '', note: 'Office 正文未解析（超过 2 MB 读取上限）' })
+      }
+    }
+    const pdfDeadlineMs = 25_000
+    const parseBatch = 8
+    job.phase = 'parsing'
+    job.total = regular.length + pdfs.length
+    job.processed = 0
+    job.currentPath = null
+
+    for (let offset = 0; offset < regular.length; offset += parseBatch) {
+      await job.control.checkpoint()
+      const batch = regular.slice(offset, offset + parseBatch)
+      await Promise.all(batch.map(async (file) => {
+        const path = await this.scanReadPath(task, scopes, file.absPath)
+        if (path) snippets.set(file.absPath, await extractSnippet(path))
+      }))
+      job.processed += batch.length
+    }
+
+    const deadline = performance.now() + pdfDeadlineMs
+    let ocrRemaining = 6
+    for (const file of pdfs) {
+      await job.control.checkpoint()
+      const remaining = Math.floor(deadline - performance.now())
+      let result: SnippetResult = { snippet: '', note: 'PDF 正文未解析（本次 PDF 解析预算已用完）' }
+      if (file.size > PDF_MAX_BYTES) {
+        result = { snippet: '', note: 'PDF 正文未解析（超过 64 MiB 读取上限）' }
+      } else if (remaining > 0) {
+        const path = await this.scanReadPath(task, scopes, file.absPath)
+        if (!path) {
+          result = { snippet: '', note: 'PDF 正文未解析（文件路径或权限已变化）' }
+        } else {
+          const text = await extractPdfText(path, Math.min(remaining, 3_000))
+          result = text
+          if (text.needsOcr && analyzeRuleMatches(file).isAmbiguous) {
+            const ocrTimeout = Math.min(Math.floor(deadline - performance.now()), 5_000)
+            const ocrPath = ocrRemaining > 0 && ocrTimeout > 0 ? await this.scanReadPath(task, scopes, path) : null
+            if (ocrPath) {
+              ocrRemaining -= 1
+              result = await extractPdfOcr(ocrPath, ocrTimeout)
+            } else {
+              result = { snippet: '', note: '扫描件需复核（本次 OCR 预算已用完或文件路径已变化）' }
+            }
+          }
+        }
+      }
+      snippets.set(file.absPath, result)
+      job.processed += 1
+    }
+    return snippets
+  }
+
   private persistBatch(
     taskId: string,
     batch: ScannedFile[],
@@ -668,6 +726,7 @@ export class TaskService {
       let finalDir = targetDir
       let finalTier = classification.confidenceTier
       let reason = classification.reason
+      if (parsed?.note && !reason.includes(parsed.note)) reason = `${reason}；${parsed.note}`
       try {
         assertWritableTarget(targetDir, scopeRoots, task.exclusions, this.policy)
       } catch (error) {
@@ -681,7 +740,7 @@ export class TaskService {
           reason: '',
         })
         finalTier = 'low'
-        reason = `${classification.reason}；目标目录校验失败（${error.code}），已降级为未归类`
+        reason = `${reason}；目标目录校验失败（${error.code}），已降级为未归类`
       }
 
       // 落库的是**完整目标文件路径**（目录 + 原文件名），执行阶段直接作为 toPath。
@@ -1534,7 +1593,7 @@ export class TaskService {
     return null
   }
 
-  /* ---------------- 云端模型 Provider（ADR-004） ---------------- */
+  /* ---------------- 本机模型 Provider（ADR-004） ---------------- */
 
   /**
    * 探测本机 OpenAI 兼容服务（Ollama / LM Studio / llama.cpp），供设置页一键接入。
@@ -1558,7 +1617,7 @@ export class TaskService {
         const started = Date.now()
         try {
           const client = this.modelClientFactory({ baseUrl, model: '', apiKey: 'local' })
-          const models = await client.listModels(1500)
+          const models = (await client.listModels(1500)).filter((name) => !isCloudModelName(name))
           return { baseUrl, reachable: true, models, latencyMs: Date.now() - started, error: null }
         } catch (error) {
           return {
@@ -1572,12 +1631,12 @@ export class TaskService {
       }),
     )
 
-    const reachable = candidates.filter((entry) => entry.reachable)
+    const reachable = candidates.filter((entry) => entry.reachable && entry.models.length > 0)
     return {
       candidates,
       note:
         reachable.length === 0
-          ? '未发现可用的本机模型：请先启动 Ollama（默认端口 11434）或 LM Studio（默认端口 1234）后重试。'
+          ? '未发现可用的本机模型。请启动 Ollama 或 LM Studio，并确认至少下载了一个本机模型。'
           : `发现 ${reachable.length} 个本机服务；选定端点与模型后保存，即可让本地模型参与整理建议（探测只读模型列表，不发送文件）。`,
     }
   }
@@ -1590,12 +1649,13 @@ export class TaskService {
     if (!row) return { ...DEFAULT_MODEL_CONFIG }
     try {
       const parsed = JSON.parse(row.value) as Partial<ModelConfig>
+      if (parsed.mode === 'cloud') return { ...DEFAULT_MODEL_CONFIG }
       return {
-        mode: parsed.mode === 'cloud' ? 'cloud' : parsed.mode === 'local' ? 'local' : 'rules',
+        mode: parsed.mode === 'local' ? 'local' : 'rules',
         provider: 'openai-compatible',
         baseUrl: typeof parsed.baseUrl === 'string' && parsed.baseUrl ? parsed.baseUrl : DEFAULT_MODEL_CONFIG.baseUrl,
         model: typeof parsed.model === 'string' && parsed.model ? parsed.model : DEFAULT_MODEL_CONFIG.model,
-        cloudConsent: parsed.cloudConsent === true,
+        cloudConsent: false,
       }
     } catch {
       return { ...DEFAULT_MODEL_CONFIG }
@@ -1632,16 +1692,13 @@ export class TaskService {
     }
   }
 
-  /** 修改模型配置：local 只允许本机地址，cloud 必须带 cloudConsent（BR-08）。 */
+  /** 修改模型配置：当前只启用本地规则和本地服务（ADR-004）。 */
   patchModelConfig(patch: Partial<ModelConfig>): ModelConfig & { hasKey: boolean; maskedKey: string | null } {
     const current = this.storedModelConfig()
-    const merged: ModelConfig = { ...current, ...patch, provider: 'openai-compatible' }
+    const merged: ModelConfig = { ...current, ...patch, provider: 'openai-compatible', cloudConsent: false }
     if (!['rules', 'local', 'cloud'].includes(merged.mode)) throw new DomainError('E_INVALID_ARGUMENT', '模型模式非法')
-    if (merged.mode === 'cloud' && merged.cloudConsent !== true) {
-      throw new DomainError('E_CLOUD_NOT_CONSENTED', '切换云端模式前必须明确同意（BR-08）')
-    }
-    if (merged.mode === 'cloud' && !isHttpUrl(merged.baseUrl)) {
-      throw new DomainError('E_INVALID_ARGUMENT', 'Base URL 只允许 https，或本机 http://localhost')
+    if (merged.mode === 'cloud' || (merged.mode === 'local' && isCloudModelName(merged.model))) {
+      throw new DomainError('E_FEATURE_DISABLED', '当前版本暂停云端模型，请选择本机已下载的模型')
     }
     if (merged.mode === 'local' && !isLocalUrl(merged.baseUrl)) {
       throw new DomainError('E_INVALID_ARGUMENT', '本地模型只允许 http://localhost 或 http://127.0.0.1（例如 Ollama: http://127.0.0.1:11434/v1）')
@@ -1683,8 +1740,8 @@ export class TaskService {
     if (config.mode === 'rules') {
       throw new DomainError('E_FEATURE_DISABLED', '当前是本地规则模式，未启用模型；请先保存模型配置')
     }
-    if (config.mode === 'cloud' && !config.cloudConsent) {
-      throw new DomainError('E_CLOUD_NOT_CONSENTED', '未同意云端，不能发起网络请求（BR-08）')
+    if (!this.modelEnabled()) {
+      throw new DomainError('E_FEATURE_DISABLED', '当前模型配置无法用于本机推理')
     }
     const apiKey = this.effectiveApiKey(config)
     if (apiKey === null) throw new DomainError('E_MODEL_UNAVAILABLE', '未配置 API Key', {})
@@ -1716,7 +1773,7 @@ export class TaskService {
         fileType: row.file_type,
         snippet: row.snippet ?? '',
       })),
-      note: '仅发送文件名、相对路径与正文片段（PDF 无片段）；不会发送绝对路径。',
+      note: '本机推理可使用文件名、相对路径、类型和有限正文片段。',
     }
   }
 
@@ -1845,8 +1902,7 @@ export class TaskService {
     onProgress?: (done: number, total: number) => void,
   ): Promise<Map<string, Classification>> {
     const config = this.storedModelConfig()
-    if (config.mode === 'rules') return new Map()
-    if (config.mode === 'cloud' && !config.cloudConsent) return new Map()
+    if (!this.modelEnabled()) return new Map()
     const apiKey = this.effectiveApiKey(config)
     if (apiKey === null) throw new DomainError('E_MODEL_UNAVAILABLE', '未配置 API Key', {})
 
@@ -1951,12 +2007,10 @@ export class TaskService {
     return result
   }
 
-  /** 内部：是否启用模型增强（local 或已同意的 cloud，且有可用 Key）。 */
+  /** 旧配置或失效端点均按规则分类（BR-08）。 */
   private modelEnabled(): boolean {
     const config = this.storedModelConfig()
-    if (config.mode === 'rules') return false
-    if (config.mode === 'cloud' && !config.cloudConsent) return false
-    return this.effectiveApiKey(config) !== null
+    return config.mode === 'local' && isLocalUrl(config.baseUrl) && !isCloudModelName(config.model)
   }
 
   /* ---------------- 查找与索引（FR-13、FR-14） ---------------- */
@@ -2241,6 +2295,7 @@ export class TaskService {
     return {
       ...DEFAULT_SETTINGS,
       ...stored,
+      modelMode: 'local',
       exclusionRules: Array.isArray(stored.exclusionRules) ? stored.exclusionRules : [],
     }
   }
@@ -2248,7 +2303,7 @@ export class TaskService {
   /**
    * FR-17 / BR-20 ~ BR-27：修改设置。
    *
-   * - 云端模式必须显式 cloudConsent（BR-08）；
+   * - 云端模式当前暂停（ADR-004）；
    * - 关闭受保护目录默认跳过（改为 ask）必须 confirmRisk（BR-25）；
    * - 命名模板必须保留 {name}/{n}/{ext}（BR-21）；
    * - 数值范围按 OAS SettingsPatch 校验，越界返回 E_INVALID_ARGUMENT。
@@ -2261,10 +2316,8 @@ export class TaskService {
       if (patch.modelMode !== 'local' && patch.modelMode !== 'cloud') {
         throw new DomainError('E_INVALID_ARGUMENT', '未知的模型模式', { modelMode: patch.modelMode })
       }
-      if (patch.modelMode === 'cloud' && patch.cloudConsent !== true) {
-        throw new DomainError('E_CLOUD_NOT_CONSENTED', '切换到云端模式需要显式同意（BR-08）', {
-          modelMode: patch.modelMode,
-        })
+      if (patch.modelMode === 'cloud') {
+        throw new DomainError('E_FEATURE_DISABLED', '当前版本暂停云端模式')
       }
       next.modelMode = patch.modelMode
     }
@@ -2586,19 +2639,12 @@ export class TaskService {
     if (config.mode === 'rules') {
       detail = '规则模式：未启用模型，分类由本地规则完成'
     } else if (config.mode === 'local') {
-      if (!isLocalUrl(config.baseUrl)) {
-        detail = `本机端点地址无效：${config.baseUrl}（只允许 localhost / 127.0.0.1）`
+      if (!this.modelEnabled()) {
+        detail = '本机端点或模型配置不可用'
       } else {
         status = 'ready'
         detail = `本机端点 ${config.baseUrl} · ${config.model}（未做连通性探测）`
       }
-    } else if (!config.cloudConsent) {
-      detail = '云端未授权：未取得发送同意（BR-08）'
-    } else if (!hasKey) {
-      detail = '云端已授权，但未配置 API Key'
-    } else {
-      status = 'ready'
-      detail = `云端 ${config.baseUrl} · ${config.model}（未做连通性探测）`
     }
 
     return {
@@ -2706,13 +2752,14 @@ function foldPath(path: string): string {
 
 /** 把模型建议转成分类结果；片段保留发送时的原文（预览可核对）。 */
 function toClassification(suggestion: ModelSuggestion, snippet = ''): Classification {
+  const basis = snippet ? '模型建议' : '模型建议（仅依据文件名和相对路径）'
   return {
     subdir: suggestion.subdir,
     topic: suggestion.topic,
     keywords: suggestion.keywords,
     snippet,
     confidenceTier: suggestion.confidenceTier,
-    reason: suggestion.reason ? `模型建议：${suggestion.reason}` : '模型建议（未给出理由）',
+    reason: suggestion.reason ? `${basis}：${suggestion.reason}` : basis,
   }
 }
 

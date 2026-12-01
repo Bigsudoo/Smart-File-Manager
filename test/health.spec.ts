@@ -62,26 +62,25 @@ describe('GET /v1/health：真实来源', () => {
     assert.match(health.model.detail ?? '', /127\.0\.0\.1/)
   })
 
-  it('云端已同意但未配置 Key：unavailable，并提示配置', () => {
-    service.patchModelConfig({
+  it('历史云端配置以规则模式运行', () => {
+    db.prepare('INSERT INTO settings (key,value) VALUES (?,?)').run('model_config', JSON.stringify({
       mode: 'cloud',
       cloudConsent: true,
       baseUrl: 'https://api.example.com/v1',
       model: 'gpt-4o-mini',
-    })
+    }))
     const health = service.getHealth('0.1.0')
-    assert.equal(health.model.mode, 'cloud')
+    assert.equal(health.model.mode, 'rules')
     assert.equal(health.model.status, 'unavailable')
     assert.equal(health.model.hasKey, false)
-    assert.match(health.model.detail ?? '', /API Key/)
+    assert.match(health.model.detail ?? '', /规则模式/)
   })
 
-  it('云端已同意且配置 Key：ready，且响应中不含密钥内容', () => {
+  it('本机模型配置 Key 后响应中仍不含密钥内容', () => {
     service.patchModelConfig({
-      mode: 'cloud',
-      cloudConsent: true,
-      baseUrl: 'https://api.example.com/v1',
-      model: 'gpt-4o-mini',
+      mode: 'local',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      model: 'qwen2.5:7b',
     })
     service.setModelKey('sk-test-1234567890')
     const health = service.getHealth('0.1.0')

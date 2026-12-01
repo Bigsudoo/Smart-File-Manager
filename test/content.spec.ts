@@ -1,17 +1,38 @@
 /**
  * 正文抽取与"正文参与分类"（FR-04/06）。
- * - 文本 / docx / pptx 抽正文；PDF 明确标注未解析；
+ * - 文本、Office 和可用的 PDF 文字层抽取；无内容时可解释；
  * - 扫描时正文关键词会参与分类，并写进建议片段（预览与发送预览可核对）。
  */
 
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
 import { extractText } from '../src/shared/text-extract.mjs'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
+
+function makeTextPdf(text: string): string {
+  const stream = `BT /F1 12 Tf 36 720 Td (${text}) Tj ET`
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = []
+  for (const [index, object] of objects.entries()) {
+    offsets.push(String(pdf.length).padStart(10, '0'))
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+  }
+  const xref = pdf.length
+  pdf += 'xref\n0 6\n0000000000 65535 f \n' + offsets.map((offset) => `${offset} 00000 n \n`).join('')
+  return pdf + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+}
 
 /** 构造最小 ZIP（stored 模式），用于 docx/pptx 解析测试。 */
 function makeZip(entries: Record<string, string>): Buffer {
@@ -115,6 +136,16 @@ describe('extractText', () => {
     assert.match(result.text, /课件第三章/)
   })
 
+  it('xlsx 读取工作表名、共享字符串及内联表头', async () => {
+    const file = join(dir, 'a.xlsx')
+    await writeFile(file, makeZip({
+      'xl/workbook.xml': '<workbook><sheets><sheet name="考核"/></sheets></workbook>',
+      'xl/sharedStrings.xml': '<sst><si><t>评价标准</t></si></sst>',
+      'xl/worksheets/sheet1.xml': '<worksheet><c t="s"><v>0</v></c><c t="inlineStr"><is><t>评分细则</t></is></c></worksheet>',
+    }))
+    assert.deepEqual(await extractText(file), { text: '考核 评价标准 评分细则', note: null })
+  })
+
   it('PDF 不伪造正文，返回明确 note', async () => {
     const file = join(dir, 'a.pdf')
     await writeFile(file, 'not really pdf', 'utf8')
@@ -125,6 +156,18 @@ describe('extractText', () => {
 })
 
 describe('正文参与分类', () => {
+  it('PDF 文字层可使文件名无关键词的文档归入书籍', {
+    skip: !existsSync(join(process.env.FOLIOMIND_PDFJS_DIR ?? 'D:/tools/folio-pdf-runtime/node_modules/pdfjs-dist', 'legacy/build/pdf.mjs')),
+  }, async () => {
+    const root = join(dir, 'root')
+    await touch(root, '第五节 近代转型.pdf', makeTextPdf('History Press Publisher. ISBN 9781234567890'))
+    const task = await service.createTask({ rangeRoots: [root] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [proposal] = service.listProposals(task.id).items
+    assert.match(proposal!.targetPath, /书籍/)
+    assert.match(proposal!.snippet, /ISBN 9781234567890/)
+  })
+
   it('文件名无关键词但正文含关键词时按正文归类，并写入片段', async () => {
     const root = join(dir, 'root')
     const { mkdir } = await import('node:fs/promises')

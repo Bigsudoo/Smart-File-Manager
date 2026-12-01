@@ -71,6 +71,7 @@ const RULES: Rule[] = [
 const UNCLASSIFIED = '未归类'
 export const CLASSIFICATION_SUBDIRS: ReadonlySet<string> = new Set([
   ...RULES.map((rule) => rule.subdir),
+  '书籍',
   UNCLASSIFIED,
 ])
 
@@ -120,6 +121,21 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
         : 'medium'
     const source = inSnippet ? (inName ? '文件名与正文' : '正文') : '文件名'
     matched.push({ rule, tier, source })
+  }
+
+  if (matched.length === 0 && isDocument &&
+    /\bisbn\s*[-:]?\s*(?:\d[-\s]*){10,13}/iu.test(snippet) &&
+    /出版社|出版发行|著者|作者|publisher|copyright/iu.test(snippet)) {
+    return {
+      classification: {
+        subdir: '书籍', topic: '书籍', keywords: ['ISBN', '出版信息'],
+        snippet, confidenceTier: 'medium', reason: '正文同时包含 ISBN 和出版信息',
+      },
+      matchedSubdirs: ['书籍'],
+      matchedKeywords: ['ISBN', '出版信息'],
+      isAmbiguous: false,
+      ambiguityReasons: [],
+    }
   }
 
   if (matched.length === 0) {

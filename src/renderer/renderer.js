@@ -1282,7 +1282,7 @@ async function saveAppSettings() {
   }
 }
 
-/* ---------------- 云端模型 Provider（ADR-004） ---------------- */
+/* ---------------- 本机模型 Provider（ADR-004） ---------------- */
 
 function setModelStatus(text) {
   $('model-status').textContent = text
@@ -1294,16 +1294,11 @@ async function loadModelConfig() {
     $('set-modelProvider').value = config.mode
     $('set-modelBaseUrl').value = config.baseUrl
     $('set-modelName').value = config.model
-    $('set-cloudConsent').checked = config.cloudConsent
     $('model-key-state').textContent = config.hasKey ? `已配置：${config.maskedKey}` : '未配置 Key'
     $('model-bar').textContent =
       config.mode === 'local'
         ? '本地模型'
-        : config.mode === 'cloud'
-          ? config.hasKey
-            ? '云端（已配置）'
-            : '云端（缺 Key）'
-          : '本地规则'
+        : '本地规则'
     setModelStatus('')
   } catch (error) {
     setModelStatus(`读取失败：${error.message}`)
@@ -1311,17 +1306,15 @@ async function loadModelConfig() {
 }
 
 async function saveModelConfig() {
-  const cloudConsent = $('set-cloudConsent').checked
   const mode = $('set-modelProvider').value
   try {
     await invoke('PATCH /v1/model/config', {
       mode,
       baseUrl: $('set-modelBaseUrl').value,
       model: $('set-modelName').value,
-      cloudConsent,
     })
     await loadModelConfig()
-    const modeLabel = { rules: '本地规则', local: '本地模型', cloud: '云端 Provider' }[mode]
+    const modeLabel = mode === 'local' ? '本地模型' : '本地规则'
     setModelStatus(`已保存：${modeLabel}（Key 状态：${$('model-key-state').textContent}）`)
   } catch (error) {
     setModelStatus(`保存失败：${error.message}`)
@@ -1345,7 +1338,7 @@ async function clearModelKey() {
   try {
     const ok = await askConfirm({
       title: '清除 API Key？',
-      lines: ['清除后云端模式将回退规则分类；已保存的配置与文件不受影响。'],
+      lines: ['连接需要鉴权的本机服务时，须重新填写 Key。'],
       okText: '清除',
     })
     if (!ok) return

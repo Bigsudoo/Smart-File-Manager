@@ -68,10 +68,9 @@ describe('设置默认值与持久化', () => {
     assert.throws(() => service.patchSettings({ logRetentionDays: 6 }), { code: 'E_INVALID_ARGUMENT' })
   })
 
-  it('云端模式必须显式同意（BR-08）', () => {
-    assert.throws(() => service.patchSettings({ modelMode: 'cloud' }), { code: 'E_CLOUD_NOT_CONSENTED' })
-    const saved = service.patchSettings({ modelMode: 'cloud', cloudConsent: true })
-    assert.equal(saved.modelMode, 'cloud')
+  it('云端模式暂停，即使曾同意也无法启用（BR-08）', () => {
+    assert.throws(() => service.patchSettings({ modelMode: 'cloud' }), { code: 'E_FEATURE_DISABLED' })
+    assert.throws(() => service.patchSettings({ modelMode: 'cloud', cloudConsent: true }), { code: 'E_FEATURE_DISABLED' })
   })
 
   it('关闭受保护目录默认跳过必须确认风险（BR-25）', () => {
