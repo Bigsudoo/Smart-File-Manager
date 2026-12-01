@@ -1075,11 +1075,11 @@ export class TaskService {
   ): boolean {
     const row = this.db
       .prepare(
-        `SELECT p.id AS id, p.status AS status, f.abs_path AS abs_path
+        `SELECT p.id AS id, p.status AS status, p.target_path AS target_path, f.abs_path AS abs_path
          FROM proposals p JOIN files f ON f.id = p.file_id
          WHERE p.id = ? AND p.task_id = ?`,
       )
-      .get(proposalId, task.id) as { id: string; status: string; abs_path: string } | undefined
+      .get(proposalId, task.id) as { id: string; status: string; target_path: string; abs_path: string } | undefined
     if (!row) {
       throw new DomainError('E_INVALID_ARGUMENT', '建议不存在或不属于该任务', { proposalId })
     }
@@ -1094,13 +1094,15 @@ export class TaskService {
             : operation.targetPath
         assertWritableTarget(targetDir, scopes, task.exclusions, this.policy)
         const fullTarget = join(targetDir, fileName)
+        if (foldPath(fullTarget) === foldPath(row.target_path)) return false
         this.db
-          .prepare('UPDATE proposals SET target_path = ? WHERE id = ?')
-          .run(fullTarget, proposalId)
-        // 冲突项的目标被用户改写：同步冲突记录，等用户显式处理（BR-02）。
+          .prepare(`UPDATE proposals SET target_path = ?, topic = ?, reason = ?, conflict_id = NULL,
+                    status = CASE WHEN status = 'conflict' THEN 'pending' ELSE status END WHERE id = ?`)
+          .run(fullTarget, basename(targetDir), '目标目录由用户指定', proposalId)
+        // 原目标的未决冲突已失效，新目标经过正常的同名检测（BR-02）。
         this.db
-          .prepare('UPDATE conflicts SET target_path = ? WHERE proposal_id = ? AND resolved = 0')
-          .run(fullTarget, proposalId)
+          .prepare('DELETE FROM conflicts WHERE proposal_id = ? AND resolved = 0')
+          .run(proposalId)
         return true
       }
       case 'confirm': {
