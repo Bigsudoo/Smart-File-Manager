@@ -184,7 +184,7 @@ describe('OpenAIClient：真实 HTTP 请求', () => {
     )
   })
 
-  it('超时被归类为 network 错误', async () => {
+  it('请求超时与服务失联使用不同的错误类型', async () => {
     server = await startServer((_recorded, response) => {
       setTimeout(() => replyWithSuggestions(_recorded, response), 300)
     })
@@ -193,7 +193,7 @@ describe('OpenAIClient：真实 HTTP 请求', () => {
       client.classify([{ fileName: 'a.txt', relPath: 'a.txt', fileType: 'document', snippet: '' }], 50),
       (error: unknown) => {
         assert.ok(error instanceof ModelRequestError)
-        assert.equal(error.kind, 'network')
+        assert.equal(error.kind, 'timeout')
         return true
       },
     )

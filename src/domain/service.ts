@@ -12,7 +12,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { access, readFile, realpath, stat } from 'node:fs/promises'
+import { access, lstat, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join, parse, resolve } from 'node:path'
 import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
@@ -21,6 +21,8 @@ import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath }
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
 import {
   RuleBasedAdapter,
+  CLASSIFICATION_SUBDIRS,
+  UNCLASSIFIED_GROUP,
   analyzeRuleMatches,
   isIncludedType,
   resolveTargetPath,
@@ -37,6 +39,7 @@ import {
   UNAVAILABLE_SECRET_STORE,
   isCloudModelName,
   isLocalUrl,
+  normalizeCategoryName,
   type ModelConfig,
   type ModelDiscovery,
   type ModelFilePayload,
@@ -541,7 +544,9 @@ export class TaskService {
       if (this.modelEnabled()) {
         try {
           job.currentPath = '模型分类中…'
-          modelMap = await this.classifyWithModel(allFiles, job.control, snippets, (done, total) => {
+          modelMap = await this.classifyWithModel(task, allFiles, job.control, snippets, (done, total) => {
+            job.total = total
+            job.processed = done
             job.currentPath = `模型分类 ${done}/${total}`
           })
         } catch (error) {
@@ -553,6 +558,9 @@ export class TaskService {
         }
       }
 
+      job.phase = 'finalizing'
+      job.total = allFiles.length
+      job.processed = 0
       let proposalsCreated = 0
       for (let offset = 0; offset < allFiles.length; offset += INSERT_BATCH) {
         await job.control.checkpoint()
@@ -563,7 +571,6 @@ export class TaskService {
         job.processed = Math.min(offset + batch.length, allFiles.length)
       }
 
-      job.phase = 'finalizing'
       await job.control.checkpoint()
       // FR-08：扫描完成后检测同名冲突（只写数据库，BR-01）。
       await this.detectConflicts(taskId)
@@ -619,6 +626,33 @@ export class TaskService {
     }
   }
 
+  /** 校验目标及最近存在的祖先，拒绝 junction/symlink 重定向（BR-04）。 */
+  private async assertDestinationDirectory(task: Task, scopes: readonly string[], target: string): Promise<void> {
+    assertWritableTarget(target, scopes, task.exclusions, this.policy)
+    let existing = target
+    for (;;) {
+      const parent = dirname(existing)
+      try {
+        const entry = await lstat(existing)
+        if (entry.isSymbolicLink() || foldFilesystemPath(await realpath(existing)) !== foldFilesystemPath(existing)) {
+          throw new DomainError('E_PATH_OUT_OF_SCOPE', '目标目录经过符号链接或目录联接', { target })
+        }
+        if (!entry.isDirectory()) {
+          throw new DomainError('E_NAME_CONFLICT', '目标目录位置已被文件占用', { target })
+        }
+        assertWritableTarget(existing, scopes, task.exclusions, this.policy)
+        return
+      } catch (error) {
+        if (isDomainError(error)) throw error
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === existing) {
+          throw new DomainError('E_PERMISSION_DENIED', '无法检查目标目录', { target })
+        }
+        assertWritableTarget(parent, scopes, task.exclusions, this.policy)
+        existing = parent
+      }
+    }
+  }
+
   private async collectScanSnippets(task: Task, files: ScannedFile[], job: ScanJobState): Promise<Map<string, SnippetResult>> {
     const snippets = new Map<string, SnippetResult>()
     const scopes = task.rangeRoots.map((scope) => scope.path)
@@ -659,7 +693,6 @@ export class TaskService {
       job.processed += batch.length
     }
 
-    let ocrRemaining = 6
     for (const file of pdfs) {
       await job.control.checkpoint()
       let result: SnippetResult
@@ -673,12 +706,11 @@ export class TaskService {
           const text = await extractPdfText(path, 3_000)
           result = text
           if (text.needsOcr) {
-            const ocrPath = ocrRemaining > 0 ? await this.scanReadPath(task, scopes, path) : null
+            const ocrPath = await this.scanReadPath(task, scopes, path)
             if (ocrPath) {
-              ocrRemaining -= 1
               result = await extractPdfOcr(ocrPath, 5_000)
             } else {
-              result = { snippet: '', note: '扫描件需复核（本次 OCR 预算已用完或文件路径已变化）' }
+              result = { snippet: '', note: '扫描件需复核（文件路径或权限已变化）' }
             }
           }
         }
@@ -1247,7 +1279,10 @@ export class TaskService {
     this.setStatus(taskId, 'executing', null)
     const executionId = randomUUID()
     const items: ExecutionItemDto[] = []
-    const transaction = new MoveTransaction(this.db, this.ops, this.journal)
+    const scopes = task.rangeRoots.map((scope) => scope.path)
+    const transaction = new MoveTransaction(this.db, this.ops, this.journal, {
+      beforeApply: ({ toPath }) => this.assertDestinationDirectory(task, scopes, dirname(toPath)),
+    })
 
     for (const row of rows) {
       try {
@@ -1345,7 +1380,10 @@ export class TaskService {
     this.setStatus(taskId, 'executing', null)
     const newExecutionId = randomUUID()
     const items: ExecutionItemDto[] = []
-    const transaction = new MoveTransaction(this.db, this.ops, this.journal)
+    const scopes = task.rangeRoots.map((scope) => scope.path)
+    const transaction = new MoveTransaction(this.db, this.ops, this.journal, {
+      beforeApply: ({ toPath }) => this.assertDestinationDirectory(task, scopes, dirname(toPath)),
+    })
 
     for (const row of rows) {
       try {
@@ -1833,10 +1871,7 @@ export class TaskService {
       const tiers = new Set(['high', 'medium', 'low'])
       const valid =
         typeof parsed.subdir === 'string' &&
-        parsed.subdir !== '' &&
-        !/[\\/]/.test(parsed.subdir) &&
-        parsed.subdir !== '.' &&
-        parsed.subdir !== '..' &&
+        normalizeCategoryName(parsed.subdir) === parsed.subdir &&
         typeof parsed.confidenceTier === 'string' &&
         tiers.has(parsed.confidenceTier) &&
         Array.isArray(parsed.keywords)
@@ -1904,6 +1939,7 @@ export class TaskService {
    * 模型失败只放弃本次新请求，缓存命中的结果继续有效（E06）。
    */
   private async classifyWithModel(
+    task: Task,
     files: ScannedFile[],
     control?: ScanControl,
     snippets?: Map<string, SnippetResult>,
@@ -1916,37 +1952,66 @@ export class TaskService {
 
     const ambiguous = this.ambiguousFiles(files, snippets)
     const result = new Map<string, Classification>()
+    onProgress?.(0, ambiguous.length)
     if (ambiguous.length === 0) return result
+
+    const scopes = task.rangeRoots.map((scope) => scope.path)
+    const additionalCategories = new Map<string, string>()
+    const directoryChecks = new Map<string, Promise<boolean>>()
+    const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
+      const category = normalizeCategoryName(classification.subdir)
+      if (!category) return null
+      const root = this.pickScopeRoot(file.absPath, scopes)
+      const target = join(root, category)
+      const key = foldFilesystemPath(target)
+      let check = directoryChecks.get(key)
+      if (!check) {
+        check = this.assertDestinationDirectory(task, scopes, target).then(() => true, () => false)
+        directoryChecks.set(key, check)
+      }
+      if (!await check) return null
+      const categoryKey = process.platform === 'win32' ? category.toLowerCase() : category
+      const subdir = additionalCategories.get(categoryKey) ?? category
+      const isNew = !CLASSIFICATION_SUBDIRS.has(subdir)
+      if (isNew) additionalCategories.set(categoryKey, subdir)
+      const confirmationNote = '模型建议的新目录，待用户确认'
+      const accepted: Classification = {
+        ...classification,
+        subdir,
+        topic: isNew ? subdir : classification.topic,
+        confidenceTier: subdir === UNCLASSIFIED_GROUP ? 'low'
+          : isNew && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier,
+        reason: isNew && !classification.reason.endsWith(confirmationNote)
+          ? `${classification.reason}；${confirmationNote}` : classification.reason,
+      }
+      result.set(file.absPath, accepted)
+      return accepted
+    }
 
     const pending: Array<{ file: ScannedFile; key: string; snippet: string }> = []
     for (const { file } of ambiguous) {
+      await control?.checkpoint()
       const snippet = snippets?.get(file.absPath)?.snippet ?? ''
       const key = this.modelCacheKey(config, file, snippet)
       const cached = this.readModelCache(key)
-      if (cached !== null) {
-        result.set(file.absPath, { ...cached, snippet })
+      if (cached !== null && await accept(file, { ...cached, snippet })) {
         continue
       }
       pending.push({ file, key, snippet })
     }
+    onProgress?.(result.size, ambiguous.length)
     if (pending.length === 0) return result
 
-    // ADR-004 §1.4：单次扫描最多 100 个文件、每批 20 条。
-    const MAX_MODEL_FILES = 100
+    // ADR-004 §1.4：最多 20 条一批，尝试全部候选。
     const BATCH = 20
     // 并行批次数：本机服务可并行推理时，「几十份不确定文件」从串行等待降为 1~2 个批次耗时。
     const CONCURRENCY = 3
-    // 连续失败 2 批即停止排队（E06）：剩余文件回退规则，不再逐批耗满 30s 超时。
-    const MAX_FAILURES = 2
-
-    const subset = pending.slice(0, MAX_MODEL_FILES)
     const batches: Array<Array<{ file: ScannedFile; key: string; snippet: string }>> = []
-    for (let offset = 0; offset < subset.length; offset += BATCH) batches.push(subset.slice(offset, offset + BATCH))
+    for (let offset = 0; offset < pending.length; offset += BATCH) batches.push(pending.slice(offset, offset + BATCH))
 
     const client = this.modelClientFactory({ baseUrl: config.baseUrl, model: config.model, apiKey })
     const cacheHits = result.size
     let processed = 0
-    let failed = 0
     let stopped = false
     let next = 0
 
@@ -1960,6 +2025,8 @@ export class TaskService {
             fileType: entry.file.fileType,
             snippet: entry.snippet.slice(0, 800),
           })),
+          undefined,
+          [...additionalCategories.values()].slice(-30),
         )
         // 按 fileName 回填：模型偶尔漏项或换序时，只让受影响的那条回退规则，而不是整批作废。
         // 条目字段已在 parseSuggestions 里逐项校验（BR-07），这里只做对齐。
@@ -1974,21 +2041,18 @@ export class TaskService {
           byName.set(suggestion.fileName, queue)
         }
         const positionalOnly = byName.size === 0 && suggestions.length === batch.length
-        batch.forEach((entry, index) => {
+        await Promise.all(batch.map(async (entry, index) => {
           const fileName = basename(entry.file.absPath)
           const matched = byName.get(fileName)?.shift()
           const suggestion = matched ?? (positionalOnly ? suggestions[index] : undefined)
           if (!suggestion) return
           const classification = toClassification(suggestion, entry.snippet)
-          result.set(entry.file.absPath, classification)
-          this.writeModelCache(entry.key, classification)
-        })
+          const accepted = await accept(entry.file, classification)
+          if (accepted) this.writeModelCache(entry.key, accepted)
+        }))
       } catch (error) {
-        failed += 1
-        // E06：失败批次回退规则分类；网络类错误说明服务不可达，立即停止排队，避免连续等满超时。
-        if ((error instanceof ModelRequestError && error.kind === 'network') || failed >= MAX_FAILURES) {
-          stopped = true
-        }
+        // 服务失联时停止排队，单批超时或输出错误继续处理其余候选（E06）。
+        if (error instanceof ModelRequestError && error.kind === 'network') stopped = true
       } finally {
         processed += batch.length
         onProgress?.(Math.min(cacheHits + processed, ambiguous.length), ambiguous.length)

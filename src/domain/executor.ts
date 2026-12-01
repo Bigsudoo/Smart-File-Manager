@@ -29,6 +29,7 @@ export class SimulatedCrash extends Error {
 
 export interface ExecutorHooks {
   afterPrepare?: (ctx: { mode: JournalMode; fromPath: string; toPath: string }) => Promise<void>
+  beforeApply?: (ctx: { fromPath: string; toPath: string }) => Promise<void>
   afterRename?: (ctx: { fromPath: string; toPath: string }) => Promise<void>
   afterCopy?: (ctx: { tmpPath: string }) => Promise<void>
   afterVerify?: (ctx: { tmpPath: string; hash: string }) => Promise<void>
@@ -98,6 +99,7 @@ export class MoveTransaction {
     }
 
     try {
+      await this.hooks.beforeApply?.(input)
       if (mode === 'rename') {
         await this.runRename(executionItemId, input, contentHash)
       } else {

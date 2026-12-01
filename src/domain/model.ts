@@ -50,7 +50,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v4'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v5'
 
 /** 发送给模型的单条文件信息：文件名、相对路径与最多 800 字正文片段（BR-08 预览可核对）。 */
 export interface ModelFilePayload {
@@ -76,11 +76,13 @@ export interface ModelTestResult {
   error: string | null
 }
 
+type ModelFailureKind = 'network' | 'timeout' | 'http' | 'output' | 'config'
+
 export class ModelRequestError extends Error {
-  readonly kind: 'network' | 'http' | 'output' | 'config'
+  readonly kind: ModelFailureKind
   readonly status: number | null
 
-  constructor(message: string, kind: 'network' | 'http' | 'output' | 'config', status: number | null = null) {
+  constructor(message: string, kind: ModelFailureKind, status: number | null = null) {
     super(message)
     this.name = 'ModelRequestError'
     this.kind = kind
@@ -207,12 +209,14 @@ export class OpenAIClient {
     }
   }
 
-  async classify(files: ModelFilePayload[], timeoutMs = 120_000): Promise<ModelSuggestion[]> {
+  async classify(files: ModelFilePayload[], timeoutMs = 120_000, additionalCategories: string[] = []): Promise<ModelSuggestion[]> {
     if (files.length === 0) return []
     const prompt = [
       '你是文件整理助手。根据文件名、相对路径与正文片段（可能为空，PDF 常为空）判断文件应归入哪个用途子目录。',
       '只输出 JSON，格式：{"items":[{"fileName":"...","subdir":"实验报告","topic":"实验报告","keywords":["实验"],"confidenceTier":"high","reason":"..."}]}',
-      `subdir 只能取以下词表之一：${[...CLASSIFICATION_SUBDIRS].join('、')}。`,
+      `优先复用合适的已有类别：${[...CLASSIFICATION_SUBDIRS, ...additionalCategories].join('、')}。`,
+      '已有类别不合适时，可以根据文件用途建议新的目录名，例如「公示与通知」。同类文件使用同一名称。',
+      'subdir 只填一个短类别名，最多 32 字，可用文字、数字、空格、连字符和下划线。禁止提供完整路径、文件名或多级目录。',
       '判定口径（按文件名语义，片段为空时同样适用）：',
       '- 讲/讲座/第X讲/课件/PPT/课程资料 → 课件',
       '- 实验/实验报告 → 实验报告',
@@ -223,7 +227,7 @@ export class OpenAIClient {
       '- 会议记录 → 会议纪要；协议/合同 → 合同；发票/报销凭证 → 票据',
       '- 笔记/复习/总结 → 笔记',
       '- 报告/汇报/调研 → 报告',
-      '- 只有文件名与路径都没有任何用途线索时才用未归类；缺少正文片段不能作为一律未归类的理由。',
+      '- 文件名、路径和片段都缺乏用途线索时才用未归类；缺少正文片段不能作为一律未归类的理由。',
       'confidenceTier 只能是 high / medium / low。reason 用不超过 20 字的中文说明，不得编造正文内容。',
       '输入：',
       JSON.stringify(
@@ -269,16 +273,19 @@ export class OpenAIClient {
       if (!response.ok) {
         throw new ModelRequestError(`模型服务返回 HTTP ${response.status}`, 'http', response.status)
       }
-      const body = (await response.json()) as {
+      const body = (await response.json().catch((error: unknown) => {
+        if (controller.signal.aborted) throw error
+        throw new ModelRequestError('模型响应不是合法 JSON', 'output')
+      })) as {
         choices?: Array<{ message?: { content?: string } }>
-      }
-      const content = body.choices?.[0]?.message?.content
+      } | null
+      const content = body?.choices?.[0]?.message?.content
       if (typeof content !== 'string') throw new ModelRequestError('模型响应缺少 content', 'output')
       return content
     } catch (error) {
       if (error instanceof ModelRequestError) throw error
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new ModelRequestError(`模型请求超时（${timeoutMs}ms）`, 'network')
+      if (controller.signal.aborted) {
+        throw new ModelRequestError(`模型请求超时（${timeoutMs}ms）`, 'timeout')
       }
       throw new ModelRequestError(error instanceof Error ? error.message : String(error), 'network')
     } finally {
@@ -287,7 +294,16 @@ export class OpenAIClient {
   }
 }
 
-/** 严格解析模型输出：任何字段不合格都整体判为无效（BR-07）。 */
+/** 模型只提供单级用途名称，禁止路径语法、控制字符和 Windows 设备名。 */
+export function normalizeCategoryName(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 128 || /\p{C}/u.test(value)) return null
+  const name = value.normalize('NFKC').trim().replace(/ +/g, ' ')
+  if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]{0,31}$/u.test(name)) return null
+  if (/^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i.test(name)) return null
+  return name
+}
+
+/** 严格解析模型输出：不合格的批次回退规则（BR-07）。 */
 export function parseSuggestions(content: string): ModelSuggestion[] {
   let parsed: unknown
   try {
@@ -297,8 +313,8 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
   }
   // 兼容两种真实输出：`{"items":[...]}` 与顶层数组（qwen / 部分本机模型的常见形状）。
   // 只放宽外层容器，条目字段仍然逐项严格校验（BR-07）。
-  const container = parsed as { items?: unknown } | unknown[]
-  const items = Array.isArray(container) ? container : Array.isArray(container.items) ? container.items : null
+  const container = parsed as { items?: unknown } | null
+  const items = Array.isArray(parsed) ? parsed : Array.isArray(container?.items) ? container.items : null
   if (items === null) throw new ModelRequestError('模型输出缺少条目数组', 'output')
 
   const allowedTiers = new Set(['high', 'medium', 'low'])
@@ -307,11 +323,8 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
   for (const raw of items) {
     if (typeof raw !== 'object' || raw === null) throw new ModelRequestError('模型输出项不是对象', 'output')
     const item = raw as Record<string, unknown>
-    const subdir = typeof item.subdir === 'string' ? item.subdir.trim() : ''
-    if (!CLASSIFICATION_SUBDIRS.has(subdir)) throw new ModelRequestError(`模型给出的目标目录不在词表内：${subdir}`, 'output')
-    if (/[\\/]/.test(subdir) || subdir === '.' || subdir === '..') {
-      throw new ModelRequestError('模型给出的目标目录包含路径分隔符', 'output')
-    }
+    const subdir = normalizeCategoryName(item.subdir)
+    if (subdir === null) throw new ModelRequestError('模型给出的类别名不符合单级目录规则', 'output')
     const tier = typeof item.confidenceTier === 'string' ? item.confidenceTier : ''
     if (!allowedTiers.has(tier)) throw new ModelRequestError('模型给出的置信档非法', 'output')
     const keywords = Array.isArray(item.keywords)

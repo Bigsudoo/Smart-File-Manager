@@ -11,10 +11,12 @@
 
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { symlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
-import type { ModelFilePayload, ModelSuggestion, OpenAIClient } from '../src/domain/model.ts'
+import { ModelRequestError, type ModelFilePayload, type ModelSuggestion, type OpenAIClient } from '../src/domain/model.ts'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
 
 let workDir: string
@@ -91,6 +93,46 @@ afterEach(async () => {
 })
 
 describe('歧义闸门：只送歧义子集', () => {
+  it('模型分批尝试全部 105 个歧义文件，前两批超时也不停止', async () => {
+    for (let index = 0; index < 104; index += 1) {
+      await touch(scanRoot, `附件-${index}.txt`, '分类线索不足')
+    }
+    let attempts = 0
+    const rec = recorder((files) => {
+      attempts += 1
+      if (attempts <= 2) throw new ModelRequestError('模型请求超时', 'timeout')
+      return files.map(({ fileName }) => ({
+        fileName, subdir: '公示与通知', topic: null, keywords: [], confidenceTier: 'high', reason: '公示内容',
+      }))
+    })
+    const service = await newService(rec.factory)
+    const taskId = await scanNewTask(service)
+    assert.equal(rec.calls.flat().length, 105)
+    assert.ok(rec.calls.every((batch) => batch.length <= 20))
+    const customs = service.listProposals(taskId).items.filter((proposal) => proposal.topic === '公示与通知')
+    assert.equal(customs.length, 65)
+    assert.ok(customs.every((proposal) => proposal.confidenceTier === 'medium' && proposal.status === 'pending'))
+    assert.equal(existsSync(join(scanRoot, '公示与通知')), false)
+  })
+
+  it('模型新目录须确认，执行阶段发现目录联接时拒绝移动', async () => {
+    const rec = recorder((files) => files.map(({ fileName }) => ({
+      fileName, subdir: '公示与通知', topic: null, keywords: [], confidenceTier: 'high', reason: '通知',
+    })))
+    const service = await newService(rec.factory)
+    const taskId = await scanNewTask(service)
+    const apple = proposalOf(service, taskId, '苹果.txt')
+    assert.equal(apple.targetPath, join(scanRoot, '公示与通知', '苹果.txt'))
+    assert.equal(apple.status, 'pending')
+    assert.equal(apple.confidenceTier, 'medium')
+    assert.equal(service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [apple.id] }]).applied, 1)
+    await symlink(workDir, join(scanRoot, '公示与通知'), process.platform === 'win32' ? 'junction' : 'dir')
+    const report = await service.execute(taskId)
+    assert.equal(report.items[0]?.errorCode, 'E_PATH_OUT_OF_SCOPE')
+    assert.equal(existsSync(join(workDir, '苹果.txt')), false)
+    assert.equal(existsSync(join(scanRoot, '苹果.txt')), true)
+  })
+
   it('文件名用途明确时，本地规则分类并跳过正文和模型', async () => {
     await touch(scanRoot, '财务部电子发票.txt', '金额与付款日期')
     await touch(scanRoot, '项目会议纪要.txt', '整理参会人员与待办事项')
