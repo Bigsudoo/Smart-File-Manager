@@ -8,9 +8,11 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
+import { extractSnippet } from '../src/domain/content.ts'
 import { extractText } from '../src/shared/text-extract.mjs'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
 
@@ -90,6 +92,7 @@ function makeZip(entries: Record<string, string>): Buffer {
 let dir = ''
 let db: Database
 let service: TaskService
+const xlsParserPath = 'D:/tools/folio-legacy-sheet/node_modules/@e965/xlsx'
 
 beforeEach(async () => {
   dir = await makeTempDir('folio-content-')
@@ -144,6 +147,28 @@ describe('extractText', () => {
       'xl/worksheets/sheet1.xml': '<worksheet><c t="s"><v>0</v></c><c t="inlineStr"><is><t>评分细则</t></is></c></worksheet>',
     }))
     assert.deepEqual(await extractText(file), { text: '考核 评价标准 评分细则', note: null })
+  })
+
+  it('旧版 xls 的表头正文可供本地规则分类', {
+    skip: !existsSync(join(xlsParserPath, 'package.json')),
+  }, async () => {
+    const xls = createRequire(import.meta.url)(xlsParserPath)
+    const book = xls.utils.book_new()
+    xls.utils.book_append_sheet(book, xls.utils.aoa_to_sheet([['实验报告', '路由配置']]), '登记表')
+    const file = join(dir, '附件.xls')
+    await writeFile(file, xls.write(book, { bookType: 'biff8', type: 'buffer' }))
+    assert.deepEqual(await extractSnippet(file), { snippet: '登记表 实验报告 路由配置', note: null })
+  })
+
+  it('损坏的旧版 Office 文件返回原因并保留分类流程', async () => {
+    const root = join(dir, 'root')
+    await touch(root, '附件.doc', '不是有效的 Word 文件')
+    const task = await service.createTask({ rangeRoots: [root] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal!.snippet, '')
+    assert.match(proposal!.reason, /旧版 Office 正文未解析/)
+    assert.match(proposal!.targetPath, /未归类/)
   })
 
   it('PDF 不伪造正文，返回明确 note', async () => {

@@ -209,12 +209,12 @@ describe('测试连接与发送预览', () => {
 
     const root = await makeTempDir('folio-model-preview-')
     try {
-      await touch(root, '笔记.md', '内容')
+      await touch(root, '附件.md', '内容')
       const task = await service.createTask({ rangeRoots: [root] })
       await scanAndWait(service, task.id)
       const preview = service.previewModelPayload(task.id)
       assert.equal(preview.items.length, 1)
-      assert.equal(preview.items[0]?.fileName, '笔记.md')
+      assert.equal(preview.items[0]?.fileName, '附件.md')
       assert.ok(!preview.items[0]?.relPath.includes(root), '相对路径不能泄漏绝对路径')
       assert.match(preview.items[0]?.snippet ?? '', /内容/, '正文片段会随发送预览展示（BR-08）')
       assert.match(preview.note, /片段/)

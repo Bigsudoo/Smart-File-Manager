@@ -91,7 +91,7 @@ afterEach(async () => {
 })
 
 describe('歧义闸门：只送歧义子集', () => {
-  it('文件名用途明确时，本地规则分类并保留正文片段供复核', async () => {
+  it('文件名用途明确时，本地规则分类并跳过正文和模型', async () => {
     await touch(scanRoot, '财务部电子发票.txt', '金额与付款日期')
     await touch(scanRoot, '项目会议纪要.txt', '整理参会人员与待办事项')
     await touch(scanRoot, '房屋租赁合同.txt', '约定租赁期限')
@@ -100,15 +100,16 @@ describe('歧义闸门：只送歧义子集', () => {
     const taskId = await scanNewTask(service)
 
     assert.deepEqual(rec.calls.flat().map((file) => file.fileName), ['苹果.txt'])
-    for (const [name, target, snippet] of [
-      ['财务部电子发票.txt', '票据', '金额与付款日期'],
-      ['项目会议纪要.txt', '会议纪要', '整理参会人员与待办事项'],
-      ['房屋租赁合同.txt', '合同', '约定租赁期限'],
+    for (const [name, target] of [
+      ['财务部电子发票.txt', '票据'],
+      ['项目会议纪要.txt', '会议纪要'],
+      ['房屋租赁合同.txt', '合同'],
     ] as const) {
       const proposal = proposalOf(service, taskId, name)
       assert.ok(dirname(proposal.targetPath).endsWith(target))
       assert.equal(proposal.confidenceTier, 'medium')
-      assert.equal(proposal.snippet, snippet)
+      assert.equal(proposal.snippet, '')
+      assert.match(proposal.reason, /跳过正文提取/)
     }
   })
 

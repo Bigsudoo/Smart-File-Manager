@@ -5,7 +5,7 @@
 
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { Worker } from 'node:worker_threads'
@@ -17,19 +17,22 @@ export interface SnippetResult {
 }
 
 export const PDF_MAX_BYTES = 64 * 1024 * 1024
+export const OFFICE_MAX_BYTES = 2_000_000
 const runFile = promisify(execFile)
 
-/** PDF 文字层用独立 worker，能够中止单份超时或超内存的解析。 */
-export function extractPdfText(path: string, timeout: number): Promise<SnippetResult & { needsOcr?: boolean }> {
+/** 用独立 worker 限制复杂格式的解析时间和 JS 堆内存。 */
+function runSnippetWorker(
+  script: string, label: string, timeout: number, workerData: { path: string; maxBytes: number },
+): Promise<SnippetResult & { needsOcr?: boolean }> {
   return new Promise<SnippetResult & { needsOcr?: boolean }>((resolve) => {
-    const worker = new Worker(new URL('../worker/pdf-text-worker.mjs', import.meta.url), {
-      workerData: { path, maxBytes: PDF_MAX_BYTES },
+    const worker = new Worker(new URL(`../worker/${script}`, import.meta.url), {
+      workerData,
       execArgv: [],
       resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 },
       stdout: true,
       stderr: true,
     })
-    // PDF.js 的渲染组件告警与文本提取无关，不写入主程序日志。
+    // 解析器输出不写入主程序日志。
     worker.stdout.resume()
     worker.stderr.resume()
     const finish = (result: SnippetResult & { needsOcr?: boolean }) => {
@@ -37,13 +40,17 @@ export function extractPdfText(path: string, timeout: number): Promise<SnippetRe
       resolve(result)
     }
     const timer = setTimeout(() => {
-      finish({ snippet: '', note: 'PDF 正文未解析（文字层读取超时）' })
+      finish({ snippet: '', note: `${label}未解析（读取超时）` })
       void worker.terminate()
     }, timeout)
     worker.once('message', finish)
-    worker.once('error', () => finish({ snippet: '', note: 'PDF 正文未解析（解析进程异常或超内存）' }))
-    worker.once('exit', () => finish({ snippet: '', note: 'PDF 正文未解析（解析进程已退出）' }))
-  }).catch(() => ({ snippet: '', note: 'PDF 正文未解析（无法启动本机解析进程）' }))
+    worker.once('error', () => finish({ snippet: '', note: `${label}未解析（解析进程异常或超内存）` }))
+    worker.once('exit', () => finish({ snippet: '', note: `${label}未解析（解析进程已退出）` }))
+  }).catch(() => ({ snippet: '', note: `${label}未解析（无法启动本机解析进程）` }))
+}
+
+export function extractPdfText(path: string, timeout: number): Promise<SnippetResult & { needsOcr?: boolean }> {
+  return runSnippetWorker('pdf-text-worker.mjs', 'PDF 正文', timeout, { path, maxBytes: PDF_MAX_BYTES })
 }
 
 /** Windows OCR 通过本机系统组件在独立进程中运行，仅返回抽样文字。 */
@@ -131,6 +138,10 @@ const parseWorker = new ParseWorkerClient()
 
 /** 抽取至少量正文。Office 解压仅允许在 worker 中执行（NFR-P-10）。 */
 export async function extractSnippet(path: string): Promise<SnippetResult> {
+  const extension = extname(path).toLowerCase()
+  if (extension === '.doc' || extension === '.xls') {
+    return runSnippetWorker('legacy-office-worker.mjs', '旧版 Office 正文', 3_000, { path, maxBytes: OFFICE_MAX_BYTES })
+  }
   try {
     return await parseWorker.extract(path)
   } catch {

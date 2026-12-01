@@ -160,5 +160,5 @@ export async function extractText(path, options = {}) {
   }
 
   if (extension === 'pdf') return { text: '', note: 'PDF 正文未解析（需由 PDF worker 处理）' }
-  return { text: '', note: extension === 'xls' || extension === 'doc' ? '旧版 Office 格式暂不支持正文提取' : null }
+  return { text: '', note: null }
 }

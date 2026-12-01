@@ -46,7 +46,7 @@ import {
 } from './model.ts'
 import { ScanAbortError, ScanControl, walkRoot } from './scan.ts'
 import { NodeFileOps, type FileOps } from './file-ops.ts'
-import { extractPdfOcr, extractPdfText, extractSnippet, PDF_MAX_BYTES, type SnippetResult } from './content.ts'
+import { extractPdfOcr, extractPdfText, extractSnippet, OFFICE_MAX_BYTES, PDF_MAX_BYTES, type SnippetResult } from './content.ts'
 import { isTextLike } from '../shared/text-extract.mjs'
 import { Journal } from './journal.ts'
 import { MoveTransaction } from './executor.ts'
@@ -622,13 +622,27 @@ export class TaskService {
   private async collectScanSnippets(task: Task, files: ScannedFile[], job: ScanJobState): Promise<Map<string, SnippetResult>> {
     const snippets = new Map<string, SnippetResult>()
     const scopes = task.rangeRoots.map((scope) => scope.path)
-    const documents = files.filter((file) => file.fileType === 'document' || file.fileType === 'other')
-    const regular = documents.filter((file) => extname(file.absPath).toLowerCase() !== '.pdf' &&
-      (file.size <= 2_000_000 || isTextLike(file.absPath))).slice(0, 500)
-    const pdfs = documents.filter((file) => extname(file.absPath).toLowerCase() === '.pdf')
-    for (const file of documents) {
-      if (file.size > 2_000_000 && /\.(?:docx|pptx|xlsx)$/i.test(file.absPath)) {
+    const regular: ScannedFile[] = []
+    const pdfs: ScannedFile[] = []
+    for (const file of files) {
+      if (file.fileType !== 'document' && file.fileType !== 'other') continue
+      if (!analyzeRuleMatches(file).isAmbiguous) {
+        snippets.set(file.absPath, { snippet: '', note: '文件名用途明确，本次跳过正文提取' })
+        continue
+      }
+      const extension = extname(file.absPath).toLowerCase()
+      if (extension === '.pdf') {
+        pdfs.push(file)
+        continue
+      }
+      const office = ['.doc', '.docx', '.xls', '.xlsx', '.pptx'].includes(extension)
+      if (!office && !isTextLike(file.absPath)) continue
+      if (office && file.size > OFFICE_MAX_BYTES) {
         snippets.set(file.absPath, { snippet: '', note: 'Office 正文未解析（超过 2 MB 读取上限）' })
+      } else if (regular.length < 500) {
+        regular.push(file)
+      } else {
+        snippets.set(file.absPath, { snippet: '', note: '正文未解析（本次正文抽取数量已达上限）' })
       }
     }
     const pdfDeadlineMs = 25_000
@@ -643,7 +657,7 @@ export class TaskService {
       const batch = regular.slice(offset, offset + parseBatch)
       await Promise.all(batch.map(async (file) => {
         const path = await this.scanReadPath(task, scopes, file.absPath)
-        if (path) snippets.set(file.absPath, await extractSnippet(path))
+        snippets.set(file.absPath, path ? await extractSnippet(path) : { snippet: '', note: '正文未解析（文件路径或权限已变化）' })
       }))
       job.processed += batch.length
     }
@@ -663,7 +677,7 @@ export class TaskService {
         } else {
           const text = await extractPdfText(path, Math.min(remaining, 3_000))
           result = text
-          if (text.needsOcr && analyzeRuleMatches(file).isAmbiguous) {
+          if (text.needsOcr) {
             const ocrTimeout = Math.min(Math.floor(deadline - performance.now()), 5_000)
             const ocrPath = ocrRemaining > 0 && ocrTimeout > 0 ? await this.scanReadPath(task, scopes, path) : null
             if (ocrPath) {
