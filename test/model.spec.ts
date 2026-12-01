@@ -264,6 +264,15 @@ describe('扫描时的模型增强与降级（E06）', () => {
 })
 
 describe('模型输出校验（BR-07）', () => {
+  it('接受新类别名并拒绝路径、设备名和多级目录', () => {
+    const reply = (subdir: string) => JSON.stringify({ items: [{ subdir, confidenceTier: 'high' }] })
+    assert.equal(parseSuggestions(reply('  公示与通知  '))[0]?.subdir, '公示与通知')
+    for (const subdir of ['ＣＯＮ', 'COM¹', 'C:\\资料', '一级/二级', '.git', '报告.']) {
+      assert.throws(() => parseSuggestions(reply(subdir)), ModelRequestError)
+    }
+    assert.throws(() => parseSuggestions('null'), ModelRequestError)
+  })
+
   it('非法 JSON 与越界目录都被拒绝', () => {
     assert.throws(() => parseSuggestions('不是 JSON'), ModelRequestError)
     assert.throws(
