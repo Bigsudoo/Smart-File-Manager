@@ -1278,7 +1278,8 @@ async function saveModelConfig() {
       cloudConsent,
     })
     await loadModelConfig()
-    setModelStatus(`已保存：${mode === 'cloud' ? '云端 Provider' : '本地规则'}（Key 状态：${$('model-key-state').textContent}）`)
+    const modeLabel = { rules: '本地规则', local: '本地模型', cloud: '云端 Provider' }[mode]
+    setModelStatus(`已保存：${modeLabel}（Key 状态：${$('model-key-state').textContent}）`)
   } catch (error) {
     setModelStatus(`保存失败：${error.message}`)
   }
