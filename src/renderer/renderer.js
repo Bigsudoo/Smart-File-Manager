@@ -557,7 +557,7 @@ function openDrawer(proposal) {
   addKv('目标路径', proposal.targetPath)
   addKv('分类依据', proposal.reason || '（无）')
   addKv('关键词', proposal.keywords?.length ? proposal.keywords.join('、') : '（无）')
-  addKv('正文片段', proposal.snippet || '当前版本未解析正文，依据仅来自文件名')
+  addKv('正文片段', proposal.snippet || '本次未提取正文片段，详见分类依据')
 
   const actions = $('drawer-actions')
   actions.replaceChildren()

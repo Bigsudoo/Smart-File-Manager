@@ -11,6 +11,7 @@
   "scripts": {
     "fetch:electron": "node scripts/fetch-electron.mjs",
     "fetch:pdf": "npm install --prefix D:/tools/folio-pdf-runtime --save-exact --ignore-scripts --omit=optional --no-audit --no-fund --cache D:/tools/folio-npm-cache pdfjs-dist@4.10.38",
+    "fetch:legacy-office": "npm install --prefix D:/tools/folio-legacy-word --save-exact --ignore-scripts --omit=optional --no-audit --no-fund --cache D:/tools/folio-npm-cache word-extractor@1.0.4 && npm install --prefix D:/tools/folio-legacy-sheet --save-exact --ignore-scripts --omit=optional --no-audit --no-fund --cache D:/tools/folio-npm-cache @e965/xlsx@0.20.3",
     "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.preload.json && node scripts/copy-renderer.mjs && node scripts/copy-worker.mjs",
     "start": "electron . --no-sandbox --disable-gpu --user-data-dir=.userdata-dev",
     "start:strict": "electron .",
