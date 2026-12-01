@@ -126,7 +126,7 @@ export async function extractText(path, options = {}) {
   }
 
   if (extension === 'pdf') {
-    return { text: '', note: 'PDF 正文未解析（当前版本需人工确认，或等待云端模型）' }
+    return { text: '', note: 'PDF 正文未解析，文件名线索不足时需人工复核' }
   }
 
   return { text: '', note: null }
