@@ -37,6 +37,14 @@ describe('歧义判定：analyzeRuleMatches', () => {
     assert.deepEqual(analysis.ambiguityReasons, ['unmatched'])
   })
 
+  it('用 ISBN 和出版信息识别书籍，章节标题单独出现仍不足以分类', () => {
+    const chapter = file('第五节 近代转型.pdf')
+    assert.equal(analyzeRuleMatches(chapter, '第五节 近代转型').isAmbiguous, true)
+    const book = analyzeRuleMatches(chapter, '作者 王明　历史出版社　ISBN 9781234567890')
+    assert.equal(book.classification.subdir, '书籍')
+    assert.equal(book.isAmbiguous, false)
+  })
+
   it('正文提及特定用途时不套用文件名规则，文件名有多个用途时仍送复核', () => {
     assert.equal(analyzeRuleMatches(file('附件.txt'), '见会议纪要').isAmbiguous, true)
     const conflict = analyzeRuleMatches(file('会议纪要及电子发票.docx'))

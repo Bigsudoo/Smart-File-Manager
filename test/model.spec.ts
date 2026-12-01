@@ -3,7 +3,7 @@
  *
  * 覆盖：
  * - 默认 rules、不联网；
- * - 切云端必须带 cloudConsent（BR-08）；
+ * - 云端暂停，历史配置回退本地规则且零请求（BR-08）；
  * - Key 加密落库、只返回掩码，数据库里不出现明文；
  * - 测试连接只发 ping；发送预览只含文件名/相对路径/片段；
  * - 扫描时的模型增强与失败降级（E06）。
@@ -96,23 +96,30 @@ describe('模型配置', () => {
     assert.equal(config.maskedKey, null)
   })
 
-  it('切云端没有 cloudConsent 时返回 E_CLOUD_NOT_CONSENTED（BR-08）', () => {
-    assert.throws(() => service.patchModelConfig({ mode: 'cloud' }), { code: 'E_CLOUD_NOT_CONSENTED' })
+  it('暂停云端包含已同意的配置和 Ollama 云端模型标签（BR-08）', () => {
+    for (const cloudConsent of [false, true]) {
+      assert.throws(() => service.patchModelConfig({ mode: 'cloud', cloudConsent }), { code: 'E_FEATURE_DISABLED' })
+    }
+    assert.throws(() => service.patchModelConfig({ mode: 'local', model: 'qwen3:cloud' }), { code: 'E_FEATURE_DISABLED' })
   })
 
-  it('只接受 https 或本机 http', () => {
-    assert.throws(
-      () => service.patchModelConfig({ mode: 'cloud', cloudConsent: true, baseUrl: 'http://example.com/v1' }),
-      { code: 'E_INVALID_ARGUMENT' },
-    )
-    const saved = service.patchModelConfig({
-      mode: 'cloud',
-      cloudConsent: true,
-      baseUrl: 'https://api.example.com/v1',
-      model: 'demo-model',
-    })
-    assert.equal(saved.mode, 'cloud')
-    assert.equal(saved.baseUrl, 'https://api.example.com/v1')
+  it('历史的已授权云端配置在测试连接与扫描均不会创建客户端（BR-08）', async () => {
+    const fake = fakeProvider()
+    const withModel = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets, fake.create)
+    db.prepare('INSERT INTO settings (key,value) VALUES (?,?)')
+      .run('model_config', JSON.stringify({ mode: 'cloud', cloudConsent: true, baseUrl: 'https://api.test/v1', model: 'm1' }))
+    withModel.setModelKey('sk-test-123456')
+    const root = await makeTempDir('folio-legacy-cloud-')
+    try {
+      await touch(root, '附件.txt', '无分类线索')
+      await assert.rejects(withModel.testModel(), { code: 'E_FEATURE_DISABLED' })
+      const task = await withModel.createTask({ rangeRoots: [root] })
+      assert.equal((await scanAndWait(withModel, task.id)).status, 'completed')
+      assert.equal(withModel.getModelConfig().mode, 'rules')
+      assert.equal(fake.state.configs.length, 0)
+    } finally {
+      await cleanup(root)
+    }
   })
 
   it('本地模型模式不需要云端同意，且只接受本机地址', () => {
@@ -189,12 +196,12 @@ describe('测试连接与发送预览', () => {
   it('测试连接使用当前配置与解密后的 Key', async () => {
     const fake = fakeProvider()
     const withModel = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets, fake.create)
-    withModel.patchModelConfig({ mode: 'cloud', cloudConsent: true, baseUrl: 'https://api.test/v1', model: 'm1' })
+    withModel.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm1' })
     withModel.setModelKey('sk-test-123456')
     const result = await withModel.testModel()
     assert.equal(result.ok, true)
     assert.equal(fake.state.configs[0]?.apiKey, 'sk-test-123456')
-    assert.equal(fake.state.configs[0]?.baseUrl, 'https://api.test/v1')
+    assert.equal(fake.state.configs[0]?.baseUrl, 'http://127.0.0.1:11434/v1')
   })
 
   it('发送预览只包含文件名、相对路径、类型与片段', async () => {
@@ -218,7 +225,7 @@ describe('测试连接与发送预览', () => {
 })
 
 describe('扫描时的模型增强与降级（E06）', () => {
-  it('启用云端后建议来自模型；模型失败时回退规则分类', async () => {
+  it('启用本机模型后建议来自模型；模型失败时回退规则分类', async () => {
     const root = await makeTempDir('folio-model-root-')
     try {
       await touch(root, '随便一个文件.pdf', 'pdf')
@@ -226,7 +233,7 @@ describe('扫描时的模型增强与降级（E06）', () => {
 
       const fake = fakeProvider()
       const withModel = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets, fake.create)
-      withModel.patchModelConfig({ mode: 'cloud', cloudConsent: true, baseUrl: 'https://api.test/v1', model: 'm1' })
+      withModel.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm1' })
       withModel.setModelKey('sk-test-123456')
 
       const task = await withModel.createTask({ rangeRoots: [root] })

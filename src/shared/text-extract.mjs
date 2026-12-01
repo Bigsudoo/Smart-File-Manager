@@ -1,8 +1,7 @@
 /**
  * 正文抽取（纯 JS，供主线程回退与 parse worker 共用）。
  *
- * 支持：文本类（txt/md/csv/json/html/代码…）、Word(.docx)、PowerPoint(.pptx)。
- * PDF 不做启发式解析（容易抽出乱码或伪造依据），明确返回 note，由上层标「需复核」。
+ * 支持文本与 Office 开放格式。PDF 使用独立的有时限 worker。
  */
 
 import { open, readFile } from 'node:fs/promises'
@@ -23,7 +22,7 @@ export function isTextLike(name) {
 }
 
 /** 极简 ZIP 读取：按中心目录定位条目，支持 stored / deflate。 */
-function readZip(buffer) {
+function readZip(buffer, accepts) {
   let eocd = -1
   for (let index = buffer.length - 22; index >= 0; index -= 1) {
     if (buffer.readUInt32LE(index) === 0x06054b50) {
@@ -35,11 +34,14 @@ function readZip(buffer) {
   const count = buffer.readUInt16LE(eocd + 10)
   const directoryOffset = buffer.readUInt32LE(eocd + 16)
   const entries = new Map()
+  const entryLimit = 2 * 1024 * 1024
+  let remaining = 6 * 1024 * 1024
   let cursor = directoryOffset
   for (let index = 0; index < count; index += 1) {
-    if (buffer.readUInt32LE(cursor) !== 0x02014b50) break
+    if (cursor + 46 > buffer.length || buffer.readUInt32LE(cursor) !== 0x02014b50) break
     const method = buffer.readUInt16LE(cursor + 10)
     const compressedSize = buffer.readUInt32LE(cursor + 20)
+    const expandedSize = buffer.readUInt32LE(cursor + 24)
     const nameLength = buffer.readUInt16LE(cursor + 28)
     const extraLength = buffer.readUInt16LE(cursor + 30)
     const commentLength = buffer.readUInt16LE(cursor + 32)
@@ -47,14 +49,19 @@ function readZip(buffer) {
     const name = buffer.toString('utf8', cursor + 46, cursor + 46 + nameLength)
     cursor += 46 + nameLength + extraLength + commentLength
 
-    if (name.endsWith('/')) continue
+    if (!accepts(name) || ![0, 8].includes(method) || expandedSize > Math.min(entryLimit, remaining)) continue
+    if (localOffset + 30 > buffer.length) continue
     if (buffer.readUInt32LE(localOffset) !== 0x04034b50) continue
     const localNameLength = buffer.readUInt16LE(localOffset + 26)
     const localExtraLength = buffer.readUInt16LE(localOffset + 28)
     const dataStart = localOffset + 30 + localNameLength + localExtraLength
     const raw = buffer.subarray(dataStart, dataStart + compressedSize)
     try {
-      entries.set(name, method === 0 ? raw : inflateRawSync(raw))
+      const data = method === 0 ? raw : inflateRawSync(raw, { maxOutputLength: Math.min(entryLimit, remaining) })
+      if (data.length !== expandedSize) continue
+      entries.set(name, data)
+      remaining -= data.length
+      if (remaining === 0) break
     } catch {
       // 单个条目损坏不影响其它条目。
     }
@@ -83,6 +90,26 @@ function normalize(text, maxChars) {
   return text.replace(/\s+/g, ' ').trim().slice(0, maxChars)
 }
 
+function spreadsheetText(entries, maxChars) {
+  const workbook = entries.get('xl/workbook.xml')?.toString('utf8') ?? ''
+  let text = [...workbook.matchAll(/<sheet\s[^>]*\bname="([^"]*)"/g)]
+    .slice(0, 3).map((match) => stripXml(match[1])).join(' ')
+  const strings = [...(entries.get('xl/sharedStrings.xml')?.toString('utf8') ?? '').matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)]
+    .map((match) => stripXml(match[1]))
+  const sheets = [...entries.keys()].filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/.test(name)).sort()
+  for (const sheet of sheets.slice(0, 2)) {
+    const xml = entries.get(sheet).toString('utf8')
+    for (const match of xml.matchAll(/<c(?=\s|>)([^>]*)>([\s\S]*?)<\/c>/g)) {
+      const value = match[2].match(/<v>([^<]*)<\/v>/)?.[1] ?? ''
+      const cell = /\bt="s"/.test(match[1]) && /^\d+$/.test(value) ? strings[Number(value)] ?? ''
+        : /\bt="inlineStr"/.test(match[1]) ? stripXml(match[2]) : ''
+      if (cell) text += ` ${cell}`
+      if (text.length >= maxChars) return normalize(text, maxChars)
+    }
+  }
+  return normalize(text, maxChars)
+}
+
 /**
  * 从文件中抽取正文文本。
  * @returns {{ text: string, note: string | null }} note 用于解释"为什么没有正文"。
@@ -109,14 +136,14 @@ export async function extractText(path, options = {}) {
   }
 
   if (extension === 'docx') {
-    const entries = readZip(await readFile(path))
+    const entries = readZip(await readFile(path), (entry) => entry === 'word/document.xml')
     const document = entries.get('word/document.xml')
     if (!document) return { text: '', note: 'docx 中未找到正文（可能为加密或损坏）' }
     return { text: normalize(stripXml(document.toString('utf8')), maxChars), note: null }
   }
 
   if (extension === 'pptx') {
-    const entries = readZip(await readFile(path))
+    const entries = readZip(await readFile(path), (entry) => /^ppt\/slides\/slide\d+\.xml$/.test(entry))
     const slides = [...entries.keys()]
       .filter((entry) => /^ppt\/slides\/slide\d+\.xml$/.test(entry))
       .sort((a, b) => Number(a.match(/slide(\d+)/)?.[1] ?? 0) - Number(b.match(/slide(\d+)/)?.[1] ?? 0))
@@ -125,9 +152,13 @@ export async function extractText(path, options = {}) {
     return { text: normalize(text, maxChars), note: null }
   }
 
-  if (extension === 'pdf') {
-    return { text: '', note: 'PDF 正文未解析，文件名线索不足时需人工复核' }
+  if (extension === 'xlsx') {
+    const entries = readZip(await readFile(path), (entry) =>
+      entry === 'xl/workbook.xml' || entry === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(entry))
+    const text = spreadsheetText(entries, maxChars)
+    return { text, note: text ? null : 'xlsx 中未提取到工作表文字' }
   }
 
-  return { text: '', note: null }
+  if (extension === 'pdf') return { text: '', note: 'PDF 正文未解析（需由 PDF worker 处理）' }
+  return { text: '', note: extension === 'xls' || extension === 'doc' ? '旧版 Office 格式暂不支持正文提取' : null }
 }

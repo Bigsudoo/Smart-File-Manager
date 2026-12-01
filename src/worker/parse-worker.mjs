@@ -7,7 +7,7 @@ parentPort.on('message', async (message) => {
   const { id, path } = message ?? {}
   if (!id || typeof path !== 'string') return
   try {
-    const result = await extractText(path)
+    const result = await extractText(path, { maxChars: 400 })
     parentPort.postMessage({ id, text: result.text, note: result.note })
   } catch (error) {
     parentPort.postMessage({ id, error: error instanceof Error ? error.message : String(error) })

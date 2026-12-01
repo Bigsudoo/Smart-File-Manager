@@ -602,14 +602,13 @@
                   <select id="set-modelProvider">
                     <option value="rules">本地规则（不联网，默认）</option>
                     <option value="local">本地模型（Ollama / LM Studio，本机）</option>
-                    <option value="cloud">云端 API（OpenAI 兼容）</option>
                   </select>
                 </label>
                 <label><span>Base URL</span>
-                  <input id="set-modelBaseUrl" type="text" placeholder="http://127.0.0.1:11434/v1 或 https://api.example.com/v1" />
+                  <input id="set-modelBaseUrl" type="text" placeholder="http://127.0.0.1:11434/v1" />
                 </label>
                 <label><span>模型名</span>
-                  <input id="set-modelName" type="text" placeholder="qwen2.5:7b / gpt-4o-mini" />
+                  <input id="set-modelName" type="text" placeholder="qwen2.5:7b" />
                 </label>
                 <label><span>增量提示</span>
                   <select id="set-incrementalNotify">
@@ -625,12 +624,6 @@
                 <button id="clear-model-key" class="btn btn-sm" type="button">清除 Key</button>
                 <span id="model-key-state" class="hint">未配置 Key</span>
               </div>
-              <div class="row" style="margin-top: 8px">
-                <label class="type-toggle" style="border: 0; padding-left: 0">
-                  <input id="set-cloudConsent" type="checkbox" />
-                  我同意在云端模式下发送文件名与相对路径（BR-08；本地模型不需要）
-                </label>
-              </div>
               <div class="row" style="margin-top: 12px">
                 <button id="save-model-config" class="btn btn-primary" type="button">保存模型配置</button>
                 <button id="discover-model" class="btn" type="button">检测本机模型</button>
@@ -639,10 +632,8 @@
                 <span id="model-status" class="hint"></span>
               </div>
               <div class="note">
-                本地模型（Ollama / LM Studio）只允许本机端点（localhost / 127.0.0.1），不经过云端、无需云端同意；
-                云端 API 必须勾选同意，且 Key 由系统安全存储（DPAPI）加密后落库。
-                两种模式都会把文件名、相对路径与最多 800 字正文片段发给该服务；PDF 无片段。
-                失败自动回退规则分类并标「需复核」（E06），发送预览展示的字段与实际请求一致。
+                当前暂停云端模型。请选择已下载到本机的模型；文件名、相对路径、类型和最多 400 字正文片段仅发给本机端点。
+                PDF 可在本机提取文字层或抽页识别。解析或模型失败时，依据已有信息生成建议，证据不足的文件可在预览中改目标。
               </div>
               <div class="row" style="margin-top: 18px">
                 <button id="save-settings" class="btn btn-primary" type="button">保存通知设置</button>

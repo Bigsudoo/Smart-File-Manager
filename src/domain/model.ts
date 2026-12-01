@@ -41,8 +41,8 @@ export interface ModelConfig {
 export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   mode: 'rules',
   provider: 'openai-compatible',
-  baseUrl: 'https://api.openai.com/v1',
-  model: 'gpt-4o-mini',
+  baseUrl: 'http://127.0.0.1:11434/v1',
+  model: 'qwen2.5:7b',
   cloudConsent: false,
 }
 
@@ -50,7 +50,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v3'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v4'
 
 /** 发送给模型的单条文件信息：文件名、相对路径与最多 800 字正文片段（BR-08 预览可核对）。 */
 export interface ModelFilePayload {
@@ -88,23 +88,19 @@ export class ModelRequestError extends Error {
   }
 }
 
-export function isHttpUrl(value: string): boolean {
+/** 本地模型端点：只允许 localhost / 127.0.0.1（Ollama、LM Studio、llama.cpp server 等）。 */
+export function isLocalUrl(value: string): boolean {
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
   } catch {
     return false
   }
 }
 
-/** 本地模型端点：只允许 localhost / 127.0.0.1（Ollama、LM Studio、llama.cpp server 等）。 */
-export function isLocalUrl(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return ['localhost', '127.0.0.1', '::1'].includes(url.hostname)
-  } catch {
-    return false
-  }
+export function isCloudModelName(name: string): boolean {
+  return /(?:^|[-:])cloud(?:$|[-:.])/i.test(name.trim())
 }
 
 /**
@@ -222,6 +218,7 @@ export class OpenAIClient {
       '- 实验/实验报告 → 实验报告',
       '- 作业/习题/练习/题解 → 作业；试卷/考试大纲/考试答案 → 考试资料',
       '- 论文/文献 → 文献；教材/参考书/学习手册 → 教材与参考资料',
+      '- 书名、作者、出版信息、ISBN 或整书目录等组合线索 → 书籍；只有章节标题时证据不足',
       '- 评价标准/评分细则/课程表/教学大纲 → 教学管理',
       '- 会议记录 → 会议纪要；协议/合同 → 合同；发票/报销凭证 → 票据',
       '- 笔记/复习/总结 → 笔记',

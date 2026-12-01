@@ -769,7 +769,7 @@ paths:
       operationId: patchSettings
       summary: 修改设置（FR-17、BR-20 ~ BR-27）
       description: |
-        修改云端模式必须显式携带 cloudConsent，否则返回 403（BR-08、PM-04）。
+        当前暂停云端模式，设置 cloud 返回 422 E_FEATURE_DISABLED（ADR-004）。
         修改受保护目录策略为关闭（ask）时必须携带 confirmRisk=true，否则返回 422（BR-25）。
         conflictPolicy=rename 时，新检测到的冲突会自动按 BR-21 模板改名解决（只写库）；
         skip/ask 则保留冲突清单交人工处理。renameTemplate 必须包含 {name}、{n}、{ext}。
@@ -798,7 +798,7 @@ paths:
       tags: [model]
       operationId: getModelConfig
       summary: 查询模型配置（ADR-004）
-      description: 只返回掩码后的 Key，不返回明文；缺省为 rules（不联网）。
+      description: 只返回掩码后的 Key，不返回明文；缺省及历史云端配置以 rules 运行。
       responses:
         '200':
           description: 模型配置
@@ -811,8 +811,8 @@ paths:
       operationId: patchModelConfig
       summary: 修改模型配置
       description: |
-        切到云端模式必须同时传 cloudConsent=true（BR-08，否则 403 E_CLOUD_NOT_CONSENTED）；
-        Base URL 只允许 https 或本机 http://localhost（防止明文外发）。
+        当前暂停云端模式，设置 cloud 返回 422 E_FEATURE_DISABLED（ADR-004）。
+        本地模式仅接受 HTTP(S) 回环端点。
       requestBody:
         required: true
         content:
@@ -828,8 +828,8 @@ paths:
                 $ref: '#/components/schemas/ModelConfig'
         '400':
           $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
 
   /v1/model/key:
     put:
@@ -869,7 +869,7 @@ paths:
       tags: [model]
       operationId: testModel
       summary: 测试模型连接（只发 ping，不发送用户文件）
-      description: 未同意云端时返回 403 E_CLOUD_NOT_CONSENTED（BR-08）；未配置 Key 返回 503 E_MODEL_UNAVAILABLE。
+      description: 仅测试已启用的本机模型；规则模式返回 422 E_FEATURE_DISABLED。
       responses:
         '200':
           description: 测试结果（ok=false 时带 error）
@@ -877,8 +877,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ModelTestResult'
-        '403':
-          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
 
   /v1/model/preview:
     post:
@@ -1838,7 +1838,7 @@ components:
           enum: [local, cloud]
         cloudConsent:
           type: boolean
-          description: 切换到 cloud 时必须为 true（BR-08）
+          description: 历史兼容字段，当前不启用云端模式。
         conflictPolicy:
           type: string
           enum: [skip, rename, ask]
@@ -1886,7 +1886,7 @@ components:
         mode:
           type: string
           enum: [rules, local, cloud]
-          description: rules=本地规则；local=本机 OpenAI 兼容服务（Ollama/LM Studio）；cloud=云端 API
+          description: rules=本地规则；local=本机 OpenAI 兼容服务；cloud 为已暂停的历史配置。
         provider:
           type: string
           enum: [openai-compatible]
