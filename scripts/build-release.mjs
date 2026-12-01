@@ -2,8 +2,8 @@
  * 生成 Windows 便携版 Demo（复用已下载的 Electron 运行时，不引入打包工具）。
  *
  * 产出：
- *   release/FolioMind-demo-win32-x64/FolioMind.exe   （可双击运行）
- *   release/FolioMind-demo-win32-x64.zip             （分发用压缩包）
+ *   release/FolioMind-uac-win32-x64/FolioMind.exe   （双击请求 UAC）
+ *   release/FolioMind-uac-win32-x64.zip             （分发用压缩包）
  *
  * 验证：以 FOLIOMIND_SMOKE=1 启动打包后的 exe，检查启动日志里的 smoke health。
  *
@@ -11,7 +11,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const electronDist = join(projectRoot, 'node_modules', 'electron', 'dist')
 const releaseRoot = join(projectRoot, 'release')
-const appName = 'FolioMind-demo-win32-x64'
+const appName = 'FolioMind-uac-win32-x64'
 const outDir = join(releaseRoot, appName)
 const zipPath = join(releaseRoot, `${appName}.zip`)
 const smokeLog = join(releaseRoot, 'smoke.log')
@@ -82,7 +82,21 @@ internal static class Launcher
 }
 `;
 
-/** 找 .NET Framework 的 C# 编译器；找不到时调用方退回 .cmd 启动器。 */
+// C-04、NFR-S-08：Windows 在启动器运行前请求提升，用户取消时不会启动主程序。
+const LAUNCHER_MANIFEST = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="FolioMind.Launcher" version="1.0.0.0" />
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
+`
+
+/** 找 .NET Framework 的 C# 编译器。 */
 function findCsc() {
   const root = process.env.WINDIR ?? process.env.SystemRoot ?? 'C:\\Windows'
   const candidates = [
@@ -96,13 +110,18 @@ async function main() {
   if (!existsSync(electronDist)) {
     throw new Error(`找不到 Electron 运行时：${electronDist}\n先执行 pnpm fetch:electron`)
   }
+  const csc = findCsc()
+  if (!csc) throw new Error('缺少 .NET Framework C# 编译器，无法生成带 UAC 清单的启动器')
+  if (existsSync(outDir) || existsSync(zipPath)) {
+    throw new Error(`发布路径已存在，请先将旧发布产物移至其他位置：${outDir} 或 ${zipPath}`)
+  }
 
   console.log('1/5 构建项目…')
   runPnpm(['build'])
 
   console.log('2/5 复制 Electron 运行时…')
-  await rm(outDir, { recursive: true, force: true })
   await mkdir(releaseRoot, { recursive: true })
+  await mkdir(outDir)
   await cp(electronDist, outDir, { recursive: true })
 
   const originalExe = join(outDir, 'electron.exe')
@@ -144,11 +163,12 @@ async function main() {
   }
   console.log('   入口、preload、渲染层齐全')
 
-  // 双击启动器：Electron 默认用户目录在本机会崩，且双击无法附带命令行参数，
-  // 所以用一个 WinExe 启动器带参数拉起 FolioMind-core.exe。
+  // WinExe 启动器经 UAC 批准后，以便携数据目录启动 Electron。
   console.log('4/5 生成双击启动器（FolioMind.exe）…')
   const launcherSource = join(outDir, 'Launcher.cs')
+  const launcherManifest = join(outDir, 'Launcher.manifest')
   await writeFile(launcherSource, LAUNCHER_SOURCE, 'utf8')
+  await writeFile(launcherManifest, LAUNCHER_MANIFEST, 'utf8')
   const appIcon = join(outDir, 'app.ico')
   // 启动器默认没有图标；从 Electron 运行时提取图标嵌入，避免显示空白/通用图标。
   const iconScript = `Add-Type -AssemblyName System.Drawing; $i=[System.Drawing.Icon]::ExtractAssociatedIcon('${coreExe}'); if ($i) { $s=[System.IO.File]::Create('${appIcon}'); $i.Save($s); $s.Close() }`
@@ -156,46 +176,21 @@ async function main() {
   const iconArgs = iconResult.status === 0 && existsSync(appIcon) ? [`/win32icon:${appIcon}`] : []
   if (iconArgs.length === 0) console.warn('   未能提取图标，启动器将使用默认图标')
 
-  const csc = findCsc()
-  let launcherBuilt = false
-  if (csc) {
-    const compile = spawnSync(csc, ['/nologo', '/target:winexe', ...iconArgs, `/out:${appExe}`, launcherSource], {
-      encoding: 'utf8',
-    })
-    launcherBuilt = compile.status === 0 && existsSync(appExe)
-    if (!launcherBuilt) {
-      console.warn(`   启动器编译失败：${(compile.stderr ?? compile.stdout ?? '').trim()}`)
-    }
-  } else {
-    console.warn('   未找到 csc.exe（.NET Framework），退回 .cmd 启动器')
+  run(csc, ['/nologo', '/target:winexe', ...iconArgs, `/win32manifest:${launcherManifest}`, `/out:${appExe}`, launcherSource])
+  const launcherImage = await readFile(appExe)
+  if (!launcherImage.includes(Buffer.from('<requestedExecutionLevel level="requireAdministrator" uiAccess="false" />'))) {
+    throw new Error('启动器缺少 requireAdministrator 清单')
   }
-  if (!launcherBuilt) await rename(coreExe, appExe)
-
-  // 只有找不到 C# 编译器时才回退 .cmd；正常情况双击 FolioMind.exe 即可。
-  if (!launcherBuilt) {
-    const fallback = join(outDir, '启动 FolioMind.cmd')
-    const fallbackBody = [
-      '@echo off',
-      'rem Fallback launcher (no C# compiler found).',
-      'cd /d "%~dp0"',
-      'if not exist "%~dp0userdata" mkdir "%~dp0userdata"',
-      'start "" "FolioMind.exe" --no-sandbox --disable-gpu --enable-logging --user-data-dir="%~dp0userdata"',
-      '',
-    ].join('\r\n')
-    await writeFile(fallback, fallbackBody, 'ascii')
-  } else {
-    await rm(launcherSource, { force: true })
-  }
+  await rm(launcherSource)
+  await rm(launcherManifest)
 
   const readme = join(outDir, '运行说明.txt')
   const readmeBody = [
     'FolioMind Demo 运行说明',
     '',
-    '1. 双击「FolioMind.exe」启动（启动器会自动带参数拉起 FolioMind-core.exe）。',
-    '2. 不要移动或删除 FolioMind-core.exe；数据与日志在程序目录下的 userdata 文件夹。',
-    '3. 如果仍无窗口：在该目录打开 cmd，执行以下命令并把输出发给开发者：',
-    '   FolioMind.exe --no-sandbox --disable-gpu --enable-logging --user-data-dir="%CD%\\userdata" > run.log 2>&1',
-    '4. 启动日志：程序目录\\userdata\\startup.log',
+    '1. 双击「FolioMind.exe」，在 Windows UAC 中批准后启动，取消则结束本次启动。',
+    '2. 保留整个解压目录，启动器需要同目录的 FolioMind-core.exe 和运行时文件。',
+    '3. 数据与日志保存在程序目录下的 userdata 文件夹，启动日志为 userdata\\startup.log。',
     '',
   ].join('\r\n')
   await writeFile(readme, `\uFEFF${readmeBody}`, 'utf8')
@@ -205,10 +200,11 @@ async function main() {
   } else {
     console.log('4/5 冒烟启动（FOLIOMIND_SMOKE=1）…')
     await rm(smokeLog, { force: true })
+    const smokeDataDir = await mkdtemp(join(releaseRoot, 'smoke-uac-'))
     const smoke = spawnSync(coreExe, [
       '--no-sandbox',
       '--disable-gpu',
-      `--user-data-dir=${join(outDir, 'userdata')}`,
+      `--user-data-dir=${smokeDataDir}`,
     ], {
       cwd: outDir,
       encoding: 'utf8',
@@ -229,12 +225,7 @@ async function main() {
   }
 
   console.log('5/5 压缩分发包…')
-  await rm(zipPath, { force: true })
-  run('powershell', [
-    '-NoProfile',
-    '-Command',
-    `Compress-Archive -Path '${outDir}\\*' -DestinationPath '${zipPath}' -Force`,
-  ])
+  run('tar.exe', ['-a', '-cf', zipPath, '-C', releaseRoot, appName])
 
   const exeStat = await stat(appExe)
   const coreStat = await stat(coreExe)
