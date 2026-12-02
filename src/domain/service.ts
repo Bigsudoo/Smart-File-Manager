@@ -36,7 +36,6 @@ import {
   DEFAULT_LOCAL_ENDPOINTS,
   DEFAULT_MODEL_CONFIG,
   ModelRequestError,
-  OpenAIClient,
   UNAVAILABLE_SECRET_STORE,
   isCloudModelName,
   isLocalUrl,
@@ -50,6 +49,7 @@ import {
   type ModelTestResult,
   type SecretStore,
 } from './model.ts'
+import { ModelSupervisor, modelRequestFailure, type ClassificationClient } from './model-supervisor.ts'
 import { pickEmbeddingModel, planSemanticClassification, type SemanticExample, type SemanticPlan } from './semantic.ts'
 import { ScanAbortError, ScanControl, walkRoot } from './scan.ts'
 import { NodeFileOps, type FileOps } from './file-ops.ts'
@@ -267,9 +267,6 @@ export interface HealthSnapshot {
   }
 }
 
-type ClassificationClient = Pick<OpenAIClient, 'test' | 'classify' | 'listModels'> &
-  Partial<Pick<OpenAIClient, 'embedTexts' | 'groupCategories'>>
-
 const DEFAULT_CATEGORY_TOPICS: readonly string[] = ['其他资料', '分类资料']
 
 interface CategoryPlacement {
@@ -298,11 +295,11 @@ export class TaskService {
   private readonly ops: FileOps
   private readonly journal: Journal
   private readonly secrets: SecretStore
-  private readonly modelClientFactory: (config: {
+  private readonly modelSupervisor: (config: {
     baseUrl: string
     model: string
     apiKey: string
-  }) => ClassificationClient
+  }) => ModelSupervisor
   /** FR-19：按任务保存扫描作业（内存态，不落库）。 */
   private readonly scans = new Map<string, ScanJobState>()
   private readonly journalNote = '执行与撤销均已接入（FR-09 ~ FR-12）；撤销窗口由设置项 undoWindowHours 控制'
@@ -321,7 +318,13 @@ export class TaskService {
     this.ops = ops ?? new NodeFileOps()
     this.journal = new Journal(db)
     this.secrets = secrets ?? UNAVAILABLE_SECRET_STORE
-    this.modelClientFactory = modelClientFactory ?? ((config) => new OpenAIClient(config))
+    // 保留构造参数作为注入点，并把旧客户端替身也接入同一模型边界。
+    this.modelSupervisor = (connection) => {
+      const injected = modelClientFactory?.(connection)
+      return injected instanceof ModelSupervisor ? injected : new ModelSupervisor(() => ({
+        config: { baseUrl: connection.baseUrl, model: connection.model }, apiKey: connection.apiKey,
+      }), injected)
+    }
   }
 
   /** FR-01 / FR-02 / FR-03：登记授权范围与排除项。 */
@@ -1725,8 +1728,8 @@ export class TaskService {
       endpoints.map(async (baseUrl) => {
         const started = Date.now()
         try {
-          const client = this.modelClientFactory({ baseUrl, model: '', apiKey: 'local' })
-          const models = (await client.listModels(1500)).filter((name) => !isCloudModelName(name))
+          const supervisor = this.modelSupervisor({ baseUrl, model: '', apiKey: 'local' })
+          const models = (await supervisor.listModels(1500)).filter((name) => !isCloudModelName(name))
           return { baseUrl, reachable: true, models, latencyMs: Date.now() - started, error: null }
         } catch (error) {
           return {
@@ -1854,8 +1857,8 @@ export class TaskService {
     }
     const apiKey = this.effectiveApiKey(config)
     if (apiKey === null) throw new DomainError('E_MODEL_UNAVAILABLE', '未配置 API Key', {})
-    const client = this.modelClientFactory({ baseUrl: config.baseUrl, model: config.model, apiKey })
-    return client.test()
+    const supervisor = this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey })
+    return supervisor.test()
   }
 
   /** 发送预览：列出将要发送的字段样例（仅文件名/相对路径/片段，不含正文与绝对路径）。 */
@@ -2003,12 +2006,12 @@ export class TaskService {
    */
   private async prepareSemanticPlan(
     task: Task,
-    client: ClassificationClient,
+    supervisor: ModelSupervisor,
     entries: Array<{ file: ScannedFile; snippet: string }>,
     control?: ScanControl,
   ): Promise<SemanticPlan> {
     const result: SemanticPlan = { matches: [], groups: [] }
-    const embedTexts = client.embedTexts?.bind(client)
+    const embedTexts = supervisor.embedTexts
     if (!embedTexts) return result
     const candidates = entries.flatMap(({ file, snippet }, index) => {
       if (snippet.trim().length < 40) return []
@@ -2017,7 +2020,7 @@ export class TaskService {
     // 小批任务直接分类，避免额外加载向量模型。
     if (candidates.length < 32) return result
     try {
-      const model = pickEmbeddingModel(await client.listModels(1500))
+      const model = pickEmbeddingModel(await supervisor.listModels(1500))
       if (!model) return result
       const scopes = task.rangeRoots.map((scope) => scope.path)
       const rows = this.db.prepare(
@@ -2131,8 +2134,8 @@ export class TaskService {
     onProgress?.(result.size, ambiguous.length)
     if (pending.length === 0) return result
 
-    const client = this.modelClientFactory({ baseUrl: config.baseUrl, model: config.model, apiKey })
-    const semantic = await this.prepareSemanticPlan(task, client, pending, control)
+    const supervisor = this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey })
+    const semantic = await this.prepareSemanticPlan(task, supervisor, pending, control)
     const resolved = new Set<number>()
     for (const { index, category } of semantic.matches) {
       const entry = pending[index]!
@@ -2156,7 +2159,7 @@ export class TaskService {
     const runBatch = async (batch: Array<{ file: ScannedFile; key: string; snippet: string }>): Promise<void> => {
       await control?.checkpoint()
       try {
-        const suggestions = await client.classify(
+        const suggestions = await supervisor.classify(
           batch.map((entry) => ({
             fileName: basename(entry.file.absPath),
             relPath: entry.file.relPath,
@@ -2203,11 +2206,12 @@ export class TaskService {
         // 服务失联时停止排队，单批超时或输出错误继续处理其余候选（E06）。
         if (error instanceof ScanAbortError) throw error
         let reason = '本地模型请求失败'
-        if (error instanceof ModelRequestError) {
-          switch (error.kind) {
+        const failure = modelRequestFailure(error)
+        if (failure) {
+          switch (failure.kind) {
             case 'network': connectionLost = true; reason = '本地模型服务连接失败'; break
             case 'timeout': reason = '本地模型请求超时'; break
-            case 'http': reason = `本地模型服务返回 HTTP ${error.status}`; break
+            case 'http': reason = `本地模型服务返回 HTTP ${failure.status}`; break
             case 'output': reason = '本地模型返回的分类格式无效'; break
           }
         }
@@ -2286,8 +2290,8 @@ export class TaskService {
     if (!this.modelEnabled(config)) return tree
     const apiKey = this.effectiveApiKey(config)
     if (apiKey === null) return tree
-    const client = this.modelClientFactory({ baseUrl: config.baseUrl, model: config.model, apiKey })
-    if (!client.groupCategories) return tree
+    const supervisor = this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey })
+    if (!supervisor.groupCategories) return tree
 
     const scopes = task.rangeRoots.map((scope) => scope.path)
     const byCategory = new Map<string, CategorySummary & { roots: Map<string, number> }>()
@@ -2340,10 +2344,11 @@ export class TaskService {
       const groupings: CategoryGrouping[] = []
       if (canRequestTopics) {
         try {
-          groupings.push(...await client.groupCategories(summaries, [...topics.values()].slice(-24)))
+          groupings.push(...await supervisor.groupCategories(summaries, [...topics.values()].slice(-24)))
         } catch (error) {
           if (error instanceof ScanAbortError) throw error
-          if (error instanceof ModelRequestError && (error.kind === 'network' || error.kind === 'config')) {
+          const kind = modelRequestFailure(error)?.kind
+          if (kind === 'network' || kind === 'config') {
             canRequestTopics = false
           }
         }
@@ -2369,14 +2374,15 @@ export class TaskService {
         await control.checkpoint()
         const knownTopics = [...new Set([...topics.values(), ...groupings.map(({ topic }) => topic)])].slice(-24)
         try {
-          const recovered = await client.groupCategories(missing.map(({ summary }) => summary), knownTopics)
+          const recovered = await supervisor.groupCategories(missing.map(({ summary }) => summary), knownTopics)
           for (const grouping of recovered) {
             const source = missing[grouping.categoryIndex - 1]
             if (source) groupings.push({ ...grouping, categoryIndex: source.index })
           }
         } catch (error) {
           if (error instanceof ScanAbortError) throw error
-          if (error instanceof ModelRequestError && (error.kind === 'network' || error.kind === 'config')) {
+          const kind = modelRequestFailure(error)?.kind
+          if (kind === 'network' || kind === 'config') {
             canRequestTopics = false
           }
         }

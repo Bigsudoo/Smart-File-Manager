@@ -4,6 +4,7 @@ import { safeStorage } from 'electron'
 import type { Database } from '../domain/db.ts'
 import { openDatabase } from '../domain/db.ts'
 import type { SecretStore } from '../domain/model.ts'
+import { ModelSupervisor } from '../domain/model-supervisor.ts'
 import { buildProtectedPolicy } from '../domain/policy.ts'
 import { TaskService } from '../domain/service.ts'
 
@@ -24,5 +25,8 @@ function createSecretStore(): SecretStore {
 export function createAppContext(dbPath: string): AppContext {
   const db = openDatabase(dbPath)
   const policy = buildProtectedPolicy()
-  return { db, service: new TaskService(db, policy, undefined, undefined, createSecretStore()) }
+  const service = new TaskService(db, policy, undefined, undefined, createSecretStore(), ({ baseUrl, model, apiKey }) =>
+    new ModelSupervisor(() => ({ config: { baseUrl, model }, apiKey })),
+  )
+  return { db, service }
 }
