@@ -55,7 +55,8 @@ describe('动作白名单', () => {
     assert.equal(isAllowedAction('POST /v1/tasks'), true)
     assert.equal(isAllowedAction('GET /v1/tasks/abc/proposals'), true)
     assert.equal(isAllowedAction('POST /v1/system/pick-directory'), true)
-    assert.equal(isAllowedAction('DELETE /v1/tasks/abc'), false)
+    assert.equal(isAllowedAction('DELETE /v1/tasks/abc/scan'), false)
+    assert.equal(isAllowedAction('DELETE /v1/tasks/abc'), true)
     assert.equal(isAllowedAction('GET /v1/evil'), false)
     assert.equal(isAllowedAction('不是动作'), false)
   })
@@ -73,7 +74,7 @@ describe('分发与错误映射', () => {
   })
 
   it('未登记动作返回 400', async () => {
-    const result = await invoke('DELETE /v1/tasks/abc')
+    const result = await invoke('DELETE /v1/tasks/abc/scan')
     assert.equal(result.status, 400)
     assert.equal((result.body as { code: string }).code, 'E_INVALID_ARGUMENT')
   })

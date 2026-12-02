@@ -57,6 +57,32 @@ export class TaskState {
     return mapTaskRow(row)
   }
 
+  /** FR-17、BR-01：在调用方的事务内删除未执行的整理记录。 */
+  deleteUnexecutedTask(taskId: string): { deleted: boolean } {
+    const { status } = this.requireTask(taskId)
+    if (status === 'executing' || status === 'scanning' || status === 'analyzing') {
+      throw new DomainError('E_TASK_BUSY', '该任务正在处理，请等任务结束后再删除整理记录', { taskId, status })
+    }
+
+    const execution = this.db.prepare('SELECT 1 FROM execution_items WHERE task_id = ? LIMIT 1').get(taskId)
+    // journal 只记录 execution_item_id。没有任务对应的执行项就没有可归属的日志。
+    const journal = this.db.prepare(`
+      SELECT 1 FROM journal j
+      JOIN execution_items e ON e.id = j.execution_item_id
+      WHERE e.task_id = ? LIMIT 1
+    `).get(taskId)
+    if (execution || journal) {
+      throw new DomainError('E_TASK_STATE_INVALID', '该任务已有执行记录或事务日志。若需还原文件，请先撤销移动，并保留整理记录。', { taskId })
+    }
+
+    this.db.prepare(`
+      DELETE FROM journal
+      WHERE execution_item_id IN (SELECT id FROM execution_items WHERE task_id = ?)
+    `).run(taskId)
+    const result = this.db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId)
+    return { deleted: Number(result.changes) === 1 }
+  }
+
   setStatus(taskId: string, status: string, startedAt: string | null): void {
     this.db.prepare('UPDATE tasks SET status = ?, started_at = COALESCE(started_at, ?) WHERE id = ?')
       .run(status, startedAt, taskId)

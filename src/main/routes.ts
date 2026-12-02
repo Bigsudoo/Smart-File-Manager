@@ -101,6 +101,13 @@ export const ROUTES: Route[] = [
     handle: (service, ctx) => service.getTask(ctx.params.taskId!),
   },
   {
+    method: 'DELETE',
+    path: '/v1/tasks/{taskId}',
+    operationId: 'deleteTask',
+    status: 200,
+    handle: (service, ctx) => service.deleteTask(ctx.params.taskId!),
+  },
+  {
     method: 'POST',
     path: '/v1/tasks/{taskId}/scan',
     operationId: 'startScan',

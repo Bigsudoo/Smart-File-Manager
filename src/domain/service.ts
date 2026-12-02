@@ -3122,7 +3122,12 @@ export class TaskService {
     return this.requireTask(taskId)
   }
 
-  /** 供后续执行切片使用：返回未完成的说明，避免上层误以为已实现执行。 */
+  deleteTask(taskId: string): { deleted: boolean } {
+    const result = withTransaction(this.db, () => this.taskState.deleteUnexecutedTask(taskId))
+    this.scans.delete(taskId)
+    return result
+  }
+
   getPendingScopeNote(): string {
     return this.journalNote
   }
