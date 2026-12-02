@@ -271,12 +271,15 @@
       }
       .drawer.is-open { transform: translateX(0); }
       .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
-      .drawer-head h3 { margin: 0; font-size: 14px; }
+      .drawer-head h3 { margin: 0; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+      .drawer-head button { flex: none; white-space: nowrap; }
       .drawer-body { padding: 16px 18px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
       .drawer-body .kv { display: flex; flex-direction: column; gap: 3px; }
       .drawer-body .kv em { font-style: normal; font-size: 11px; color: var(--faint); }
       .drawer-body .kv div { font-family: var(--mono); font-size: 11px; word-break: break-all; }
-      .drawer-actions { margin-top: auto; padding: 14px 18px; border-top: 1px solid var(--border); display: flex; gap: 8px; }
+      .drawer-rename { border-top: 1px solid var(--border); padding-top: 10px; }
+      .drawer-rename input { width: 100%; margin-bottom: 8px; }
+      .drawer-actions { margin-top: auto; padding: 14px 18px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px; }
 
       .modal { position: fixed; inset: 0; background: rgba(16, 24, 40, .45); display: flex; align-items: center; justify-content: center; z-index: 40; }
       .modal-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 20px 22px; width: 92%; max-width: 620px; }

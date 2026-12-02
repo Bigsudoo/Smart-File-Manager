@@ -15,6 +15,8 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, s
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { DomainError } from '../domain/errors.ts'
+import { resolveProposalOpenPath } from '../domain/open-proposal.ts'
 import { createDispatcher } from './dispatch.ts'
 import { detectIntegrityLevel } from './integrity.ts'
 import { pruneOldLogs } from './log-retention.ts'
@@ -115,6 +117,12 @@ async function bootstrap(): Promise<void> {
       } catch {
         return { revealed: false }
       }
+    },
+    async openProposalFile(task, proposalId) {
+      const file = await resolveProposalOpenPath(context.db, task, proposalId, context.policy)
+      const error = await shell.openPath(file)
+      if (error) throw new DomainError('E_PERMISSION_DENIED', '系统无法打开此文件，请检查默认应用和访问权限')
+      return { opened: true }
     },
     async notify(options) {
       const settings = context.service.getSettings()

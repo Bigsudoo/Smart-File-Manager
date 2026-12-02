@@ -288,6 +288,43 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
 
+  /v1/tasks/{taskId}/proposals/{proposalId}/open:
+    parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: proposalId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [proposals]
+      operationId: openProposalFile
+      summary: 用系统默认应用打开分类建议对应的文件
+      description: 主进程按任务和建议查找实际路径并校验授权范围。只打开支持的普通文件，不执行建议。
+      responses:
+        '200':
+          description: 文件已交给系统默认应用
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [opened]
+                properties:
+                  opened:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
   /v1/system/notify:
     post:
       tags: [system]
@@ -1399,6 +1436,25 @@ components:
         template:
           type: string
 
+    ManualRenameOperation:
+      type: object
+      required: [op, proposalIds, fileStem]
+      description: 手动修改一条整理建议的文件名，保留扩展名，确认并执行前不修改文件。
+      properties:
+        op:
+          type: string
+          enum: [renameFile]
+        proposalIds:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            type: string
+        fileStem:
+          type: string
+          minLength: 1
+          maxLength: 255
+
     ProposalsPatchRequest:
       type: object
       required: [operations]
@@ -1412,6 +1468,7 @@ components:
               - $ref: '#/components/schemas/SetTargetOperation'
               - $ref: '#/components/schemas/StatusOperation'
               - $ref: '#/components/schemas/RenameOperation'
+              - $ref: '#/components/schemas/ManualRenameOperation'
             discriminator:
               propertyName: op
               mapping:
@@ -1420,6 +1477,7 @@ components:
                 unconfirm: '#/components/schemas/StatusOperation'
                 exclude: '#/components/schemas/StatusOperation'
                 rename: '#/components/schemas/RenameOperation'
+                renameFile: '#/components/schemas/ManualRenameOperation'
 
     PatchRejection:
       type: object

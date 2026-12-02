@@ -563,6 +563,60 @@ function openDrawer(proposal) {
 
   const actions = $('drawer-actions')
   actions.replaceChildren()
+  const openFile = el('button', 'btn btn-sm', '打开文件')
+  openFile.type = 'button'
+  const openStatus = el('div', 'hint')
+  openStatus.setAttribute('role', 'status')
+  openFile.addEventListener('click', async () => {
+    openFile.disabled = true
+    openStatus.textContent = ''
+    try {
+      await invoke(`POST /v1/tasks/${proposal.taskId}/proposals/${proposal.id}/open`)
+    } catch (error) {
+      openStatus.textContent = error.message
+    } finally {
+      openFile.disabled = false
+    }
+  })
+  body.append(openStatus)
+  const rename = el('button', 'btn btn-sm', '重命名…')
+  rename.type = 'button'
+  rename.disabled = proposal.status === 'excluded' || state.taskStatus !== 'ready'
+  const renameForm = el('form', 'drawer-rename')
+  const label = el('label', 'kv')
+  label.append(el('em', undefined, '新文件名（保留扩展名）'))
+  const nameInput = el('input')
+  const targetName = proposal.targetPath.split(/[\\/]/).at(-1)
+  const suffixStart = targetName.lastIndexOf('.')
+  nameInput.value = suffixStart > 0 ? targetName.slice(0, suffixStart) : targetName
+  nameInput.required = true
+  nameInput.maxLength = 255
+  label.append(nameInput)
+  const applyName = el('button', 'btn btn-sm btn-primary', '保存建议')
+  applyName.type = 'submit'
+  const renameStatus = el('div', 'hint')
+  renameStatus.setAttribute('role', 'status')
+  renameForm.append(label, applyName, renameStatus)
+  renameForm.hidden = true
+  rename.addEventListener('click', () => {
+    renameForm.hidden = !renameForm.hidden
+    if (!renameForm.hidden) {
+      nameInput.focus()
+      nameInput.select()
+    }
+  })
+  renameForm.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    applyName.disabled = true
+    try {
+      const result = await patchProposals([{ op: 'renameFile', proposalIds: [proposal.id], fileStem: nameInput.value }])
+      if (result?.applied) closeDrawer()
+      else renameStatus.textContent = result?.rejected?.[0]?.message ?? '没有修改文件名建议'
+    } finally {
+      applyName.disabled = false
+    }
+  })
+  body.append(renameForm)
   const retarget = el('button', 'btn btn-sm', '改目标…')
   retarget.type = 'button'
   retarget.disabled = proposal.status === 'excluded' || state.taskStatus !== 'ready'
@@ -576,7 +630,7 @@ function openDrawer(proposal) {
     await patchProposals([{ op: 'exclude', proposalIds: [proposal.id] }])
     closeDrawer()
   })
-  actions.append(retarget, exclude)
+  actions.append(openFile, rename, retarget, exclude)
 
   const drawer = $('drawer')
   drawer.hidden = false
