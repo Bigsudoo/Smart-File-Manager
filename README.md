@@ -57,7 +57,7 @@ pnpm start
 
 ## Demo 发行版（便携版）
 
-**下载**：[FolioMind-demo-win32-x64.zip（约 134 MB）](https://github.com/Bigsudoo/Smart-File-Manager/releases/download/v0.2.1-demo/FolioMind-demo-win32-x64.zip)，解压后双击 **`FolioMind.exe`** 即可。免安装，数据保存在程序目录的 `userdata`（不使用 `%APPDATA%`）；发布说明见 [Releases](https://github.com/Bigsudoo/Smart-File-Manager/releases/tag/v0.2.1-demo)。
+**下载**：[FolioMind-0.2.2-demo-win32-x64.zip（约 133 MB）](https://github.com/Bigsudoo/Smart-File-Manager/releases/download/v0.2.2-demo/FolioMind-0.2.2-demo-win32-x64.zip)，解压后双击 **`FolioMind.exe`** 即可。免安装，数据保存在程序目录的 `userdata`（不使用 `%APPDATA%`）；发布说明见 [Releases](https://github.com/Bigsudoo/Smart-File-Manager/releases/tag/v0.2.2-demo)。
 
 本地构建（产物不入库）：
 
@@ -66,7 +66,7 @@ node scripts/build-release.mjs          # 生成 exe + zip（GUI 冒烟需桌面
 node scripts/build-release.mjs --skip-smoke   # 非交互环境：只做结构校验
 ```
 
-当前版本 `0.2.1-demo`，未做代码签名，SmartScreen 可能提示未知发布者。详见 [`docs/engineering/发行说明-0.2.1-demo.md`](docs/engineering/发行说明-0.2.1-demo.md)。
+当前版本 `0.2.2-demo`，未做代码签名，SmartScreen 可能提示未知发布者。详见 [`docs/engineering/发行说明-0.2.2-demo.md`](docs/engineering/发行说明-0.2.2-demo.md)（上一版保留在 [`发行说明-0.2.1-demo.md`](docs/engineering/发行说明-0.2.1-demo.md)）。
 
 
 ## 目录结构
@@ -123,7 +123,7 @@ node scripts/build-release.mjs --skip-smoke   # 非交互环境：只做结构�
 | [`api/oas.yaml`](api/oas.yaml) | 接口契约（40 个 operation） |
 | [`docs/adr/`](docs/adr/) | 架构决策：Electron、事务协议、路径校验、模型接入、AI 边界 |
 | [`docs/engineering/性能基线.md`](docs/engineering/性能基线.md) | 扫描 / 执行 / 撤销 / 哈希的实测数据与崩溃注入结果 |
-| [`docs/engineering/发行说明-0.2.1-demo.md`](docs/engineering/发行说明-0.2.1-demo.md) | Demo 版本说明、运行方式与已知限制 |
+| [`docs/engineering/发行说明-0.2.2-demo.md`](docs/engineering/发行说明-0.2.2-demo.md) | 当前 Demo 版本说明、运行方式、构建基准与已知限制 |
 
 ## 许可证
 
