@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { DomainError } from '../src/domain/errors.ts'
-import { ModelRequestError, parseSuggestions } from '../src/domain/model.ts'
+import { ModelRequestError, OpenAIClient, parseSuggestions } from '../src/domain/model.ts'
 import type { ModelFilePayload, ModelSuggestion, SecretStore } from '../src/domain/model.ts'
 import { TaskService } from '../src/domain/service.ts'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
@@ -317,5 +317,57 @@ describe('模型输出校验（BR-07）', () => {
       () => parseSuggestions(JSON.stringify([{ fileName: 'a.pdf', subdir: '../escape', confidenceTier: 'high' }])),
       ModelRequestError,
     )
+  })
+})
+
+describe('本机模型归纳上级主题', () => {
+  const categories = [{ subdir: '水费账单', count: 2 }, { subdir: '电费账单', count: 3 }]
+  const config = { baseUrl: 'http://127.0.0.1:11434/v1', model: 'demo-model', apiKey: 'local' }
+
+  it('只发送类别摘要，约束编号范围，并按编号关联分组建议', async () => {
+    const client = new OpenAIClient(config, async (url, init) => {
+      assert.equal(url, `${config.baseUrl}/chat/completions`)
+      assert.equal(init?.redirect, 'error')
+      const body = JSON.parse(String(init?.body))
+      assert.equal(body.response_format.json_schema.name, 'category_grouping')
+      const { groups } = body.response_format.json_schema.schema.properties
+      assert.equal(groups.minItems, 1)
+      assert.equal(groups.maxItems, 2)
+      assert.deepEqual(groups.items.properties.leaves.items.enum, ['水费账单', '电费账单'])
+      assert.deepEqual(JSON.parse(body.messages[1].content.split('\n').at(-1)), {
+        knownTopics: ['家庭事务'],
+        categories: [{ name: '水费账单', count: 2 }, { name: '电费账单', count: 3 }],
+      })
+      const groupsReply = [{ name: '家庭事务', leaves: ['电费账单', '水费账单'] }]
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ groups: groupsReply }) } }] })
+    })
+    assert.deepEqual(await client.groupCategories(categories, ['家庭事务']), [
+      { categoryIndex: 2, topic: '家庭事务', subdir: '电费账单' },
+      { categoryIndex: 1, topic: '家庭事务', subdir: '水费账单' },
+    ])
+  })
+
+  it('拒绝未知和重复的用途以及非法目录名称', async () => {
+    const valid = { name: '家庭事务', leaves: ['水费账单', '电费账单'] }
+    for (const groups of [
+      [{ ...valid, leaves: ['水费账单', '未知类别'] }],
+      [{ ...valid, leaves: ['水费账单', '水费账单'] }],
+      [{ ...valid, leaves: ['家用／电费账单'] }],
+      [{ ...valid, path: '家庭事务/电费账单' }],
+      [{ ...valid, name: 'C:\\外部' }],
+      [{ ...valid, name: '未归类' }],
+      [valid, valid, valid],
+    ]) {
+      const response = { choices: [{ message: { content: JSON.stringify({ groups }) } }] }
+      const client = new OpenAIClient(config, async () => Response.json(response))
+      await assert.rejects(client.groupCategories(categories, []), { kind: 'output' })
+    }
+  })
+
+  it('远程端点和云端模型不会发起主题归纳请求', async () => {
+    for (const configPatch of [{ baseUrl: 'https://example.test/v1' }, { model: 'qwen3:cloud' }]) {
+      const client = new OpenAIClient({ ...config, ...configPatch }, async () => assert.fail('不可发送请求'))
+      await assert.rejects(client.groupCategories(categories, []), { kind: 'config' })
+    }
   })
 })

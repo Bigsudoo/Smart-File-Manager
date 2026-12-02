@@ -14,6 +14,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { access, lstat, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join, parse, resolve } from 'node:path'
+import { setImmediate as yieldToMain } from 'node:timers/promises'
 import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
@@ -40,6 +41,8 @@ import {
   isCloudModelName,
   isLocalUrl,
   normalizeCategoryName,
+  type CategoryGrouping,
+  type CategorySummary,
   type ModelConfig,
   type ModelDiscovery,
   type ModelFilePayload,
@@ -264,7 +267,18 @@ export interface HealthSnapshot {
   }
 }
 
-type ClassificationClient = Pick<OpenAIClient, 'test' | 'classify' | 'listModels'> & Partial<Pick<OpenAIClient, 'embedTexts'>>
+type ClassificationClient = Pick<OpenAIClient, 'test' | 'classify' | 'listModels'> &
+  Partial<Pick<OpenAIClient, 'embedTexts' | 'groupCategories'>>
+
+interface CategoryPlacement {
+  targetDir: string
+  topic: string
+}
+
+interface CategoryTree {
+  placements: Map<string, CategoryPlacement>
+  incomplete: boolean
+}
 
 export class TaskService {
   private readonly db: Database
@@ -547,6 +561,7 @@ export class TaskService {
       // ADR-004：本机模型不可用时回退规则分类（E06）。
       let modelMap: Map<string, Classification> | null = null
       const modelFailures = new Map<string, string>()
+      let categoryTree: CategoryTree | undefined
       if (this.modelEnabled()) {
         try {
           job.currentPath = '模型分类中…'
@@ -564,9 +579,22 @@ export class TaskService {
         } finally {
           job.currentPath = null
         }
+        if (modelMap !== null) {
+          job.currentPath = '正在归纳目录树…'
+          try {
+            categoryTree = await this.buildCategoryTree(task, allFiles, modelMap, snippets, job.control)
+          } catch (error) {
+            if (error instanceof ScanAbortError) throw error
+          }
+          if (!categoryTree || categoryTree.incomplete) {
+            const note = '部分目录层级未生成或未通过校验，相关文件保留原分类'
+            job.degradation = job.degradation ? `${job.degradation}；${note}` : note
+          }
+        }
       }
 
       job.phase = 'finalizing'
+      job.currentPath = null
       job.total = allFiles.length
       job.processed = 0
       let proposalsCreated = 0
@@ -574,7 +602,7 @@ export class TaskService {
         await job.control.checkpoint()
         const batch = allFiles.slice(offset, offset + INSERT_BATCH)
         withTransaction(this.db, () => {
-          proposalsCreated += this.persistBatch(taskId, batch, modelMap ?? undefined, snippets, modelFailures)
+          proposalsCreated += this.persistBatch(taskId, batch, modelMap ?? undefined, snippets, modelFailures, categoryTree?.placements)
         })
         job.processed = Math.min(offset + batch.length, allFiles.length)
       }
@@ -736,6 +764,7 @@ export class TaskService {
     modelMap?: Map<string, Classification>,
     snippets?: Map<string, SnippetResult>,
     modelFailures?: Map<string, string>,
+    placements?: Map<string, CategoryPlacement>,
   ): number {
     const insertFile = this.db.prepare(
       `INSERT INTO files (id, task_id, abs_path, rel_path, size, mtime_ms, content_hash, file_type, parse_status)
@@ -770,17 +799,20 @@ export class TaskService {
         modelMap?.get(file.absPath) ?? this.adapter.classify(file, parsed?.snippet ?? '', parsed?.note ?? null)
       const scopeRoot = this.pickScopeRoot(file.absPath, scopeRoots)
       const targetDir = resolveTargetPath(scopeRoot, classification)
+      const placement = placements?.get(foldFilesystemPath(targetDir))
       const fileName = basename(file.absPath)
 
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
-      let finalDir = targetDir
-      let finalTier = classification.confidenceTier
+      let finalDir = placement?.targetDir ?? targetDir
+      let finalTier = placement && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
+      let topic = placement?.topic ?? classification.topic
       let reason = classification.reason
+      if (placement) reason = `${reason}；本地模型归纳的目录层级，待用户确认`
       const modelFailure = modelFailures?.get(file.absPath)
       if (modelFailure) reason = `${modelFailure}，已回退规则；${reason}`
       if (parsed?.note && !reason.includes(parsed.note)) reason = `${reason}；${parsed.note}`
       try {
-        assertWritableTarget(targetDir, scopeRoots, task.exclusions, this.policy)
+        assertWritableTarget(finalDir, scopeRoots, task.exclusions, this.policy)
       } catch (error) {
         if (!isDomainError(error)) throw error
         finalDir = resolveTargetPath(scopeRoot, {
@@ -792,6 +824,7 @@ export class TaskService {
           reason: '',
         })
         finalTier = 'low'
+        topic = null
         reason = `${reason}；目标目录校验失败（${error.code}），已降级为未归类`
       }
 
@@ -809,7 +842,7 @@ export class TaskService {
         finalTier,
         'pending',
         reason,
-        classification.topic,
+        topic,
         null,
       )
       created += 1
@@ -2020,7 +2053,7 @@ export class TaskService {
     onProgress?: (done: number, total: number) => void,
   ): Promise<Map<string, Classification>> {
     const config = this.storedModelConfig()
-    if (!this.modelEnabled()) return new Map()
+    if (!this.modelEnabled(config)) return new Map()
     const apiKey = this.effectiveApiKey(config)
     if (apiKey === null) throw new DomainError('E_MODEL_UNAVAILABLE', '未配置 API Key', {})
 
@@ -2222,9 +2255,122 @@ export class TaskService {
     return result
   }
 
-  /** 旧配置或失效端点均按规则分类（BR-08）。 */
-  private modelEnabled(): boolean {
+  /** FR-06：模型归纳主题和单级用途名称，目录层级由应用按范围构造。 */
+  private async buildCategoryTree(
+    task: Task,
+    files: ScannedFile[],
+    modelMap: Map<string, Classification>,
+    snippets: Map<string, SnippetResult>,
+    control: ScanControl,
+  ): Promise<CategoryTree> {
+    const tree: CategoryTree = { placements: new Map(), incomplete: false }
     const config = this.storedModelConfig()
+    if (!this.modelEnabled(config)) return tree
+    const apiKey = this.effectiveApiKey(config)
+    if (apiKey === null) return tree
+    const client = this.modelClientFactory({ baseUrl: config.baseUrl, model: config.model, apiKey })
+    if (!client.groupCategories) return tree
+
+    const scopes = task.rangeRoots.map((scope) => scope.path)
+    const byCategory = new Map<string, CategorySummary & { roots: Set<string> }>()
+    for (let index = 0; index < files.length; index += 1) {
+      if (index % INSERT_BATCH === 0) {
+        await yieldToMain()
+        await control.checkpoint()
+      }
+      const file = files[index]!
+      const parsed = snippets.get(file.absPath)
+      const classification = modelMap.get(file.absPath) ?? this.adapter.classify(file, parsed?.snippet ?? '', parsed?.note ?? null)
+      const { subdir } = classification
+      if (subdir === UNCLASSIFIED_GROUP || normalizeCategoryName(subdir) !== subdir) continue
+      const categoryKey = process.platform === 'win32' ? subdir.toLowerCase() : subdir
+      const summary = byCategory.get(categoryKey) ?? { subdir, count: 0, roots: new Set<string>() }
+      summary.count += 1
+      summary.roots.add(this.pickScopeRoot(file.absPath, scopes))
+      byCategory.set(categoryKey, summary)
+    }
+
+    const categories = [...byCategory.values()].sort((a, b) => b.count - a.count || a.subdir.localeCompare(b.subdir, 'zh-CN'))
+    if (categories.length < 2) return tree
+    const topics = new Map<string, string>()
+    const checkedDirs = new Map<string, Promise<boolean>>()
+    const pageSize = 20
+    for (let offset = 0; offset < categories.length; offset += pageSize) {
+      await control.checkpoint()
+      const page = categories.slice(offset, offset + pageSize)
+      const summaries = page.map(({ subdir, count }) => ({ subdir, count }))
+      let groupings: CategoryGrouping[]
+      try {
+        groupings = await client.groupCategories(summaries, [...topics.values()].slice(-24))
+      } catch (error) {
+        if (error instanceof ScanAbortError) throw error
+        tree.incomplete = true
+        if (error instanceof ModelRequestError && (error.kind === 'network' || error.kind === 'config')) break
+        continue
+      }
+      await control.checkpoint()
+
+      // 保留已匹配的用途。模型遗漏的类别可以用同一批已经生成的主题补一次。
+      const grouped = new Set(groupings.map(({ categoryIndex }) => categoryIndex))
+      const missing = summaries.map((summary, index) => ({ summary, index: index + 1 }))
+        .filter(({ index }) => !grouped.has(index))
+      if (groupings.length > 0 && missing.length > 0) {
+        const knownTopics = [...new Set([...topics.values(), ...groupings.map(({ topic }) => topic)])].slice(-24)
+        try {
+          const recovered = await client.groupCategories(missing.map(({ summary }) => summary), knownTopics)
+          for (const grouping of recovered) {
+            const source = missing[grouping.categoryIndex - 1]
+            if (source) groupings.push({ ...grouping, categoryIndex: source.index })
+          }
+        } catch (error) {
+          if (error instanceof ScanAbortError) throw error
+        }
+        await control.checkpoint()
+      }
+
+      const byIndex = new Map<number, CategoryGrouping | null>()
+      for (const item of groupings) {
+        if (Number.isInteger(item.categoryIndex) && item.categoryIndex >= 1 && item.categoryIndex <= page.length) {
+          byIndex.set(item.categoryIndex, byIndex.has(item.categoryIndex) ? null : item)
+        }
+      }
+      for (let index = 0; index < page.length; index += 1) {
+        await control.checkpoint()
+        const grouping = byIndex.get(index + 1)
+        const topic = normalizeCategoryName(grouping?.topic)
+        const subdir = normalizeCategoryName(grouping?.subdir)
+        if (!topic || !subdir || topic === UNCLASSIFIED_GROUP || subdir === UNCLASSIFIED_GROUP) {
+          tree.incomplete = true
+          continue
+        }
+        const source = page[index]!
+        const topicKey = process.platform === 'win32' ? topic.toLowerCase() : topic
+        const canonicalTopic = topics.get(topicKey) ?? topic
+        const leafKey = process.platform === 'win32' ? subdir.toLowerCase() : subdir
+        const sourceKey = process.platform === 'win32' ? source.subdir.toLowerCase() : source.subdir
+        const leaf = leafKey !== topicKey ? subdir : sourceKey !== topicKey ? source.subdir : null
+        for (const root of source.roots) {
+          const targetDir = leaf === null ? join(root, canonicalTopic) : join(root, canonicalTopic, leaf)
+          const targetKey = foldFilesystemPath(targetDir)
+          let check = checkedDirs.get(targetKey)
+          if (!check) {
+            check = this.assertDestinationDirectory(task, scopes, targetDir).then(() => true, () => false)
+            checkedDirs.set(targetKey, check)
+          }
+          if (await check) {
+            tree.placements.set(foldFilesystemPath(join(root, source.subdir)), { targetDir, topic: canonicalTopic })
+            topics.set(topicKey, canonicalTopic)
+          } else {
+            tree.incomplete = true
+          }
+        }
+      }
+    }
+    return tree
+  }
+
+  /** 旧配置或失效端点均按规则分类（BR-08）。 */
+  private modelEnabled(config = this.storedModelConfig()): boolean {
     return config.mode === 'local' && isLocalUrl(config.baseUrl) && !isCloudModelName(config.model)
   }
 
