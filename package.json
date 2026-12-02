@@ -17,7 +17,8 @@
     "start:strict": "electron .",
     "start:restricted": "electron . --no-sandbox --disable-gpu",
     "preflight": "node scripts/doctor.mjs",
-    "test": "node --experimental-strip-types test/all.ts",
+    "verify:arch": "node scripts/verify-arch.mjs",
+    "test": "npm run verify:arch && node --experimental-strip-types test/all.ts",
     "bench": "node --experimental-strip-types scripts/bench.mjs",
     "crash-test": "node --experimental-strip-types scripts/crash-test.mjs",
     "typecheck": "tsc --noEmit"
