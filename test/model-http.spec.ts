@@ -24,6 +24,7 @@ interface Recorded {
   body: {
     model?: string
     messages?: Array<{ role: string; content: string }>
+    response_format?: { json_schema?: { name?: string } }
   }
 }
 
@@ -202,7 +203,19 @@ describe('OpenAIClient：真实 HTTP 请求', () => {
 
 describe('服务层：真实 HTTP 链路', () => {
   it('扫描 → 只送歧义文件 → 建议来自 HTTP 响应；二次扫描命中缓存', async () => {
-    server = await startServer((recorded, response) => replyWithSuggestions(recorded, response))
+    server = await startServer((recorded, response) => {
+      if (recorded.body.response_format?.json_schema?.name !== 'category_grouping') {
+        replyWithSuggestions(recorded, response)
+        return
+      }
+      const prompt = recorded.body.messages?.[1]?.content ?? ''
+      const summary = JSON.parse(prompt.split('\n').at(-1) ?? '{}') as { categories: Array<{ name: string }> }
+      const leaves = summary.categories.map(({ name }) => name)
+      const groups = [{ name: '学习资料', leaves }]
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ groups }) } }] }))
+    })
+    const classificationRequests = () => server!.requests.filter(({ body }) => body.response_format?.json_schema?.name === 'classification')
     const service = new TaskService(db, fakePolicy())
     service.patchModelConfig({ mode: 'local', baseUrl: server.baseUrl, model: 'fake-model' })
 
@@ -211,20 +224,20 @@ describe('服务层：真实 HTTP 链路', () => {
 
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     await scanAndWait(service, task.id)
-    assert.equal(server.requests.length, 1, '非歧义文件不应触发请求')
+    assert.equal(classificationRequests().length, 1, '非歧义文件不应触发逐文件分类')
     assert.deepEqual(
-      payloadFiles(server.requests[0]!).map((file) => file.fileName),
+      payloadFiles(classificationRequests()[0]!).map((file) => file.fileName),
       ['苹果.txt'],
     )
 
     const apple = service.listProposals(task.id).items.find((item) => item.fileName === '苹果.txt')
     assert.ok(apple, '扫描结果应包含苹果.txt')
-    assert.ok(apple.targetPath.replace(/[\\/][^\\/]*$/, '').endsWith('笔记'))
+    assert.equal(apple.targetPath, join(scanRoot, '学习资料', '笔记', '苹果.txt'))
     assert.match(apple.reason, /真实 HTTP 返回/)
 
     const second = await service.createTask({ rangeRoots: [scanRoot] })
     await scanAndWait(service, second.id)
-    assert.equal(server.requests.length, 1, '缓存命中后不应再次请求')
+    assert.equal(classificationRequests().length, 1, '缓存命中后不应再次请求逐文件分类')
   })
 
   it('模型返回非法 JSON 时扫描仍完成，建议回退规则', async () => {

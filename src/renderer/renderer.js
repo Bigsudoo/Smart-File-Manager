@@ -59,6 +59,7 @@ const state = {
   busy: false,
   taskId: null,
   taskStatus: null,
+  previewScopeRoots: [],
   proposals: [],
   counts: null,
   conflicts: [],
@@ -293,9 +294,10 @@ async function pollScan(taskId) {
   for (;;) {
     const job = await invoke(`GET /v1/tasks/${taskId}/scan`)
     const total = job.total > 0 ? job.total : '?'
+    const phase = job.phase === 'classifying' && job.currentPath ? job.currentPath : job.phase
     state.scanJobStatus = job.status
     updateScanControls(job.status)
-    setStatus(`${describeScanStatus(job.status)}（${job.phase}）：${job.processed}/${total} · 匹配 ${job.stats.succeeded} · 跳过 ${job.stats.skipped} · 失败 ${job.stats.failed}` + (job.truncated ? ' · 已达 10 万文件上限，结果被截断' : ''))
+    setStatus(`${describeScanStatus(job.status)}（${phase}）：${job.processed}/${total} · 匹配 ${job.stats.succeeded} · 跳过 ${job.stats.skipped} · 失败 ${job.stats.failed}` + (job.truncated ? ' · 已达 10 万文件上限，结果被截断' : ''))
     updateProgress(job)
     if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'failed') return job
     await new Promise((resolve) => setTimeout(resolve, 400))
@@ -589,7 +591,7 @@ function closeDrawer() {
   }, 160)
 }
 
-function renderProposalRow(proposal) {
+function renderProposalRow(proposal, onSelectionChange) {
   const row = el('div', 'proposal')
   row.dataset.id = proposal.id
 
@@ -601,6 +603,7 @@ function renderProposalRow(proposal) {
   check.addEventListener('change', () => {
     if (check.checked) state.selected.add(proposal.id)
     else state.selected.delete(proposal.id)
+    onSelectionChange()
     updatePreviewToolbar()
   })
 
@@ -641,9 +644,123 @@ function renderProposalRow(proposal) {
   return row
 }
 
-function groupKeyOf(proposal) {
-  if (state.view === 'topic') return proposal.topic ?? '未归类（需复核）'
-  return proposal.targetPath.replace(/[\\/][^\\/]*$/, '')
+function targetDirectory(path) {
+  const directory = path.replace(/[\\/][^\\/]*$/, '')
+  return /^(?:[a-z]:)?$/i.test(directory) && /^[\\/]/.test(path.slice(directory.length))
+    ? path.slice(0, directory.length + 1) : directory
+}
+
+function previewPathKey(path) {
+  return /^(?:[a-z]:|\/\/)/i.test(path) ? path.toLowerCase() : path
+}
+
+function collectPreviewGroups(proposals) {
+  const groups = new Map()
+  const roots = state.previewScopeRoots.map((root) => {
+    const path = root.replaceAll('\\', '/').replace(/\/+$/, '')
+    return { path, key: previewPathKey(path) }
+  }).sort((a, b) => b.path.length - a.path.length)
+
+  for (const proposal of proposals) {
+    const topic = state.view === 'topic' ? proposal.topic ?? '未归类（需复核）' : null
+    const directory = targetDirectory(proposal.targetPath)
+    const path = directory.replaceAll('\\', '/').replace(/\/+$/, '')
+    const key = previewPathKey(path)
+    const scope = topic === null ? roots.find((root) => key === root.key || key.startsWith(`${root.key}/`)) : null
+    const root = scope && key !== scope.key ? scope : null
+    const names = root ? path.slice(root.path.length + 1).split('/') : [topic ?? directory]
+    let children = groups
+    let currentPath = root?.path ?? ''
+    let group
+    for (const [depth, name] of names.entries()) {
+      const absolute = root ? (currentPath += `/${name}`) : path
+      const groupPath = topic ?? (directory.includes('\\') ? absolute.replaceAll('/', '\\') : absolute)
+      const groupKey = topic === null ? `directory:${previewPathKey(absolute)}` : `topic:${topic}`
+      group = children.get(groupKey)
+      if (!group) {
+        group = {
+          key: groupKey,
+          path: groupPath || directory,
+          label: depth === 0 ? groupPath || directory : name,
+          items: [],
+          pendingItems: [],
+          children: new Map(),
+          count: 0,
+        }
+        children.set(groupKey, group)
+      }
+      group.count += 1
+      if (proposal.status === 'pending') group.pendingItems.push(proposal)
+      children = group.children
+    }
+    group.items.push(proposal)
+  }
+
+  return groups
+}
+
+function renderPreviewGroup(entry, onSelectionChange = () => {}) {
+  const { key, path, label, items, pendingItems, children, count } = entry
+  const group = el('div', 'preview-group')
+  const title = el('div', 'group-title')
+  const toggle = el('button', 'group-toggle')
+  toggle.type = 'button'
+  toggle.title = path
+  const caret = el('span')
+  caret.setAttribute('aria-hidden', 'true')
+  const groupCheck = document.createElement('input')
+  groupCheck.type = 'checkbox'
+  groupCheck.setAttribute('aria-label', `全选 ${label} 中待确认的文件`)
+  groupCheck.disabled = pendingItems.length === 0
+  const updateGroupCheck = () => {
+    const selectedCount = pendingItems.filter((item) => state.selected.has(item.id)).length
+    groupCheck.checked = pendingItems.length > 0 && selectedCount === pendingItems.length
+    groupCheck.indeterminate = selectedCount > 0 && selectedCount < pendingItems.length
+  }
+  const syncSelection = () => {
+    updateGroupCheck()
+    onSelectionChange()
+  }
+
+  const body = el('div', 'group-content')
+  const renderBody = () => {
+    const collapsed = state.collapsedGroups.has(key)
+    caret.textContent = collapsed ? '▸' : '▾'
+    toggle.setAttribute('aria-expanded', String(!collapsed))
+    body.hidden = collapsed
+    if (collapsed) {
+      body.replaceChildren()
+      return
+    }
+    const fragment = document.createDocumentFragment()
+    for (const item of items.sort((a, b) => a.fileName.localeCompare(b.fileName))) {
+      fragment.append(renderProposalRow(item, syncSelection))
+    }
+    for (const child of [...children.values()].sort((a, b) => a.label.localeCompare(b.label))) {
+      fragment.append(renderPreviewGroup(child, syncSelection))
+    }
+    body.replaceChildren(fragment)
+  }
+  groupCheck.addEventListener('change', () => {
+    for (const item of pendingItems) {
+      if (groupCheck.checked) state.selected.add(item.id)
+      else state.selected.delete(item.id)
+    }
+    syncSelection()
+    renderBody()
+    updatePreviewToolbar()
+  })
+  toggle.addEventListener('click', () => {
+    if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key)
+    else state.collapsedGroups.add(key)
+    renderBody()
+  })
+  toggle.append(caret, el('b', undefined, label), el('span', undefined, `${count} 条`))
+  title.append(toggle, groupCheck)
+  group.append(title, body)
+  updateGroupCheck()
+  renderBody()
+  return group
 }
 
 function renderPreview() {
@@ -676,52 +793,12 @@ function renderPreview() {
   if (visible.length === 0) {
     host.append(el('div', 'empty', filter === 'all' ? '没有建议：可能扫描结果为空，或全部命中排除项。' : '当前筛选条件下没有文件。'))
   } else {
-    const groups = new Map()
-    for (const proposal of visible) {
-      const key = groupKeyOf(proposal)
-      const list = groups.get(key) ?? []
-      list.push(proposal)
-      groups.set(key, list)
+    const groups = [...collectPreviewGroups(visible).values()].sort((a, b) => a.label.localeCompare(b.label))
+    const fragment = document.createDocumentFragment()
+    for (const group of groups) {
+      fragment.append(renderPreviewGroup(group))
     }
-
-    for (const [key, items] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      const group = el('div', 'preview-group')
-      const collapsed = state.collapsedGroups.has(key)
-      const title = el('div', 'group-title')
-      title.style.cursor = 'pointer'
-      const caret = el('span', undefined, collapsed ? '▸' : '▾')
-      const groupCheck = document.createElement('input')
-      groupCheck.type = 'checkbox'
-      groupCheck.title = '全选本组待确认项'
-      const pendingItems = items.filter((item) => item.status === 'pending')
-      const selectedCount = pendingItems.filter((item) => state.selected.has(item.id)).length
-      groupCheck.checked = pendingItems.length > 0 && selectedCount === pendingItems.length
-      groupCheck.indeterminate = selectedCount > 0 && selectedCount < pendingItems.length
-      groupCheck.disabled = pendingItems.length === 0
-      groupCheck.addEventListener('click', (event) => event.stopPropagation())
-      groupCheck.addEventListener('change', () => {
-        for (const item of pendingItems) {
-          if (groupCheck.checked) state.selected.add(item.id)
-          else state.selected.delete(item.id)
-        }
-        renderPreview()
-      })
-      title.append(caret, groupCheck, el('b', undefined, key), el('span', undefined, `${items.length} 条`))
-      title.addEventListener('click', () => {
-        if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key)
-        else state.collapsedGroups.add(key)
-        renderPreview()
-      })
-      group.append(title)
-      if (!collapsed) {
-        for (const item of items.sort((a, b) => a.fileName.localeCompare(b.fileName))) {
-          group.append(renderProposalRow(item))
-        }
-      } else {
-        group.append(el('div', 'hint', '已折叠'))
-      }
-      host.append(group)
-    }
+    host.append(fragment)
   }
 
   renderConflicts()
@@ -787,9 +864,11 @@ async function loadPreview(taskId) {
   state.counts = page.counts
   state.conflicts = conflicts.items
   state.taskStatus = task.status
+  state.previewScopeRoots = task.rangeRoots.map((scope) => scope.path)
   $('duplicate-section').hidden = true
 
   if (!state.selectionReady) {
+    state.collapsedGroups.clear()
     state.selected = new Set(
       page.items.filter((item) => item.status === 'pending' && item.confidenceTier === 'high').map((item) => item.id),
     )
@@ -838,7 +917,7 @@ function askTargetDirectory(initial = '') {
   const form = $('retarget-form')
   const input = $('retarget-path')
   input.value = initial
-  const dirs = new Set(state.proposals.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))
+  const dirs = new Set(state.proposals.map((item) => targetDirectory(item.targetPath)))
   $('retarget-suggestions').replaceChildren(...[...dirs].map((dir) => {
     const option = document.createElement('option')
     option.value = dir
@@ -876,7 +955,7 @@ function askTargetDirectory(initial = '') {
 }
 
 async function retargetProposal(proposal) {
-  const targetPath = await askTargetDirectory(proposal.targetPath.replace(/[\\/][^\\/]*$/, ''))
+  const targetPath = await askTargetDirectory(targetDirectory(proposal.targetPath))
   if (!targetPath) return
   const result = await patchProposals([{ op: 'setTarget', proposalIds: [proposal.id], targetPath }])
   if (result?.applied) closeDrawer()
