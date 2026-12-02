@@ -264,6 +264,14 @@ describe('扫描时的模型增强与降级（E06）', () => {
 })
 
 describe('模型输出校验（BR-07）', () => {
+  it('读取精简编号响应，保留分类和依据', () => {
+    const [suggestion] = parseSuggestions('{"items":[{"i":2,"c":"考试资料","t":"medium","r":"期末试卷"}]}')
+    assert.equal(suggestion?.fileIndex, 2)
+    assert.equal(suggestion?.subdir, '考试资料')
+    assert.equal(suggestion?.topic, '考试资料')
+    assert.throws(() => parseSuggestions('{"items":[[0,"考试资料","medium","期末试卷"]]}'), ModelRequestError)
+  })
+
   it('接受新类别名并拒绝路径、设备名和多级目录', () => {
     const reply = (subdir: string) => JSON.stringify({ items: [{ subdir, confidenceTier: 'high' }] })
     assert.equal(parseSuggestions(reply('  公示与通知  '))[0]?.subdir, '公示与通知')
