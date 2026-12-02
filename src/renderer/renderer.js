@@ -232,13 +232,13 @@ async function addDirectory() {
   }
 }
 
-async function addExcludeDir() {
+async function addExcludeDir(multi = false) {
   try {
-    const path = await pickDirectory('选择要排除的目录')
-    if (!path) return setStatus('已取消选择')
-    if (!state.exclusions.dirs.includes(path)) state.exclusions.dirs.push(path)
+    const { canceled, path, paths } = await invoke('POST /v1/system/pick-directory', { title: '选择要排除的目录', multi })
+    if (canceled) return setStatus('已取消选择')
+    const added = appendExcludedDirectories(state.exclusions.dirs, paths ?? (path ? [path] : []))
     renderExclusions()
-    setStatus(`已添加排除目录：${path}`)
+    setStatus(`已添加 ${added} 个排除目录`)
   } catch (error) {
     setStatus(`选择目录失败：${error.message}`)
   }
@@ -1879,7 +1879,8 @@ async function checkHealth() {
 /* ---------------- 事件绑定 ---------------- */
 
 $('pick-dir').addEventListener('click', addDirectory)
-$('pick-exclude-dir').addEventListener('click', addExcludeDir)
+$('pick-exclude-dir').addEventListener('click', () => void addExcludeDir())
+$('pick-exclude-dirs').addEventListener('click', () => void addExcludeDir(true))
 $('add-keyword').addEventListener('click', () => addExclusion('keywords'))
 $('add-ext').addEventListener('click', () => addExclusion('extensions'))
 $('scan').addEventListener('click', startScan)
