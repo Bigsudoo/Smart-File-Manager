@@ -19,6 +19,7 @@ import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
+import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
 import {
   RuleBasedAdapter,
@@ -1207,30 +1208,27 @@ export class TaskService {
   ): boolean {
     const row = this.db
       .prepare(
-        `SELECT p.id AS id, p.status AS status, p.target_path AS target_path, f.abs_path AS abs_path
+        `SELECT p.status, p.target_path, p.action, p.topic, p.reason, f.abs_path
          FROM proposals p JOIN files f ON f.id = p.file_id
          WHERE p.id = ? AND p.task_id = ?`,
       )
-      .get(proposalId, task.id) as { id: string; status: string; target_path: string; abs_path: string } | undefined
+      .get(proposalId, task.id) as ProposalDestinationRow | undefined
     if (!row) {
       throw new DomainError('E_INVALID_ARGUMENT', '建议不存在或不属于该任务', { proposalId })
     }
 
     switch (operation.op) {
+      case 'renameFile':
       case 'setTarget': {
-        // 入参是目标目录；若调用方直接给了完整文件路径也接受。
-        const fileName = basename(row.abs_path)
-        const targetDir =
-          basename(operation.targetPath).toLowerCase() === fileName.toLowerCase()
-            ? dirname(operation.targetPath)
-            : operation.targetPath
-        assertWritableTarget(targetDir, scopes, task.exclusions, this.policy)
-        const fullTarget = join(targetDir, fileName)
-        if (foldPath(fullTarget) === foldPath(row.target_path)) return false
+        const { directory, target, topic, reason, renamed } = editProposalDestination(row, operation)
+        assertWritableTarget(directory, scopes, task.exclusions, this.policy)
+        if (renamed) assertWritableTarget(target, scopes, task.exclusions, this.policy)
+        if (foldPath(target) === foldPath(row.target_path)) return false
         this.db
           .prepare(`UPDATE proposals SET target_path = ?, topic = ?, reason = ?, conflict_id = NULL,
-                    status = CASE WHEN status = 'conflict' THEN 'pending' ELSE status END WHERE id = ?`)
-          .run(fullTarget, basename(targetDir), '目标目录由用户指定', proposalId)
+                    action = CASE WHEN ? THEN 'rename' ELSE action END,
+                    status = CASE WHEN status = 'conflict' OR (? AND status = 'confirmed') THEN 'pending' ELSE status END WHERE id = ?`)
+          .run(target, topic, reason, Number(renamed), Number(renamed), proposalId)
         // 原目标的未决冲突已失效，新目标经过正常的同名检测（BR-02）。
         this.db
           .prepare('DELETE FROM conflicts WHERE proposal_id = ? AND resolved = 0')

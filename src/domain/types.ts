@@ -117,6 +117,7 @@ export type ProposalOperation =
   | { op: 'unconfirm'; proposalIds: string[] }
   | { op: 'exclude'; proposalIds: string[] }
   | { op: 'rename'; proposalIds: string[]; template: string }
+  | { op: 'renameFile'; proposalIds: string[]; fileStem: string }
 
 export interface PatchRejection {
   proposalId: string

@@ -9,6 +9,7 @@
 
 import type { TaskService } from '../domain/service.ts'
 import type { ModelConfig } from '../domain/model.ts'
+import { DomainError } from '../domain/errors.ts'
 import type {
   CreateTaskInput,
   IndexBuildInput,
@@ -16,6 +17,7 @@ import type {
   ResolveConflictInput,
   SearchInput,
   SettingsPatch,
+  Task,
 } from '../domain/types.ts'
 
 export interface RouteParams {
@@ -45,6 +47,7 @@ export interface SystemHooks {
   }): Promise<{ canceled: boolean; path: string | null }>
   /** 在资源管理器中定位文件/目录（FR-14）；路径不存在时 revealed=false。 */
   revealPath(path: string): Promise<{ revealed: boolean }>
+  openProposalFile?(task: Task, proposalId: string): Promise<{ opened: boolean }>
   /** 系统通知（FR-16）；按增量提示设置决定是否展示。 */
   notify(options: { title: string; body?: string }): Promise<{ shown: boolean }>
 }
@@ -66,6 +69,16 @@ function body<T>(ctx: RouteContext): T {
 }
 
 export const ROUTES: Route[] = [
+  {
+    method: 'POST',
+    path: '/v1/tasks/{taskId}/proposals/{proposalId}/open',
+    operationId: 'openProposalFile',
+    status: 200,
+    handle: (service, ctx) => {
+      if (!ctx.system.openProposalFile) throw new DomainError('E_FEATURE_DISABLED', '当前环境未提供打开文件能力')
+      return ctx.system.openProposalFile(service.getTask(ctx.params.taskId!), ctx.params.proposalId!)
+    },
+  },
   {
     method: 'POST',
     path: '/v1/tasks',
