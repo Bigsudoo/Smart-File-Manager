@@ -21,6 +21,7 @@
 | 结果（失败重试、定位目录、错误码人话解释） | ✅ |
 | 撤销（默认 24 小时，可设窗口；检查哈希与文件占用） | ✅ |
 | 记录、变更清单、CSV / JSONL 导出 | ✅ |
+| 删除本次整理（仅清除未执行的建议与记录，保留用户文件） | ✅ |
 | 查找（已整理记录 / 已授权索引目录，本地词法检索） | ✅ |
 | 重复检测（本地哈希，仅出建议） | ✅ |
 | 规则与设置、托盘通知、日志保留清理、崩溃恢复 | ✅ |
@@ -50,8 +51,8 @@
 - **TypeScript 5.9**（严格模式）+ 原生 HTML/CSS/JavaScript（无前端框架）
 - **SQLite**（Node 内置 `node:sqlite`）：WAL、单写者、连接级 `synchronous=FULL`，schema v5
 - **worker_threads 与独立解析进程**：哈希、正文提取和有限页 OCR。解析失败时保留现有分类线索
-- **node:test**：单进程测试运行器，当前 **258 个用例**全通过
-- **OpenAPI 3.0.3**：41 个 operation，契约即唯一真源
+- **node:test**：单进程测试运行器，当前 **264 个用例**全通过
+- **OpenAPI 3.0.3**：42 个 operation，契约即唯一真源
 
 ## 快速开始
 
@@ -123,7 +124,7 @@ node scripts/build-release.mjs --skip-smoke   # 非交互环境：只做结构�
 
 ## 已验证
 
-- 类型检查、架构门禁及构建通过。全量回归 **258 / 258** 通过，覆盖打开建议文件、手动改名后的确认、执行与撤销，以及目录联接拦截。
+- 类型检查、架构门禁及构建通过。全量回归 **264 / 264** 通过，覆盖排除目录多选、增量扫描和任务级清除，也覆盖打开建议文件、手动改名、执行、撤销与目录联接拦截。
 - 崩溃注入：50 次强杀，0 半移动、0 丢失（见 `docs/engineering/性能基线.md`）。
 - 扫描 1000 个文件约 0.75 s；执行约 59 文件/秒，**尚未达到 NFR-P-07 的 200 文件/秒**，优化必须保持事务语义。
 
@@ -134,7 +135,7 @@ node scripts/build-release.mjs --skip-smoke   # 非交互环境：只做结构�
 - 跨卷移动仅有单测覆盖（实际任务的授权根内不可达）。
 - 10 万文件量级未做压测。
 - 查找为本地词法匹配，不是向量语义检索。
-- 「彻底清除数据」与索引片段脱敏尚未实现（规划中）。
+- 「全局彻底清除数据」与索引片段脱敏仍在规划中。
 - 冲突策略 `ask` 和 `skip` 都把新冲突留在冲突清单中，由用户据情况处理。
 
 **Windows 权限提示**：发布版启动器会请求管理员权限，实际移动仍受授权目录、排除项和 Windows 权限约束。若执行报 `E_PERMISSION_DENIED`，可查看执行记录中的路径和错误详情。启动自检将进程完整性级别写入 `userdata/startup.log`，检测到 Low 时会提醒。
@@ -144,8 +145,8 @@ node scripts/build-release.mjs --skip-smoke   # 非交互环境：只做结构�
 | 文档 | 内容 |
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | 工程约束与禁止清单（先读） |
-| [`docs/srs.md`](docs/srs.md) | 需求基线 v1.0（FR/BR/NFR/DC 编号即契约） |
-| [`api/oas.yaml`](api/oas.yaml) | 接口契约（41 个 operation） |
+| [`docs/srs.md`](docs/srs.md) | 需求基线 v1.3（FR/BR/NFR/DC 编号即契约） |
+| [`api/oas.yaml`](api/oas.yaml) | 接口契约（42 个 operation） |
 | [`docs/adr/`](docs/adr/) | 架构决策：Electron、事务协议、路径校验、模型接入、AI 边界、Agent 规划边界 |
 | [`docs/engineering/性能基线.md`](docs/engineering/性能基线.md) | 扫描 / 执行 / 撤销 / 哈希的实测数据与崩溃注入结果 |
 | [`docs/engineering/发行说明-0.2.2-demo.md`](docs/engineering/发行说明-0.2.2-demo.md) | 当前 Demo 版本说明、运行方式、构建基准与已知限制 |
