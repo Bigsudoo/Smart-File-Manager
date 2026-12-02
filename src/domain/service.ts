@@ -270,15 +270,19 @@ export interface HealthSnapshot {
 type ClassificationClient = Pick<OpenAIClient, 'test' | 'classify' | 'listModels'> &
   Partial<Pick<OpenAIClient, 'embedTexts' | 'groupCategories'>>
 
+const DEFAULT_CATEGORY_TOPICS: readonly string[] = ['其他资料', '分类资料']
+
 interface CategoryPlacement {
   targetDir: string
   topic: string
   compacted?: boolean
+  fallback?: 'history' | 'default'
 }
 
 interface CategoryTree {
   placements: Map<string, CategoryPlacement>
-  incomplete: boolean
+  unplaced: Set<string>
+  usedFallback: boolean
 }
 
 interface CategoryLeaf {
@@ -586,18 +590,16 @@ export class TaskService {
         } finally {
           job.currentPath = null
         }
-        if (modelMap !== null) {
-          job.currentPath = '正在归纳目录树…'
-          try {
-            categoryTree = await this.buildCategoryTree(task, allFiles, modelMap, snippets, job.control)
-          } catch (error) {
-            if (error instanceof ScanAbortError) throw error
-          }
-          if (!categoryTree || categoryTree.incomplete) {
-            const note = '部分目录层级未生成或未通过校验，相关文件保留原分类'
-            job.degradation = job.degradation ? `${job.degradation}；${note}` : note
-          }
+        job.currentPath = '正在归纳目录树…'
+        try {
+          categoryTree = await this.buildCategoryTree(task, allFiles, modelMap ?? new Map(), snippets, job.control)
+        } catch (error) {
+          if (error instanceof ScanAbortError) throw error
         }
+        const treeNote = !categoryTree || categoryTree.unplaced.size > 0
+          ? '部分文件的两级目录未通过校验，请查看分类依据'
+          : categoryTree.usedFallback ? '部分大类已用历史或默认分组，保留两级目录' : null
+        if (treeNote) job.degradation = job.degradation ? `${job.degradation}；${treeNote}` : treeNote
       }
 
       job.phase = 'finalizing'
@@ -609,7 +611,7 @@ export class TaskService {
         await job.control.checkpoint()
         const batch = allFiles.slice(offset, offset + INSERT_BATCH)
         withTransaction(this.db, () => {
-          proposalsCreated += this.persistBatch(taskId, batch, modelMap ?? undefined, snippets, modelFailures, categoryTree?.placements)
+          proposalsCreated += this.persistBatch(taskId, batch, modelMap ?? undefined, snippets, modelFailures, categoryTree)
         })
         job.processed = Math.min(offset + batch.length, allFiles.length)
       }
@@ -771,7 +773,7 @@ export class TaskService {
     modelMap?: Map<string, Classification>,
     snippets?: Map<string, SnippetResult>,
     modelFailures?: Map<string, string>,
-    placements?: Map<string, CategoryPlacement>,
+    categoryTree?: CategoryTree,
   ): number {
     const insertFile = this.db.prepare(
       `INSERT INTO files (id, task_id, abs_path, rel_path, size, mtime_ms, content_hash, file_type, parse_status)
@@ -806,7 +808,8 @@ export class TaskService {
         modelMap?.get(file.absPath) ?? this.adapter.classify(file, parsed?.snippet ?? '', parsed?.note ?? null)
       const scopeRoot = this.pickScopeRoot(file.absPath, scopeRoots)
       const targetDir = resolveTargetPath(scopeRoot, classification)
-      const placement = placements?.get(foldFilesystemPath(targetDir))
+      const placementKey = foldFilesystemPath(targetDir)
+      const placement = categoryTree?.placements.get(placementKey)
       const fileName = basename(file.absPath)
 
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
@@ -815,8 +818,13 @@ export class TaskService {
       let topic = placement?.topic ?? classification.topic
       let reason = classification.reason
       if (placement) {
-        const note = placement.compacted ? '相近的小类已合并，待用户确认' : '本地模型归纳的目录层级，待用户确认'
-        reason = `${reason}；${note}`
+        const source = placement.fallback === 'history' ? '复用本目录已确认的大类'
+          : placement.fallback === 'default' ? '使用本地默认大类' : '本地模型归纳的目录层级'
+        const compacted = placement.compacted ? '，相近的小类已合并' : ''
+        reason = `${reason}；${source}${compacted}，待用户确认`
+      } else if (categoryTree?.unplaced.has(placementKey)) {
+        finalTier = 'low'
+        reason = `${reason}；两级目录未通过路径校验，待用户指定目标`
       }
       const modelFailure = modelFailures?.get(file.absPath)
       if (modelFailure) reason = `${modelFailure}，已回退规则；${reason}`
@@ -2273,7 +2281,7 @@ export class TaskService {
     snippets: Map<string, SnippetResult>,
     control: ScanControl,
   ): Promise<CategoryTree> {
-    const tree: CategoryTree = { placements: new Map(), incomplete: false }
+    const tree: CategoryTree = { placements: new Map(), unplaced: new Set(), usedFallback: false }
     const config = this.storedModelConfig()
     if (!this.modelEnabled(config)) return tree
     const apiKey = this.effectiveApiKey(config)
@@ -2302,31 +2310,63 @@ export class TaskService {
     }
 
     const categories = [...byCategory.values()].sort((a, b) => b.count - a.count || a.subdir.localeCompare(b.subdir, 'zh-CN'))
-    if (categories.length < 2) return tree
     const topics = new Map<string, string>()
     const checkedDirs = new Map<string, Promise<boolean>>()
+    const history = new Map<string, Map<string, string>>()
     const leavesByParent = new Map<string, Map<string, CategoryLeaf>>()
+    const previousTopic = (root: string, subdir: string): string | undefined => {
+      let known = history.get(root)
+      if (!known) {
+        known = this.readExecutedTopics(task.id, root)
+        history.set(root, known)
+      }
+      return known.get(foldFilesystemPath(join(root, subdir)))
+    }
+    const checkDirectory = (target: string): Promise<boolean> => {
+      const key = foldFilesystemPath(target)
+      let check = checkedDirs.get(key)
+      if (!check) {
+        check = this.assertDestinationDirectory(task, scopes, target).then(() => true, () => false)
+        checkedDirs.set(key, check)
+      }
+      return check
+    }
+    let canRequestTopics = categories.length > 1
     const pageSize = 20
     for (let offset = 0; offset < categories.length; offset += pageSize) {
       await control.checkpoint()
       const page = categories.slice(offset, offset + pageSize)
       const summaries = page.map(({ subdir, count }) => ({ subdir, count }))
-      let groupings: CategoryGrouping[]
-      try {
-        groupings = await client.groupCategories(summaries, [...topics.values()].slice(-24))
-      } catch (error) {
-        if (error instanceof ScanAbortError) throw error
-        tree.incomplete = true
-        if (error instanceof ModelRequestError && (error.kind === 'network' || error.kind === 'config')) break
-        continue
+      const groupings: CategoryGrouping[] = []
+      if (canRequestTopics) {
+        try {
+          groupings.push(...await client.groupCategories(summaries, [...topics.values()].slice(-24)))
+        } catch (error) {
+          if (error instanceof ScanAbortError) throw error
+          if (error instanceof ModelRequestError && (error.kind === 'network' || error.kind === 'config')) {
+            canRequestTopics = false
+          }
+        }
       }
       await control.checkpoint()
 
-      // 保留已匹配的用途。模型遗漏的类别可以用同一批已经生成的主题补一次。
+      // 已有安全历史路径时直接沿用，其他遗漏的类别再让模型补一次。
       const grouped = new Set(groupings.map(({ categoryIndex }) => categoryIndex))
-      const missing = summaries.map((summary, index) => ({ summary, index: index + 1 }))
-        .filter(({ index }) => !grouped.has(index))
-      if (groupings.length > 0 && missing.length > 0) {
+      const missing: Array<{ summary: CategorySummary; index: number }> = []
+      if (groupings.length > 0) {
+        for (const [index, summary] of summaries.entries()) {
+          if (grouped.has(index + 1)) continue
+          for (const root of page[index]!.roots.keys()) {
+            const previous = previousTopic(root, summary.subdir)
+            if (!previous || !await checkDirectory(join(root, previous, summary.subdir))) {
+              missing.push({ summary, index: index + 1 })
+              break
+            }
+          }
+        }
+      }
+      if (missing.length > 0) {
+        await control.checkpoint()
         const knownTopics = [...new Set([...topics.values(), ...groupings.map(({ topic }) => topic)])].slice(-24)
         try {
           const recovered = await client.groupCategories(missing.map(({ summary }) => summary), knownTopics)
@@ -2336,6 +2376,9 @@ export class TaskService {
           }
         } catch (error) {
           if (error instanceof ScanAbortError) throw error
+          if (error instanceof ModelRequestError && (error.kind === 'network' || error.kind === 'config')) {
+            canRequestTopics = false
+          }
         }
         await control.checkpoint()
       }
@@ -2351,45 +2394,79 @@ export class TaskService {
         const grouping = byIndex.get(index + 1)
         const topic = normalizeCategoryName(grouping?.topic)
         const subdir = normalizeCategoryName(grouping?.subdir)
-        if (!topic || !subdir || topic === UNCLASSIFIED_GROUP || subdir === UNCLASSIFIED_GROUP) {
-          tree.incomplete = true
-          continue
-        }
         const source = page[index]!
-        const topicKey = process.platform === 'win32' ? topic.toLowerCase() : topic
-        const canonicalTopic = topics.get(topicKey) ?? topic
-        const leafKey = process.platform === 'win32' ? subdir.toLowerCase() : subdir
-        const sourceNameKey = process.platform === 'win32' ? source.subdir.toLowerCase() : source.subdir
-        const leaf = leafKey !== topicKey ? subdir : sourceNameKey !== topicKey ? source.subdir : null
+        const topicKey = topic ? foldFilesystemPath(topic) : ''
+        const canonicalTopic = topic ? topics.get(topicKey) ?? topic : null
+        const modelLeaf = subdir && foldFilesystemPath(subdir) !== topicKey ? subdir : source.subdir
+        const hasModelTree = canonicalTopic && canonicalTopic !== UNCLASSIFIED_GROUP &&
+          subdir && subdir !== UNCLASSIFIED_GROUP && foldFilesystemPath(modelLeaf) !== topicKey
         for (const [root, count] of source.roots) {
-          const parent = join(root, canonicalTopic)
-          const targetDir = leaf === null ? parent : join(parent, leaf)
-          const targetKey = foldFilesystemPath(targetDir)
-          let check = checkedDirs.get(targetKey)
-          if (!check) {
-            check = this.assertDestinationDirectory(task, scopes, targetDir).then(() => true, () => false)
-            checkedDirs.set(targetKey, check)
+          await control.checkpoint()
+          const sourceKey = foldFilesystemPath(join(root, source.subdir))
+          const previous = previousTopic(root, source.subdir)
+          let placement: CategoryPlacement | undefined
+          // 保持用户在同一目录确认过的主题。默认大类可以由新的模型建议替换。
+          if (previous && !DEFAULT_CATEGORY_TOPICS.includes(previous) && foldFilesystemPath(previous) !== topicKey) {
+            const targetDir = join(root, previous, source.subdir)
+            if (await checkDirectory(targetDir)) placement = { targetDir, topic: previous, fallback: 'history' }
           }
-          if (await check) {
-            const sourceKey = foldFilesystemPath(join(root, source.subdir))
-            tree.placements.set(sourceKey, { targetDir, topic: canonicalTopic })
-            topics.set(topicKey, canonicalTopic)
-            if (leaf !== null) {
-              const leaves = leavesByParent.get(parent) ?? new Map<string, CategoryLeaf>()
-              const entry = leaves.get(targetKey) ?? { name: leaf, count: 0, sourceKeys: [] }
-              entry.count += count
-              entry.sourceKeys.push(sourceKey)
-              leaves.set(targetKey, entry)
-              leavesByParent.set(parent, leaves)
+          if (!placement && hasModelTree && canonicalTopic) {
+            const targetDir = join(root, canonicalTopic, modelLeaf)
+            if (await checkDirectory(targetDir)) placement = { targetDir, topic: canonicalTopic }
+          }
+          if (!placement) {
+            for (const parent of new Set([previous, ...DEFAULT_CATEGORY_TOPICS])) {
+              if (!parent || foldFilesystemPath(parent) === foldFilesystemPath(source.subdir)) continue
+              const targetDir = join(root, parent, source.subdir)
+              if (!await checkDirectory(targetDir)) continue
+              placement = { targetDir, topic: parent, fallback: parent === previous ? 'history' : 'default' }
+              break
             }
-          } else {
-            tree.incomplete = true
           }
+          if (!placement) {
+            tree.unplaced.add(sourceKey)
+            continue
+          }
+          if (placement.fallback) tree.usedFallback = true
+          tree.placements.set(sourceKey, placement)
+          if (placement.fallback !== 'default') topics.set(foldFilesystemPath(placement.topic), placement.topic)
+          const parent = dirname(placement.targetDir)
+          const targetKey = foldFilesystemPath(placement.targetDir)
+          const leaves = leavesByParent.get(parent) ?? new Map<string, CategoryLeaf>()
+          const entry = leaves.get(targetKey) ?? { name: basename(placement.targetDir), count: 0, sourceKeys: [] }
+          entry.count += count
+          entry.sourceKeys.push(sourceKey)
+          leaves.set(targetKey, entry)
+          leavesByParent.set(parent, leaves)
         }
       }
     }
     await this.compactCategoryLeaves(tree.placements, leavesByParent, task, scopes, control)
     return tree
+  }
+
+  /** 同一授权根内成功执行过的两级分类，可用于 E06 降级。 */
+  private readExecutedTopics(taskId: string, root: string): Map<string, string> {
+    const rows = this.db.prepare(`
+      SELECT e.to_path FROM execution_items e
+      WHERE e.result = 'success' AND e.task_id <> ?
+        AND e.task_id IN (SELECT task_id FROM scope_items WHERE path = ? COLLATE NOCASE)
+      ORDER BY e.rowid DESC LIMIT 2000
+    `).all(taskId, root) as unknown as Array<{ to_path: string }>
+    const topics = new Map<string, string>()
+    const rootKey = foldFilesystemPath(root)
+    for (const { to_path: target } of rows) {
+      const leafDir = dirname(target)
+      const parentDir = dirname(leafDir)
+      if (foldFilesystemPath(dirname(parentDir)) !== rootKey) continue
+      const topic = normalizeCategoryName(basename(parentDir))
+      const leaf = normalizeCategoryName(basename(leafDir))
+      if (!topic || !leaf || topic === UNCLASSIFIED_GROUP || leaf === UNCLASSIFIED_GROUP ||
+        foldFilesystemPath(topic) === foldFilesystemPath(leaf)) continue
+      const key = foldFilesystemPath(join(root, leaf))
+      if (!topics.has(key)) topics.set(key, topic)
+    }
+    return topics
   }
 
   /** 少量文件按已有用途的共同名称合并，保留各自的分类依据。 */
@@ -2415,7 +2492,9 @@ export class TaskService {
 
         const sharedLeaf = family.find(({ name }) => family.every((entry) => entry.name.startsWith(name)))
         const name = sharedLeaf?.name ?? prefix
-        const targetDir = basename(parent).startsWith(name) ? parent : join(parent, name)
+        const parentName = basename(parent)
+        const leaf = foldFilesystemPath(parentName) === foldFilesystemPath(name) ? `${prefix}资料` : name
+        const targetDir = join(parent, leaf)
         await control.checkpoint()
         try {
           await this.assertDestinationDirectory(task, scopes, targetDir)
