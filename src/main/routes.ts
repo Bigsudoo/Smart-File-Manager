@@ -39,7 +39,7 @@ export interface SystemHooks {
   /** 应用版本（由主进程读取，health 展示用）；领域层不依赖 Electron。 */
   appVersion?: string
   /** 系统目录选择器（IF-02）：取消返回 canceled=true，不抛异常（FR-01）。 */
-  pickDirectory(options: { title?: string }): Promise<{ canceled: boolean; path: string | null }>
+  pickDirectory(options: { title?: string; multi?: boolean }): Promise<{ canceled: boolean; path: string | null; paths?: string[] }>
   /** 系统另存为对话框：把导出内容写到用户选择的位置；取消返回 canceled=true（FR-15）。 */
   saveTextFile(options: {
     fileName: string
@@ -140,7 +140,7 @@ export const ROUTES: Route[] = [
     path: '/v1/system/pick-directory',
     operationId: 'pickDirectory',
     status: 200,
-    handle: (_service, ctx) => ctx.system.pickDirectory(body<{ title?: string }>(ctx)),
+    handle: (_service, ctx) => ctx.system.pickDirectory(body<{ title?: string; multi?: boolean }>(ctx)),
   },
   {
     method: 'POST',

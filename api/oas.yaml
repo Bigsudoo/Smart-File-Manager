@@ -237,9 +237,9 @@ paths:
       operationId: pickDirectory
       summary: 调起系统目录选择器（FR-01、IF-02）
       description: |
-        主进程调用 Electron `dialog.showOpenDialog`，`properties` 固定为 `['openDirectory']`：
+        主进程调用 Electron `dialog.showOpenDialog`。默认单选，multi=true 时允许多选目录；
         只返回用户通过系统对话框选择的绝对路径，不接受手输路径（FR-01）。
-        用户取消对话框时返回 `canceled=true, path=null`，**不视为错误**（IF-02）。
+        用户取消时返回 `canceled=true, path=null, paths=[]`，**不视为错误**（IF-02）。
       requestBody:
         required: false
         content:
@@ -250,6 +250,10 @@ paths:
                 title:
                   type: string
                   description: 对话框标题（可选）
+                multi:
+                  type: boolean
+                  default: false
+                  description: 是否允许一次选择多个目录
       responses:
         '200':
           description: 选择结果（取消时 canceled=true）
@@ -2130,11 +2134,16 @@ components:
       properties:
         canceled:
           type: boolean
-          description: 用户是否取消了对话框（取消时 path 为 null，不抛错）
+          description: 用户是否取消了对话框（取消时 path 为 null、paths 为空数组）
         path:
           type: string
           nullable: true
-          description: 用户选择的绝对路径
+          description: 单选兼容字段。单选成功时返回绝对路径，多选或取消时为 null。
+        paths:
+          type: array
+          description: 所选绝对路径，保留系统对话框返回的顺序。
+          items:
+            type: string
 
     RevealResult:
       type: object

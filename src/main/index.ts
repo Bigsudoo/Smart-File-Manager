@@ -11,13 +11,14 @@
  * 记录结果后退出——用于在无图形界面的环境里验证主进程链路。
  */
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray, type OpenDialogOptions } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DomainError } from '../domain/errors.ts'
 import { resolveProposalOpenPath } from '../domain/open-proposal.ts'
 import { createDispatcher } from './dispatch.ts'
+import { formatDirectoryPick } from './directory-picker.ts'
 import { detectIntegrityLevel } from './integrity.ts'
 import { pruneOldLogs } from './log-retention.ts'
 import { shouldNotify } from './notify-policy.ts'
@@ -75,17 +76,15 @@ async function bootstrap(): Promise<void> {
     // 真实版本号（来自 package.json），health 展示用；不在领域层读 Electron。
     appVersion: app.getVersion(),
     async pickDirectory(options) {
-      const dialogOptions = {
+      const multi = options.multi === true
+      const dialogOptions: OpenDialogOptions = {
         title: options.title ?? '选择要整理的目录',
-        properties: ['openDirectory' as const],
+        properties: multi ? ['openDirectory', 'multiSelections'] : ['openDirectory'],
       }
       const result = mainWindow
         ? await dialog.showOpenDialog(mainWindow, dialogOptions)
         : await dialog.showOpenDialog(dialogOptions)
-      if (result.canceled || result.filePaths.length === 0) {
-        return { canceled: true, path: null }
-      }
-      return { canceled: false, path: result.filePaths[0]! }
+      return formatDirectoryPick(result.canceled, result.filePaths, multi)
     },
     async saveTextFile(options) {
       const extension = options.fileName.split('.').pop() ?? 'csv'
