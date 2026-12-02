@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
 import { extractSnippet } from '../src/domain/content.ts'
-import { extractText } from '../src/shared/text-extract.mjs'
+import { assessPdfText, extractText } from '../src/shared/text-extract.mjs'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
 
 function makeTextPdf(text: string): string {
@@ -181,15 +181,24 @@ describe('extractText', () => {
 })
 
 describe('正文参与分类', () => {
+  it('疑似乱码的 PDF 文字层进入 OCR 且不给分类提供乱码', () => {
+    assert.deepEqual(assessPdfText('ㅢж㢸 \u0003 ᮽ᱄ഴᲥ \u0003 ⭞㘹ਚᆜ'), {
+      snippet: '', note: 'PDF 文字层疑似乱码', needsOcr: true,
+    })
+    assert.deepEqual(assessPdfText('한국어与中文 English \r\n 可读正文'), {
+      snippet: '한국어与中文 English 可读正文', note: null,
+    })
+  })
+
   it('超过原先 500 份额度后仍逐份提取可处理的正文', async () => {
     const root = join(dir, 'root')
     const filenames = Array.from({ length: 501 }, (_, index) => `附件-${index}.txt`)
-    for (const name of filenames) await touch(root, name, '本实验完成路由配置')
+    for (const name of filenames) await touch(root, name, '本次作业要求完成路由配置')
     const task = await service.createTask({ rangeRoots: [root] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const { items } = service.listProposals(task.id, { limit: 1000 })
     assert.equal(items.length, filenames.length)
-    assert.ok(items.every((item) => item.topic === '实验报告' && item.snippet === '本实验完成路由配置'))
+    assert.ok(items.every((item) => item.topic === '作业' && item.snippet === '本次作业要求完成路由配置'))
   })
 
   it('PDF 文字层可使文件名无关键词的文档归入书籍', {
@@ -208,7 +217,7 @@ describe('正文参与分类', () => {
     const root = join(dir, 'root')
     const { mkdir } = await import('node:fs/promises')
     await mkdir(root, { recursive: true })
-    await writeFile(join(root, '未命名文件.txt'), '本实验完成路由配置与连通性测试', 'utf8')
+    await writeFile(join(root, '未命名文件.txt'), '本次作业要求完成路由配置与连通性测试', 'utf8')
     await writeFile(join(root, '随便.pdf'), 'x', 'utf8')
 
     const task = await service.createTask({ rangeRoots: [root] })
@@ -216,8 +225,8 @@ describe('正文参与分类', () => {
     const proposals = service.listProposals(task.id).items
     const text = proposals.find((item) => item.fileName === '未命名文件.txt')
     assert.ok(text)
-    assert.match(text.targetPath, /实验报告/)
-    assert.match(text.reason, /正文包含「实验」/)
+    assert.match(text.targetPath, /作业/)
+    assert.match(text.reason, /正文包含「作业」/)
     assert.ok(text.snippet.includes('路由配置'), '正文片段应写入建议，供预览核对')
 
     const pdf = proposals.find((item) => item.fileName === '随便.pdf')

@@ -87,7 +87,7 @@ describe('设置默认值与持久化', () => {
 
 describe('设置的实际效果', () => {
   it('长期排除名单合并进新任务，并在扫描时跳过（FR-03、BR-06）', async () => {
-    const root = await withScanRoot(['实验三.pdf', '机密资料.pdf'])
+    const root = await withScanRoot(['实验三-实验报告.pdf', '机密资料.pdf'])
     try {
       service.patchSettings({ exclusionRules: [{ type: 'keyword', value: '机密', enabled: true }] })
       const task = await service.createTask({ rangeRoots: [root] })
@@ -96,7 +96,7 @@ describe('设置的实际效果', () => {
       const job = await scanAndWait(service, task.id)
       assert.equal(job.status, 'completed')
       const names = service.listProposals(task.id).items.map((item) => item.fileName)
-      assert.ok(names.includes('实验三.pdf'))
+      assert.ok(names.includes('实验三-实验报告.pdf'))
       assert.ok(!names.some((name) => name.includes('机密')))
     } finally {
       await cleanup(root)
@@ -104,11 +104,11 @@ describe('设置的实际效果', () => {
   })
 
   it('冲突策略 rename：检测到冲突时自动改名解决（BR-20）', async () => {
-    const root = await withScanRoot(['实验三.pdf'])
+    const root = await withScanRoot(['实验三-实验报告.pdf'])
     try {
       const task = await service.createTask({ rangeRoots: [root] })
       await scanAndWait(service, task.id)
-      await touch(join(root, '实验报告'), '实验三.pdf', 'existing')
+      await touch(join(root, '实验报告'), '实验三-实验报告.pdf', 'existing')
       service.patchSettings({ conflictPolicy: 'rename' })
 
       const detected = await service.detectConflicts(task.id)
@@ -118,33 +118,33 @@ describe('设置的实际效果', () => {
       assert.equal(conflict.resolved, true)
       assert.equal(conflict.strategy, 'keepBoth')
 
-      const proposal = service.listProposals(task.id).items.find((item) => item.fileName === '实验三.pdf')!
+      const proposal = service.listProposals(task.id).items.find((item) => item.fileName === '实验三-实验报告.pdf')!
       assert.equal(proposal.status, 'pending')
-      assert.ok(proposal.targetPath.endsWith('实验三 (1).pdf'), proposal.targetPath)
+      assert.ok(proposal.targetPath.endsWith('实验三-实验报告 (1).pdf'), proposal.targetPath)
     } finally {
       await cleanup(root)
     }
   })
 
   it('命名模板用于「保留两份」的新文件名（BR-21）', async () => {
-    const root = await withScanRoot(['实验三.pdf'])
+    const root = await withScanRoot(['实验三-实验报告.pdf'])
     try {
       const task = await service.createTask({ rangeRoots: [root] })
       await scanAndWait(service, task.id)
-      await touch(join(root, '实验报告'), '实验三.pdf', 'existing')
+      await touch(join(root, '实验报告'), '实验三-实验报告.pdf', 'existing')
       await service.detectConflicts(task.id)
 
       service.patchSettings({ renameTemplate: '{name}-副本{n}{ext}' })
       const conflict = service.listConflicts(task.id).items[0]!
       const resolved = await service.resolveConflict(task.id, conflict.id, { strategy: 'keepBoth' })
-      assert.ok(resolved.targetPath.endsWith('实验三-副本1.pdf'), resolved.targetPath)
+      assert.ok(resolved.targetPath.endsWith('实验三-实验报告-副本1.pdf'), resolved.targetPath)
     } finally {
       await cleanup(root)
     }
   })
 
   it('撤销窗口设置影响撤销判定（D-02）', async () => {
-    const root = await withScanRoot(['实验三.pdf'])
+    const root = await withScanRoot(['实验三-实验报告.pdf'])
     try {
       const task = await service.createTask({ rangeRoots: [root] })
       await scanAndWait(service, task.id)

@@ -81,7 +81,7 @@ beforeEach(async () => {
   db = openDatabase(join(workDir, 'folio.db'))
 
   // 非歧义：唯一命中「实验」+ 正文证据 → high
-  await touch(scanRoot, '实验记录.txt', '本实验完成了数据采集与结论整理')
+  await touch(scanRoot, '实验报告.txt', '本实验完成了数据采集与结论整理')
   // 歧义：未命中任何规则
   await touch(scanRoot, '苹果.txt', '水果的营养价值')
 })
@@ -93,6 +93,22 @@ afterEach(async () => {
 })
 
 describe('歧义闸门：只送歧义子集', () => {
+  it('只有用途弱线索的文件继续请求本机模型，模型高置信也保留人工复核', async () => {
+    const rec = recorder((files) => files.map(({ fileName }) => ({
+      fileName, subdir: '课件', topic: '课件', keywords: [], confidenceTier: 'high', reason: '版式示例',
+    })))
+    await touch(scanRoot, '课堂实验任务书.txt', '填写小组成员姓名与安排')
+    await touch(scanRoot, '第四节 问题讨论.pdf', '无可解析的 PDF 文字层')
+    const service = await newService(rec.factory)
+    const taskId = await scanNewTask(service)
+    const names = rec.calls.flat().map((file) => file.fileName)
+    assert.ok(names.includes('课堂实验任务书.txt'))
+    const taskBook = proposalOf(service, taskId, '课堂实验任务书.txt')
+    assert.equal(taskBook.confidenceTier, 'medium')
+    assert.equal(taskBook.status, 'pending')
+    assert.equal(proposalOf(service, taskId, '第四节 问题讨论.pdf').confidenceTier, 'low')
+  })
+
   it('本地向量分组只请模型判断两份代表，其余保留人工确认', async () => {
     const text = '园区周末将暂停供水，请居民在维护窗口前准备。恢复时间和咨询联系方式由社区统一公布。'
     const count = 34
@@ -204,7 +220,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.ok(dirname(apple.targetPath).endsWith('笔记'), '模型结果应进入建议层')
     assert.equal(apple.confidenceTier, 'medium')
 
-    const experiment = proposalOf(service, taskId, '实验记录.txt')
+    const experiment = proposalOf(service, taskId, '实验报告.txt')
     assert.ok(dirname(experiment.targetPath).endsWith('实验报告'), '非歧义文件保持本地规则结果')
     assert.equal(experiment.confidenceTier, 'high')
   })
@@ -212,7 +228,7 @@ describe('歧义闸门：只送歧义子集', () => {
   it('全部非歧义时零模型请求', async () => {
     await cleanup(scanRoot)
     scanRoot = await makeTempDir('folio-ambiguity-clean-')
-    await touch(scanRoot, '实验记录.txt', '本实验完成了数据采集')
+    await touch(scanRoot, '实验报告.txt', '本实验完成了数据采集')
 
     const rec = recorder()
     const service = await newService(rec.factory)

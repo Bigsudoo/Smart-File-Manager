@@ -90,6 +90,17 @@ function normalize(text, maxChars) {
   return text.replace(/\s+/g, ' ').trim().slice(0, maxChars)
 }
 
+/** 不把 PDF 字体映射产生的控制码、替代字符和私用字形当正文（FR-06）。 */
+export function assessPdfText(text) {
+  const abnormal = /[\u0000-\u0008\u000B\u000E-\u001F\u007F-\u009F\uFFFD\p{Co}]/gu
+  if ((text.match(abnormal)?.length ?? 0) >= 2) {
+    return { snippet: '', note: 'PDF 文字层疑似乱码', needsOcr: true }
+  }
+  const snippet = normalize(text.replace(abnormal, ''), 400)
+  if (/\p{L}.*\p{L}/u.test(snippet)) return { snippet, note: null }
+  return { snippet: '', note: '抽查页面无可用文字层', needsOcr: true }
+}
+
 function spreadsheetText(entries, maxChars) {
   const workbook = entries.get('xl/workbook.xml')?.toString('utf8') ?? ''
   let text = [...workbook.matchAll(/<sheet\s[^>]*\bname="([^"]*)"/g)]

@@ -711,7 +711,8 @@ export class TaskService {
           if (text.needsOcr) {
             const ocrPath = await this.scanReadPath(task, scopes, path)
             if (ocrPath) {
-              result = await extractPdfOcr(ocrPath, 5_000)
+              const ocr = await extractPdfOcr(ocrPath, 5_000)
+              result = { ...ocr, note: [text.note, ocr.note].filter(Boolean).join('；') || null }
             } else {
               result = { snippet: '', note: '扫描件需复核（文件路径或权限已变化）' }
             }
@@ -2020,6 +2021,8 @@ export class TaskService {
     if (ambiguous.length === 0) return result
 
     const scopes = task.rangeRoots.map((scope) => scope.path)
+    const weakPurpose = new Set(ambiguous.filter(({ analysis }) => analysis.ambiguityReasons.includes('weak-purpose'))
+      .map(({ file }) => file.absPath))
     const additionalCategories = new Map<string, string>()
     const directoryChecks = new Map<string, Promise<boolean>>()
     const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
@@ -2039,12 +2042,14 @@ export class TaskService {
       const isNew = !CLASSIFICATION_SUBDIRS.has(subdir)
       if (isNew) additionalCategories.set(categoryKey, subdir)
       const confirmationNote = '模型建议的新目录，待用户确认'
+      const pdfWithoutText = classification.snippet === '' && extname(file.absPath).toLowerCase() === '.pdf'
       const accepted: Classification = {
         ...classification,
         subdir,
         topic: isNew ? subdir : classification.topic,
-        confidenceTier: subdir === UNCLASSIFIED_GROUP ? 'low'
-          : isNew && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier,
+        confidenceTier: subdir === UNCLASSIFIED_GROUP || pdfWithoutText ? 'low'
+          : (isNew || weakPurpose.has(file.absPath)) && classification.confidenceTier === 'high'
+            ? 'medium' : classification.confidenceTier,
         reason: isNew && !classification.reason.endsWith(confirmationNote)
           ? `${classification.reason}；${confirmationNote}` : classification.reason,
       }

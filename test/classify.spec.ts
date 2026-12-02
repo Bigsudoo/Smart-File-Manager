@@ -22,11 +22,22 @@ function file(name: string, fileType: FileType = 'document'): ScannedFile {
 
 describe('歧义判定：analyzeRuleMatches', () => {
   it('唯一命中且置信 high：不歧义（不送模型）', () => {
-    const analysis = analyzeRuleMatches(file('实验记录.docx'), '本次实验完成度较高')
+    const analysis = analyzeRuleMatches(file('实验报告.docx'), '本次实验完成度较高')
     assert.equal(analysis.classification.subdir, '实验报告')
     assert.equal(analysis.classification.confidenceTier, 'high')
     assert.equal(analysis.isAmbiguous, false)
     assert.deepEqual(analysis.ambiguityReasons, [])
+  })
+
+  it('标题含主题词或泛用词时，不把材料的主题当作实际用途', () => {
+    for (const name of ['课程论文封面.docx', '实验任务书.docx', '实验报告模板(1).doc', '校选题解.pdf']) {
+      const result = analyzeRuleMatches(file(name))
+      assert.equal(result.classification.subdir, '未归类')
+      assert.equal(result.classification.confidenceTier, 'low')
+      assert.deepEqual(result.ambiguityReasons, ['weak-purpose'])
+    }
+    assert.equal(analyzeRuleMatches(file('网络实验报告(1).docx')).isAmbiguous, false)
+    assert.equal(analyzeRuleMatches(file('附件.txt'), '本次实验需要填写模板').isAmbiguous, true)
   })
 
   it('未命中任何规则：标记 unmatched', () => {

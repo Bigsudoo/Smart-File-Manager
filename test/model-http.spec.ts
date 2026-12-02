@@ -206,7 +206,7 @@ describe('服务层：真实 HTTP 链路', () => {
     const service = new TaskService(db, fakePolicy())
     service.patchModelConfig({ mode: 'local', baseUrl: server.baseUrl, model: 'fake-model' })
 
-    await touch(scanRoot, '实验记录.txt', '本实验完成了数据采集')
+    await touch(scanRoot, '实验报告.txt', '本实验完成了数据采集')
     await touch(scanRoot, '苹果.txt', '水果的营养价值')
 
     const task = await service.createTask({ rangeRoots: [scanRoot] })

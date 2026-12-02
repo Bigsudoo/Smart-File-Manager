@@ -28,7 +28,7 @@ beforeEach(async () => {
   db = openDatabase(join(workDir, 'folio.db'))
   service = new TaskService(db, fakePolicy())
 
-  await touch(scanRoot, '实验三.pdf', 'incoming')
+  await touch(scanRoot, '实验三-实验报告.pdf', 'incoming')
 })
 
 afterEach(async () => {
@@ -44,17 +44,17 @@ async function scannedTask(): Promise<string> {
   return task.id
 }
 
-/** 取 实验三.pdf 对应的建议与冲突。 */
+/** 取 实验三-实验报告.pdf 对应的建议与冲突。 */
 function findProposal(taskId: string): { id: string; targetPath: string } {
-  const proposal = service.listProposals(taskId).items.find((item) => item.fileName === '实验三.pdf')
-  assert.ok(proposal, '扫描结果里应包含 实验三.pdf')
+  const proposal = service.listProposals(taskId).items.find((item) => item.fileName === '实验三-实验报告.pdf')
+  assert.ok(proposal, '扫描结果里应包含 实验三-实验报告.pdf')
   return { id: proposal.id, targetPath: proposal.targetPath }
 }
 
 /** 在建议的目标位置放一个已有文件，制造 BR-02 冲突，并完成检测。 */
 async function makeExistingTarget(taskId: string): Promise<{ proposalId: string; conflictId: string }> {
   const proposal = findProposal(taskId)
-  await touch(join(scanRoot, '实验报告'), '实验三.pdf', 'existing-content')
+  await touch(join(scanRoot, '实验报告'), '实验三-实验报告.pdf', 'existing-content')
   await service.detectConflicts(taskId)
   const conflict = service
     .listConflicts(taskId)
@@ -95,7 +95,7 @@ describe('BR-02：目标位置已有同名文件', () => {
     const taskId = await scannedTask()
     const { proposalId, conflictId } = await makeExistingTarget(taskId)
     const newDir = join(scanRoot, '其他分类')
-    await touch(newDir, '实验三.pdf', 'another existing file')
+    await touch(newDir, '实验三-实验报告.pdf', 'another existing file')
     const before = await snapshotTree(scanRoot)
 
     const result = service.patchProposals(taskId, [{ op: 'setTarget', proposalIds: [proposalId], targetPath: newDir }])
@@ -104,13 +104,13 @@ describe('BR-02：目标位置已有同名文件', () => {
     const [conflict] = service.listConflicts(taskId).items
     assert.ok(conflict)
     assert.notEqual(conflict.id, conflictId)
-    assert.equal(conflict.targetPath, join(newDir, '实验三.pdf'))
+    assert.equal(conflict.targetPath, join(newDir, '实验三-实验报告.pdf'))
     assert.deepEqual(await snapshotTree(scanRoot), before)
   })
 
   it('检测出冲突并记录既有文件信息，且不写物理层（BR-01）', async () => {
     const taskId = await scannedTask()
-    await touch(join(scanRoot, '实验报告'), '实验三.pdf', 'existing-content')
+    await touch(join(scanRoot, '实验报告'), '实验三-实验报告.pdf', 'existing-content')
     const before = await snapshotTree(scanRoot)
 
     const detected = await service.detectConflicts(taskId)
@@ -133,7 +133,7 @@ describe('BR-02：目标位置已有同名文件', () => {
 
   it('重复检测不会重复创建冲突（幂等）', async () => {
     const taskId = await scannedTask()
-    await touch(join(scanRoot, '实验报告'), '实验三.pdf', 'existing-content')
+    await touch(join(scanRoot, '实验报告'), '实验三-实验报告.pdf', 'existing-content')
     const first = await service.detectConflicts(taskId)
     const second = await service.detectConflicts(taskId)
     assert.equal(first.created, 1)
@@ -175,7 +175,7 @@ describe('冲突处理策略', () => {
     const resolved = await service.resolveConflict(taskId, conflictId, { strategy: 'keepBoth' })
     assert.equal(resolved.resolved, true)
     assert.equal(resolved.strategy, 'keepBoth')
-    assert.ok(resolved.targetPath.endsWith('实验三 (1).pdf'), resolved.targetPath)
+    assert.ok(resolved.targetPath.endsWith('实验三-实验报告 (1).pdf'), resolved.targetPath)
 
     const proposal = service.listProposals(taskId).items.find((item) => item.id === proposalId)!
     assert.equal(proposal.status, 'pending')
@@ -218,7 +218,7 @@ describe('DC-07：冲突目标消失', () => {
     const taskId = await scannedTask()
     const { proposalId, conflictId } = await makeExistingTarget(taskId)
 
-    await rm(join(scanRoot, '实验报告', '实验三.pdf'))
+    await rm(join(scanRoot, '实验报告', '实验三-实验报告.pdf'))
     const resolved = await service.resolveConflict(taskId, conflictId, { strategy: 'skipFile' })
     assert.equal(resolved.resolved, true)
     assert.equal(resolved.strategy, null)
