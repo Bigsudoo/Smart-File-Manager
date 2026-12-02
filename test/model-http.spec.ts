@@ -244,6 +244,39 @@ describe('服务层：真实 HTTP 链路', () => {
     assert.ok(apple)
     assert.ok(apple.targetPath.replace(/[\\/][^\\/]*$/, '').endsWith('未归类'), '非法输出应回退规则分类')
     assert.equal(apple.confidenceTier, 'low')
+    assert.match(apple.reason, /本地模型返回的分类格式无效，已回退规则/)
+    assert.match(job.degradation ?? '', /1 份文件/)
+  })
+
+  it('按正文长度拆批，非法编号只影响所在批次', async () => {
+    const failed = new Set<string>()
+    server = await startServer((recorded, response) => {
+      const files = payloadFiles(recorded)
+      if (files.some((file) => file.fileName === '资料00.txt')) {
+        for (const file of files) failed.add(file.fileName)
+        const items = files.map((_, i) => ({ i, c: '笔记', t: 'medium', r: '测试非法编号' }))
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) } }] }))
+        return
+      }
+      replyWithSuggestions(recorded, response)
+    })
+    const service = new TaskService(db, fakePolicy())
+    service.patchModelConfig({ mode: 'local', baseUrl: server.baseUrl, model: 'fake-model' })
+    for (let index = 0; index < 12; index += 1) {
+      await touch(scanRoot, `资料${String(index).padStart(2, '0')}.txt`, '这是一段供分批测试的普通文字。'.repeat(24))
+    }
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    const job = await scanAndWait(service, task.id)
+    assert.equal(job.status, 'completed')
+    assert.ok(failed.size > 0 && failed.size < 12)
+    assert.match(job.degradation ?? '', new RegExp(`${failed.size} 份文件`))
+    const proposals = service.listProposals(task.id).items
+    assert.equal(proposals.length, 12)
+    for (const proposal of proposals) {
+      if (failed.has(proposal.fileName)) assert.match(proposal.reason, /分类格式无效.*回退规则/)
+      else assert.match(proposal.reason, /真实 HTTP 返回/)
+    }
   })
 
   it('几十份歧义文件按批次并发请求（不再串行等待）', async () => {

@@ -390,7 +390,7 @@ async function startScan() {
       return
     }
     await loadPreview(task.id)
-    setStatus(`扫描完成：${job.stats.succeeded} 个文件，建议见下方预览`)
+    setStatus(`扫描完成：${job.stats.succeeded} 个文件，${job.degradation ?? '建议见下方预览'}`)
     void notifyUser('扫描完成', `${job.stats.succeeded} 个文件，${state.counts?.pending ?? 0} 条建议待确认`)
     $('preview-card').scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (error) {
