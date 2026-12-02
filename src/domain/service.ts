@@ -57,6 +57,7 @@ import { extractPdfOcr, extractPdfText, extractSnippet, OFFICE_MAX_BYTES, PDF_MA
 import { isTextLike } from '../shared/text-extract.mjs'
 import { Journal } from './journal.ts'
 import { MoveTransaction } from './executor.ts'
+import { TaskState, mapTaskRow, type TaskRow } from './task-state.ts'
 import { RecoveryService, type RecoveryResult } from './recovery.ts'
 import type {
   ChangeListExport,
@@ -103,19 +104,6 @@ import { DEFAULT_SETTINGS } from './types.ts'
 
 const DEFAULT_INCLUDE_TYPES: FileType[] = ['document', 'archive', 'image']
 const INSERT_BATCH = 500
-
-interface TaskRow {
-  id: string
-  status: string
-  range_roots: string
-  include_types: string
-  exclusions: string
-  protected_dir_policy: string
-  stats: string
-  created_at: string
-  started_at: string | null
-  finished_at: string | null
-}
 
 interface ProposalRow {
   id: string
@@ -290,6 +278,7 @@ interface CategoryLeaf {
 
 export class TaskService {
   private readonly db: Database
+  private readonly taskState: TaskState
   private readonly policy: ProtectedPolicy
   private readonly adapter: ModelAdapter
   private readonly ops: FileOps
@@ -313,6 +302,7 @@ export class TaskService {
     modelClientFactory?: (config: { baseUrl: string; model: string; apiKey: string }) => ClassificationClient,
   ) {
     this.db = db
+    this.taskState = new TaskState(db)
     this.policy = policy
     this.adapter = adapter ?? new RuleBasedAdapter()
     this.ops = ops ?? new NodeFileOps()
@@ -364,24 +354,7 @@ export class TaskService {
     }
 
     withTransaction(this.db, () => {
-      this.db
-        .prepare(
-          `INSERT INTO tasks
-           (id, status, range_roots, include_types, exclusions, protected_dir_policy, stats, created_at, started_at, finished_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          task.id,
-          task.status,
-          JSON.stringify(task.rangeRoots),
-          JSON.stringify(task.includeTypes),
-          JSON.stringify(task.exclusions),
-          task.protectedDirPolicy,
-          JSON.stringify(task.stats),
-          task.createdAt,
-          null,
-          null,
-        )
+      this.taskState.insertTask(task)
       const insertScope = this.db.prepare(
         'INSERT INTO scope_items (id, task_id, path, file_count, readable) VALUES (?, ?, ?, ?, ?)',
       )
@@ -456,7 +429,7 @@ export class TaskService {
       truncated: false,
     }
     this.scans.set(taskId, job)
-    this.setStatus(taskId, 'scanning', new Date().toISOString())
+    this.taskState.setStatus(taskId, 'scanning', new Date().toISOString())
     void this.runScan(job)
     return this.snapshotScan(job)
   }
@@ -628,9 +601,7 @@ export class TaskService {
         filesScanned: allFiles.length,
         proposalsTotal: proposalsCreated,
       }
-      this.db
-        .prepare('UPDATE tasks SET status = ?, stats = ?, finished_at = ? WHERE id = ?')
-        .run('ready', JSON.stringify(stats), new Date().toISOString(), taskId)
+      this.taskState.completeScan(taskId, stats)
       job.status = 'completed'
     } catch (error) {
       if (error instanceof ScanAbortError) {
@@ -640,9 +611,7 @@ export class TaskService {
       }
       job.status = 'failed'
       job.failure = error instanceof Error ? error.message : String(error)
-      this.db
-        .prepare("UPDATE tasks SET status = 'cancelled', finished_at = ? WHERE id = ?")
-        .run(new Date().toISOString(), taskId)
+      this.taskState.failScan(taskId)
     }
   }
 
@@ -656,9 +625,7 @@ export class TaskService {
     withTransaction(this.db, () => {
       this.db.prepare('DELETE FROM proposals WHERE task_id = ?').run(taskId)
       this.db.prepare('DELETE FROM files WHERE task_id = ?').run(taskId)
-      this.db
-        .prepare("UPDATE tasks SET status = 'cancelled', stats = ?, finished_at = ? WHERE id = ?")
-        .run(JSON.stringify(emptyStats()), new Date().toISOString(), taskId)
+      this.taskState.cancelScan(taskId, emptyStats())
     })
   }
 
@@ -1342,7 +1309,7 @@ export class TaskService {
       throw new DomainError('E_INVALID_ARGUMENT', '没有已确认的建议，无法执行')
     }
 
-    this.setStatus(taskId, 'executing', null)
+    this.taskState.claimExecution(taskId, ['ready'])
     const executionId = randomUUID()
     const items: ExecutionItemDto[] = []
     const scopes = task.rangeRoots.map((scope) => scope.path)
@@ -1406,9 +1373,7 @@ export class TaskService {
         .get(taskId) as { n: number }
     ).n
     const taskStatus = remainingConfirmed > 0 ? 'ready' : status
-    this.db
-      .prepare('UPDATE tasks SET status = ?, stats = ?, finished_at = ? WHERE id = ?')
-      .run(taskStatus, JSON.stringify(stats), remainingConfirmed > 0 ? null : new Date().toISOString(), taskId)
+    this.taskState.completeExecution(taskId, taskStatus, stats, remainingConfirmed > 0 ? null : new Date().toISOString())
 
     return { executionId, taskId, status, counts: { success, failed }, items }
   }
@@ -1443,7 +1408,7 @@ export class TaskService {
     const limit = Math.min(Math.max(options.limit ?? failedRows.length, 1), maxBatch)
     const rows = failedRows.slice(0, limit)
 
-    this.setStatus(taskId, 'executing', null)
+    this.taskState.claimExecution(taskId, ['partially_failed', 'completed'])
     const newExecutionId = randomUUID()
     const items: ExecutionItemDto[] = []
     const scopes = task.rangeRoots.map((scope) => scope.path)
@@ -1492,9 +1457,7 @@ export class TaskService {
       executed: task.stats.executed + success,
       failed: task.stats.failed + failed,
     }
-    this.db
-      .prepare('UPDATE tasks SET status = ?, stats = ?, finished_at = ? WHERE id = ?')
-      .run(status, JSON.stringify(stats), new Date().toISOString(), taskId)
+    this.taskState.completeExecution(taskId, status, stats, new Date().toISOString())
 
     return { executionId: newExecutionId, taskId, status, counts: { success, failed }, items }
   }
@@ -1665,9 +1628,7 @@ export class TaskService {
       .prepare('UPDATE revert_runs SET result = ?, finished_at = ? WHERE id = ?')
       .run(result, new Date().toISOString(), revertId)
     // SRS 5.4：completed / partially_failed → reverted（执行撤销后）；逐项结果在 revert_items 里。
-    this.db
-      .prepare("UPDATE tasks SET status = 'reverted', finished_at = ? WHERE id = ?")
-      .run(new Date().toISOString(), taskId)
+    this.taskState.completeRevert(taskId)
     const insertItem = this.db.prepare(
       'INSERT INTO revert_items (id, revert_run_id, execution_item_id, result, reason, code) VALUES (?, ?, ?, ?, ?, ?)',
     )
@@ -3174,15 +3135,7 @@ export class TaskService {
   }
 
   private requireTask(taskId: string): Task {
-    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as TaskRow | undefined
-    if (!row) throw new DomainError('E_TASK_NOT_FOUND', '任务不存在', { taskId })
-    return mapTaskRow(row)
-  }
-
-  private setStatus(taskId: string, status: string, startedAt: string | null): void {
-    this.db
-      .prepare('UPDATE tasks SET status = ?, started_at = COALESCE(started_at, ?) WHERE id = ?')
-      .run(status, startedAt, taskId)
+    return this.taskState.requireTask(taskId)
   }
 
   private countProposals(taskId: string): ProposalCounts {
@@ -3211,21 +3164,6 @@ export class TaskService {
 
 function emptyStats(): TaskStats {
   return { filesScanned: 0, proposalsTotal: 0, proposalsConfirmed: 0, executed: 0, failed: 0 }
-}
-
-function mapTaskRow(row: TaskRow): Task {
-  return {
-    id: row.id,
-    status: row.status as Task['status'],
-    rangeRoots: JSON.parse(row.range_roots) as ScopeItem[],
-    includeTypes: JSON.parse(row.include_types) as FileType[],
-    exclusions: JSON.parse(row.exclusions) as Exclusions,
-    protectedDirPolicy: row.protected_dir_policy as 'skip' | 'ask',
-    stats: JSON.parse(row.stats) as TaskStats,
-    createdAt: row.created_at,
-    startedAt: row.started_at,
-    finishedAt: row.finished_at,
-  }
 }
 
 function mapProposalRow(row: ProposalRow): Proposal {

@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const baselinePath = 'scripts/arch-baseline.json'
 const servicePath = 'src/domain/service.ts'
+const taskStatePath = 'src/domain/task-state.ts'
+const taskStateUpdateLimit = 7
 const supervisorPath = 'src/domain/model-supervisor.ts'
 const baselineKeys = ['serviceLines', 'taskUpdates', 'proposalUpdates', 'proposalWrites']
 const violations = []
@@ -79,6 +81,7 @@ function verify() {
   }
 
   const taskUpdates = []
+  const taskStateUpdates = []
   const proposalUpdates = []
   const proposalWrites = []
   let serviceLines
@@ -95,8 +98,11 @@ function verify() {
       }
     }
     for (const location of locate(text, path, taskUpdate)) {
-      taskUpdates.push(location)
-      if (path !== servicePath) violations.push(`${location} 只有 ${servicePath} 可以 UPDATE tasks SET`)
+      if (path === taskStatePath) taskStateUpdates.push(location)
+      else {
+        taskUpdates.push(location)
+        violations.push(`${location} 只有 ${taskStatePath} 可以 UPDATE tasks SET`)
+      }
     }
     proposalUpdates.push(...locate(text, path, proposalUpdate))
     proposalWrites.push(...locate(text, path, proposalWrite))
@@ -107,7 +113,8 @@ function verify() {
   else if (serviceLines > baseline.serviceLines) {
     violations.push(`${servicePath}:${baseline.serviceLines + 1} 文件共 ${serviceLines} 行，超过基线 ${baseline.serviceLines}`)
   }
-  checkBudget(taskUpdates, baseline.taskUpdates, 'UPDATE tasks SET')
+  checkBudget(taskUpdates, baseline.taskUpdates, 'UPDATE tasks SET（task-state.ts 之外）')
+  checkBudget(taskStateUpdates, taskStateUpdateLimit, 'UPDATE tasks SET（task-state.ts）')
   checkBudget(proposalUpdates, baseline.proposalUpdates, 'UPDATE proposals SET')
   checkBudget(proposalWrites, baseline.proposalWrites, 'proposals 写语句总数（INSERT + UPDATE + DELETE）')
 }
