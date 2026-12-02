@@ -134,6 +134,28 @@ paths:
                 $ref: '#/components/schemas/Task'
         '404':
           $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [tasks]
+      operationId: deleteTask
+      summary: 删除本次整理的建议与记录（FR-15、BR-01）
+      description: |
+        仅删除任务及关联数据库记录，不修改文件。扫描或执行中的任务返回 E_TASK_BUSY；
+        已有执行记录或事务日志的任务返回 E_TASK_STATE_INVALID。
+      responses:
+        '200':
+          description: 整理记录删除结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: boolean
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /v1/tasks/{taskId}/scan:
     parameters:

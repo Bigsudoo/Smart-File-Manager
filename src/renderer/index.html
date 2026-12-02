@@ -416,6 +416,7 @@
                 <button id="unconfirm-selected" class="btn btn-sm" type="button" disabled>取消确认</button>
                 <button id="retarget-selected" class="btn btn-sm" type="button" disabled>改目标…</button>
                 <button id="execute-confirmed" class="btn btn-sm btn-primary" type="button" disabled>执行已确认项</button>
+                <button id="delete-preview-task" class="btn btn-sm btn-danger" type="button" hidden>删除本次整理</button>
               </div>
               <p class="hint" style="margin: 8px 0 4px">勾选与确认只改数据库；执行前会再次确认（BR-01、NFR-U-06）。</p>
               <p id="preview-conflict-note" class="hint" style="margin: 0 0 8px; color: #b45309; font-weight: 600" hidden></p>
@@ -511,6 +512,7 @@
                 <span class="spacer"></span>
                 <button id="refresh-records" class="btn btn-sm" type="button">刷新</button>
               </div>
+              <p id="record-status" class="hint" role="status"></p>
               <div id="record-list"></div>
 
               <div id="record-detail" class="card" hidden style="margin-top: 14px">

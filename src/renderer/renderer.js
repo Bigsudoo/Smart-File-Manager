@@ -351,6 +351,25 @@ async function cancelScan() {
   }
 }
 
+function clearTaskPreview() {
+  state.taskId = null
+  state.taskStatus = null
+  state.lastExecutionId = null
+  state.proposalCursor = null
+  state.proposals = []
+  state.previewScopeRoots = []
+  state.counts = null
+  state.conflicts = []
+  state.selectionReady = false
+  state.selected.clear()
+  $('preview-groups').replaceChildren()
+  $('conflict-section').hidden = true
+  $('duplicate-section').hidden = true
+  $('preview-card').hidden = true
+  $('result-card').hidden = true
+  updateStepbar()
+}
+
 async function startScan() {
   if (state.scanning) return
   state.scanning = true
@@ -376,19 +395,7 @@ async function startScan() {
     if (job.status !== 'completed') {
       const cancelled = job.status === 'cancelled'
       setStatus(cancelled ? '扫描已取消：已生成的建议全部丢弃（未写物理层）' : `扫描结束：${describeScanStatus(job.status)}`)
-      if (cancelled) {
-        state.taskId = null
-        state.taskStatus = null
-        state.proposals = []
-        state.counts = null
-        state.conflicts = []
-        state.selected.clear()
-        $('preview-groups').replaceChildren()
-        $('conflict-section').hidden = true
-        $('preview-card').hidden = true
-        $('result-card').hidden = true
-        updateStepbar()
-      }
+      if (cancelled) clearTaskPreview()
       return
     }
     await loadPreview(task.id)
@@ -446,6 +453,8 @@ function updatePreviewToolbar() {
   }
   $('execute-confirmed').disabled =
     state.busy || confirmed === 0 || state.taskStatus !== 'ready' || unresolved > 0
+  $('delete-preview-task').hidden = state.taskStatus !== 'ready'
+  $('delete-preview-task').disabled = state.busy
   const canRevert =
     !state.busy &&
     state.lastExecutionId !== null &&
@@ -1582,8 +1591,41 @@ function renderRecords() {
     view.type = 'button'
     view.addEventListener('click', () => void openTaskDetail(task))
     actions.append(view)
+    if (['draft', 'authorized', 'ready', 'cancelled'].includes(task.status)) {
+      const remove = el('button', 'btn btn-sm btn-danger', '删除本次整理')
+      remove.type = 'button'
+      remove.addEventListener('click', () => void deleteTaskRecord(task.id, setRecordStatus))
+      actions.append(remove)
+    }
     row.append(info, actions)
     host.append(row)
+  }
+}
+
+function setRecordStatus(message) {
+  $('record-status').textContent = message
+}
+
+async function deleteTaskRecord(taskId, reportStatus) {
+  if (state.taskId === taskId && state.busy) return
+  const ok = await askConfirm({
+    title: '删除本次整理？',
+    lines: ['只删除本次扫描的建议与记录，不会删除任何文件。'],
+    okText: '删除整理记录',
+  })
+  if (!ok) return
+  try {
+    await invoke(`DELETE /v1/tasks/${taskId}`)
+    if (state.taskId === taskId) {
+      clearTaskPreview()
+      closeDrawer()
+    }
+    state.recordDetail = null
+    $('record-detail').hidden = true
+    showPage('records')
+    setRecordStatus('已删除本次整理记录')
+  } catch (error) {
+    reportStatus(`删除整理记录失败：${error.message}`)
   }
 }
 
@@ -1941,6 +1983,9 @@ $('refresh-preview').addEventListener('click', () => {
   if (state.taskId) void loadPreview(state.taskId).catch((error) => setStatus(`刷新失败：${error.message}`))
 })
 $('find-duplicates').addEventListener('click', () => void findDuplicates())
+$('delete-preview-task').addEventListener('click', () => {
+  if (state.taskId) void deleteTaskRecord(state.taskId, setStatus)
+})
 $('load-more').addEventListener('click', () => void loadMoreProposals())
 $('refresh-records').addEventListener('click', () => void loadRecords())
 
