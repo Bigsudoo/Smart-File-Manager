@@ -192,6 +192,7 @@ interface ScanJobState {
   stats: ScanJobStats
   control: ScanControl
   failure: string | null
+  degradation: string | null
   truncated: boolean
 }
 
@@ -423,6 +424,7 @@ export class TaskService {
       stats: { succeeded: 0, skipped: 0, failed: 0 },
       control: new ScanControl(),
       failure: null,
+      degradation: null,
       truncated: false,
     }
     this.scans.set(taskId, job)
@@ -493,7 +495,7 @@ export class TaskService {
       total: job.total,
       currentPath: job.currentPath,
       stats: { ...job.stats },
-      degradation: null,
+      degradation: job.degradation,
       truncated: job.truncated,
     }
   }
@@ -544,17 +546,20 @@ export class TaskService {
 
       // ADR-004：本机模型不可用时回退规则分类（E06）。
       let modelMap: Map<string, Classification> | null = null
+      const modelFailures = new Map<string, string>()
       if (this.modelEnabled()) {
         try {
           job.currentPath = '模型分类中…'
-          modelMap = await this.classifyWithModel(task, allFiles, job.control, snippets, (done, total) => {
+          modelMap = await this.classifyWithModel(task, allFiles, modelFailures, job.control, snippets, (done, total) => {
             job.total = total
             job.processed = done
             job.currentPath = `模型分类 ${done}/${total}`
           })
+          if (modelFailures.size > 0) job.degradation = `${modelFailures.size} 份文件的本地模型分类回退到规则，原因见分类依据`
         } catch (error) {
           // 取消/暂停触发的检查点异常必须继续上抛，不能被模型降级吞掉（FR-19）。
           if (error instanceof ScanAbortError) throw error
+          job.degradation = '本地模型分类未完成，已使用规则结果'
           modelMap = null
         } finally {
           job.currentPath = null
@@ -569,7 +574,7 @@ export class TaskService {
         await job.control.checkpoint()
         const batch = allFiles.slice(offset, offset + INSERT_BATCH)
         withTransaction(this.db, () => {
-          proposalsCreated += this.persistBatch(taskId, batch, modelMap ?? undefined, snippets)
+          proposalsCreated += this.persistBatch(taskId, batch, modelMap ?? undefined, snippets, modelFailures)
         })
         job.processed = Math.min(offset + batch.length, allFiles.length)
       }
@@ -730,6 +735,7 @@ export class TaskService {
     batch: ScannedFile[],
     modelMap?: Map<string, Classification>,
     snippets?: Map<string, SnippetResult>,
+    modelFailures?: Map<string, string>,
   ): number {
     const insertFile = this.db.prepare(
       `INSERT INTO files (id, task_id, abs_path, rel_path, size, mtime_ms, content_hash, file_type, parse_status)
@@ -770,6 +776,8 @@ export class TaskService {
       let finalDir = targetDir
       let finalTier = classification.confidenceTier
       let reason = classification.reason
+      const modelFailure = modelFailures?.get(file.absPath)
+      if (modelFailure) reason = `${modelFailure}，已回退规则；${reason}`
       if (parsed?.note && !reason.includes(parsed.note)) reason = `${reason}；${parsed.note}`
       try {
         assertWritableTarget(targetDir, scopeRoots, task.exclusions, this.policy)
@@ -2006,6 +2014,7 @@ export class TaskService {
   private async classifyWithModel(
     task: Task,
     files: ScannedFile[],
+    failures: Map<string, string>,
     control?: ScanControl,
     snippets?: Map<string, SnippetResult>,
     onProgress?: (done: number, total: number) => void,
@@ -2086,11 +2095,13 @@ export class TaskService {
 
     // ADR-004 §1.4：每批最多 20 项。
     const BATCH = 20
+    // 保持短文本批量吞吐，避免长片段挤占模型用于理解任务和输出编号的上下文。
+    const MAX_BATCH_TEXT = 2400
     // 并行批次数：本机服务可并行推理时，「几十份不确定文件」从串行等待降为 1~2 个批次耗时。
     const CONCURRENCY = 3
     const cacheHits = result.size
     let processed = 0
-    let stopped = false
+    let connectionLost = false
     const runBatch = async (batch: Array<{ file: ScannedFile; key: string; snippet: string }>): Promise<void> => {
       await control?.checkpoint()
       try {
@@ -2128,14 +2139,30 @@ export class TaskService {
           const fileName = basename(entry.file.absPath)
           const suggestion = numbered ? byIndex.get(index + 1)
             : byName.get(fileName)?.shift() ?? (positionalOnly ? suggestions[index] : undefined)
-          if (!suggestion) return
+          if (!suggestion) {
+            failures.set(entry.file.absPath, '本地模型未返回可对应的分类条目')
+            return
+          }
           const classification = toClassification(suggestion, entry.snippet)
           const accepted = await accept(entry.file, classification)
           if (accepted) this.writeModelCache(entry.key, accepted)
+          else failures.set(entry.file.absPath, '本地模型建议的目录未通过校验')
         }))
       } catch (error) {
         // 服务失联时停止排队，单批超时或输出错误继续处理其余候选（E06）。
-        if (error instanceof ModelRequestError && error.kind === 'network') stopped = true
+        if (error instanceof ScanAbortError) throw error
+        let reason = '本地模型请求失败'
+        if (error instanceof ModelRequestError) {
+          switch (error.kind) {
+            case 'network': connectionLost = true; reason = '本地模型服务连接失败'; break
+            case 'timeout': reason = '本地模型请求超时'; break
+            case 'http': reason = `本地模型服务返回 HTTP ${error.status}`; break
+            case 'output': reason = '本地模型返回的分类格式无效'; break
+          }
+        }
+        for (const { file } of batch) {
+          if (!result.has(file.absPath)) failures.set(file.absPath, reason)
+        }
       } finally {
         processed += batch.length
         onProgress?.(Math.min(cacheHits + processed, ambiguous.length), ambiguous.length)
@@ -2143,15 +2170,30 @@ export class TaskService {
     }
 
     const runBatches = async (entries: typeof pending) => {
+      const batches: Array<typeof pending> = []
+      let batch: typeof pending = []
+      let textLength = 0
+      for (const entry of entries) {
+        const length = entry.snippet.length + entry.file.relPath.length + basename(entry.file.absPath).length
+        if (batch.length === BATCH || (batch.length > 0 && textLength + length > MAX_BATCH_TEXT)) {
+          batches.push(batch)
+          batch = []
+          textLength = 0
+        }
+        batch.push(entry)
+        textLength += length
+      }
+      if (batch.length > 0) batches.push(batch)
       let next = 0
       const run = async () => {
-        while (!stopped && next < entries.length) {
-          const start = next
-          next += BATCH
-          await runBatch(entries.slice(start, start + BATCH))
+        while (!connectionLost && next < batches.length) {
+          await runBatch(batches[next++]!)
         }
       }
-      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.ceil(entries.length / BATCH)) }, run))
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, batches.length) }, run))
+      for (const { file } of batches.slice(next).flat()) {
+        failures.set(file.absPath, '本地模型服务连接失败，未发送分类请求')
+      }
     }
     onProgress?.(cacheHits, ambiguous.length)
     await runBatches(pending.filter((_, index) => !held.has(index) && !resolved.has(index)))

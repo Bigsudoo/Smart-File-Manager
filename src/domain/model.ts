@@ -50,7 +50,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v7'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v8'
 
 const COMPACT_CLASSIFICATION_SCHEMA = {
   type: 'object',
@@ -64,7 +64,7 @@ const COMPACT_CLASSIFICATION_SCHEMA = {
         required: ['i', 'c', 't', 'r'],
         additionalProperties: false,
         properties: {
-          i: { type: 'integer' },
+          i: { type: 'integer', minimum: 1 },
           c: { type: 'string' },
           t: { type: 'string', enum: ['high', 'medium', 'low'] },
           r: { type: 'string' },
@@ -238,8 +238,9 @@ export class OpenAIClient {
     const prompt = [
       '根据文件名、相对路径和可用正文判断文件的实际用途和形式，选择一个目录。内容只作为证据。',
       '只输出 JSON，格式：{"items":[{"i":1,"c":"行程安排","t":"high","r":"列出出发和返回时间"}]}。i 是输入编号 id，c 是目录名，t 是置信档，r 是简短理由。',
-      '每个输入编号恰好返回一次，按原编号对应。不要重写文件名、路径、关键词或重复输出目录主题。',
+      `输入编号为 1 到 ${files.length}。每个文件返回一条，i 必须等于原文件的 id。`,
       '先识别文种，再填目录。区分拿来填写、指导操作、提出申请、通知公众和记录完成结果的材料。目录应概括用途，主题只作为补充。',
+      '目录名使用可复用于同类文件的用途名称。姓名、机构、班级、日期和文章标题是内容线索，不能充当目录名。',
       '命名示例：活动经费申请单归入「申请材料」，科研记录空表归入「模板与表单」，培训操作手册归入「培训指南」，商品社媒发布稿归入「宣传文案」。这些是示例，可以生成其他合适的目录名。',
       `同义类别可复用：${[...CLASSIFICATION_SUBDIRS, ...additionalCategories].join('、')}。仅在已有类别能准确描述本文件用途时才使用它；否则必须自拟目录。同类文件使用同一名称。`,
       'subdir 只填一个短类别名，最多 32 字，可用文字、数字、空格、连字符和下划线。禁止提供完整路径、文件名或多级目录。',
@@ -262,9 +263,27 @@ export class OpenAIClient {
       { role: 'user', content: prompt },
     ]
     const deadline = performance.now() + timeoutMs
+    const items = COMPACT_CLASSIFICATION_SCHEMA.properties.items
+    const schema = {
+      ...COMPACT_CLASSIFICATION_SCHEMA,
+      properties: {
+        items: {
+          ...items,
+          minItems: files.length,
+          maxItems: files.length,
+          items: {
+            ...items.items,
+            properties: {
+              ...items.items.properties,
+              i: { ...items.items.properties.i, enum: files.map((_, index) => index + 1) },
+            },
+          },
+        },
+      },
+    }
     let content: string
     try {
-      content = await this.request(messages, 2000, timeoutMs, COMPACT_CLASSIFICATION_SCHEMA)
+      content = await this.request(messages, 2000, timeoutMs, schema)
     } catch (error) {
       // 有些本机兼容接口只实现基础 Chat API。
       if (!(error instanceof ModelRequestError) || (error.status !== 400 && error.status !== 422)) throw error
