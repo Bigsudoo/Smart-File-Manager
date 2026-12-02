@@ -28,7 +28,7 @@ beforeEach(async () => {
   policy = fakePolicy()
   service = new TaskService(db, policy)
 
-  await touch(scanRoot, '实验三.pdf', 'content-a')
+  await touch(scanRoot, '实验三-实验报告.pdf', 'content-a')
   await touch(scanRoot, '课件1.pptx', 'content-b')
   await touch(scanRoot, '随便.txt', 'content-c')
   await touch(scanRoot, '私密/证件.pdf', 'secret')
@@ -93,7 +93,7 @@ describe('scan', () => {
     assert.ok(job.stats.skipped > 0, '应有按类型/排除/保护跳过的计数')
 
     const names = service.listProposals(task.id).items.map((item) => item.fileName).sort()
-    assert.deepEqual(names, ['实验三.pdf', '随便.txt', '课件1.pptx'].sort())
+    assert.deepEqual(names, ['实验三-实验报告.pdf', '随便.txt', '课件1.pptx'].sort())
     assert.ok(!names.some((name) => name.includes('证件')))
     assert.ok(!names.some((name) => name.includes('main.py')))
   })
@@ -102,7 +102,7 @@ describe('scan', () => {
     const taskId = await scannedTask()
     const items = service.listProposals(taskId).items
     const byName = new Map(items.map((item) => [item.fileName, item]))
-    assert.equal(byName.get('实验三.pdf')?.confidenceTier, 'high')
+    assert.equal(byName.get('实验三-实验报告.pdf')?.confidenceTier, 'high')
     assert.equal(byName.get('课件1.pptx')?.confidenceTier, 'medium')
     assert.equal(byName.get('随便.txt')?.confidenceTier, 'low')
     assert.ok(byName.get('随便.txt')?.targetPath.includes('未归类'))
@@ -204,7 +204,7 @@ describe('执行（FR-09 / FR-10）', () => {
   it('只移动已确认的建议，任务转 completed，日志落 committed', async () => {
     const taskId = await scannedTask()
     const items = service.listProposals(taskId).items
-    const confirmed = items.find((item) => item.fileName === '实验三.pdf')!
+    const confirmed = items.find((item) => item.fileName === '实验三-实验报告.pdf')!
     const untouched = items.find((item) => item.fileName === '随便.txt')!
 
     service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [confirmed.id] }])
@@ -217,13 +217,13 @@ describe('执行（FR-09 / FR-10）', () => {
     const item = report.items[0]!
     assert.equal(typeof item.id, 'string')
     assert.equal(item.proposalId, confirmed.id)
-    assert.equal(item.fromPath, join(scanRoot, '实验三.pdf'))
-    assert.equal(item.toPath, join(scanRoot, '实验报告', '实验三.pdf'))
+    assert.equal(item.fromPath, join(scanRoot, '实验三-实验报告.pdf'))
+    assert.equal(item.toPath, join(scanRoot, '实验报告', '实验三-实验报告.pdf'))
 
     const after = await snapshotTree(scanRoot)
-    assert.equal(Object.keys(after).includes(join(scanRoot, '实验三.pdf')), false, '源文件应已移走')
+    assert.equal(Object.keys(after).includes(join(scanRoot, '实验三-实验报告.pdf')), false, '源文件应已移走')
     assert.equal(
-      Object.keys(after).includes(join(scanRoot, '实验报告', '实验三.pdf')),
+      Object.keys(after).includes(join(scanRoot, '实验报告', '实验三-实验报告.pdf')),
       true,
       '目标位置应存在文件',
     )

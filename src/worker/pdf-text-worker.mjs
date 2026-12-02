@@ -3,6 +3,7 @@ import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parentPort, workerData } from 'node:worker_threads'
+import { assessPdfText } from '../shared/text-extract.mjs'
 
 const bundled = fileURLToPath(new URL('../shared/pdfjs/', import.meta.url))
 const runtime = existsSync(join(bundled, 'legacy/build/pdf.mjs'))
@@ -40,19 +41,18 @@ async function readText() {
   try {
     const document = await loading.promise
     const last = Math.min(document.numPages, 4)
-    let snippet = ''
-    for (let pageNumber = 1; pageNumber <= last && snippet.length < 400; pageNumber += 1) {
+    let sample = ''
+    for (let pageNumber = 1; pageNumber <= last && sample.length < 400; pageNumber += 1) {
       const page = await document.getPage(pageNumber)
       const content = await page.getTextContent()
       for (const item of content.items) {
         if (typeof item.str !== 'string') continue
-        snippet = `${snippet} ${item.str}`.replace(/\s+/g, ' ').trim().slice(0, 400)
-        if (snippet.length === 400) break
+        sample = `${sample} ${item.str}`.slice(0, 400)
+        if (sample.length === 400) break
       }
       page.cleanup()
     }
-    if (/\p{L}{2}|\p{L}.*\p{L}/u.test(snippet)) return { snippet, note: null }
-    return { snippet: '', note: '抽查页面无可用文字层', needsOcr: true }
+    return assessPdfText(sample)
   } catch (error) {
     const reason = error?.name === 'PasswordException' ? '文档已加密' : '文档无法解码'
     return { snippet: '', note: `PDF 正文未解析（${reason}）` }

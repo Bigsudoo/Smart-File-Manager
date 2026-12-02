@@ -26,8 +26,8 @@ beforeEach(async () => {
   db = openDatabase(join(workDir, 'folio.db'))
   service = new TaskService(db, fakePolicy())
 
-  await touch(scanRoot, '实验一.pdf', 'exp-1')
-  await touch(scanRoot, '实验二.pdf', 'exp-2')
+  await touch(scanRoot, '实验一-实验报告.pdf', 'exp-1')
+  await touch(scanRoot, '实验二-实验报告.pdf', 'exp-2')
 })
 
 afterEach(async () => {
@@ -64,8 +64,8 @@ describe('撤销成功路径', () => {
     assert.equal(service.getTask(taskId).status, 'reverted')
 
     const after = await snapshotTree(scanRoot)
-    assert.ok(Object.keys(after).includes(join(scanRoot, '实验一.pdf')))
-    assert.ok(Object.keys(after).includes(join(scanRoot, '实验二.pdf')))
+    assert.ok(Object.keys(after).includes(join(scanRoot, '实验一-实验报告.pdf')))
+    assert.ok(Object.keys(after).includes(join(scanRoot, '实验二-实验报告.pdf')))
 
     // 事务类型由 prepare 行的 op 标识（rename / deleteSource 仍记录具体步骤）。
     const reverts = db
@@ -87,8 +87,8 @@ describe('撤销成功路径', () => {
 describe('BR-09：内容变化与占用', () => {
   it('执行后内容被修改：标 notRecoverable，文件不被覆盖', async () => {
     const { taskId, executionId } = await executeAll()
-    const target = join(scanRoot, '实验报告', '实验一.pdf')
-    await touch(scanRoot, '实验报告/实验一.pdf', 'USER-EDITED')
+    const target = join(scanRoot, '实验报告', '实验一-实验报告.pdf')
+    await touch(scanRoot, '实验报告/实验一-实验报告.pdf', 'USER-EDITED')
 
     const report = await service.revert(taskId, { executionId })
     const item = report.items[0]!
@@ -99,14 +99,14 @@ describe('BR-09：内容变化与占用', () => {
 
   it('原位置被占用：标 notRecoverable，不覆盖原位置文件', async () => {
     const { taskId, executionId } = await executeAll()
-    await touch(scanRoot, '实验一.pdf', 'OCCUPIED')
+    await touch(scanRoot, '实验一-实验报告.pdf', 'OCCUPIED')
 
     const report = await service.revert(taskId, { executionId })
     const blocked = report.items.find((item) => item.code === 'E_NAME_CONFLICT')
     assert.ok(blocked, '应存在因占用而无法恢复的项')
     assert.equal(blocked.result, 'notRecoverable')
 
-    const content = await (await import('node:fs/promises')).readFile(join(scanRoot, '实验一.pdf'), 'utf8')
+    const content = await (await import('node:fs/promises')).readFile(join(scanRoot, '实验一-实验报告.pdf'), 'utf8')
     assert.equal(content, 'OCCUPIED')
 
     // 另一个未受影响的文件仍应被撤销
@@ -137,7 +137,7 @@ describe('批次与窗口约束', () => {
 
   it('recoverableOnly 模式：不可恢复项标 skipped 而不是 notRecoverable', async () => {
     const { taskId, executionId } = await executeAll()
-    await touch(scanRoot, '实验报告/实验一.pdf', 'EDITED')
+    await touch(scanRoot, '实验报告/实验一-实验报告.pdf', 'EDITED')
 
     const report = await service.revert(taskId, { executionId, mode: 'recoverableOnly' })
     const skipped = report.items.find((item) => item.result === 'skipped')

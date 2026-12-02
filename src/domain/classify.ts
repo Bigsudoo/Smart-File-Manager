@@ -1,7 +1,7 @@
 /**
  * 分类器适配层（ADR-005：模型只做语义建议，确定性逻辑留在本地）。
  *
- * 规则实现使用文件名 + 正文片段关键词；云端 Provider 可用时由服务层覆盖。
+ * 规则使用文件名和正文片段。只有用途证据足够时才直接生成分类。
  * 无论规则还是模型，输出都只是建议层数据，目标路径仍要过本地路径校验，执行仍由执行器完成。
  *
  * 本文件另提供"零成本歧义判定"：同一份规则匹配结果既给出建议，也给出是否值得
@@ -32,14 +32,16 @@ interface Rule {
   /** 与文档类扩展名同时命中时提升为 high。 */
   documentOnly: boolean
   fileNameOnly?: boolean
+  /** 词本身只描述主题或泛称，完整的用途标题才可直接采用。 */
+  weakEvidence?: boolean
 }
 
 const RULES: Rule[] = [
-  { keyword: '实验', subdir: '实验报告', documentOnly: true },
-  { keyword: '报告', subdir: '报告', documentOnly: true },
+  { keyword: '实验', subdir: '实验报告', documentOnly: true, weakEvidence: true },
+  { keyword: '报告', subdir: '报告', documentOnly: true, weakEvidence: true },
   { keyword: '作业', subdir: '作业', documentOnly: true },
-  { keyword: '论文', subdir: '文献', documentOnly: true },
-  { keyword: '文献', subdir: '文献', documentOnly: true },
+  { keyword: '论文', subdir: '文献', documentOnly: true, weakEvidence: true },
+  { keyword: '文献', subdir: '文献', documentOnly: true, weakEvidence: true },
   { keyword: '课件', subdir: '课件', documentOnly: false },
   { keyword: 'ppt', subdir: '课件', documentOnly: false },
   { keyword: '笔记', subdir: '笔记', documentOnly: true },
@@ -53,7 +55,7 @@ const RULES: Rule[] = [
   { keyword: '报销凭证', subdir: '票据', documentOnly: true, fileNameOnly: true },
   { keyword: '课程讲义', subdir: '课件', documentOnly: true, fileNameOnly: true },
   { keyword: '读书摘录', subdir: '笔记', documentOnly: true, fileNameOnly: true },
-  { keyword: '题解', subdir: '作业', documentOnly: true, fileNameOnly: true },
+  { keyword: '题解', subdir: '作业', documentOnly: true, fileNameOnly: true, weakEvidence: true },
   { keyword: '习题', subdir: '作业', documentOnly: true, fileNameOnly: true },
   { keyword: '复习题', subdir: '作业', documentOnly: true, fileNameOnly: true },
   { keyword: '练习题', subdir: '作业', documentOnly: true, fileNameOnly: true },
@@ -76,7 +78,7 @@ export const CLASSIFICATION_SUBDIRS: ReadonlySet<string> = new Set([
 ])
 
 /** 歧义原因：交给模型复核的理由，必须可解释（BR-07、D-01）。 */
-export type AmbiguityReason = 'unmatched' | 'medium-confidence' | 'rule-conflict'
+export type AmbiguityReason = 'unmatched' | 'weak-purpose' | 'medium-confidence' | 'rule-conflict'
 
 /** 规则匹配分析：建议 + 解释 + 是否需要模型复核。 */
 export interface RuleMatchAnalysis {
@@ -91,11 +93,13 @@ interface MatchedRule {
   rule: Rule
   tier: ConfidenceTier
   source: string
+  supportsPurpose: boolean
 }
 
 function judge(file: ScannedFile, snippet: string, snippetNote: string | null): RuleMatchAnalysis {
   const baseName = file.absPath.split(/[\\/]/).pop() ?? file.absPath
   const loweredName = baseName.toLowerCase()
+  const title = loweredName.replace(/\.[^.]+$/, '').replace(/\s*[（(]\d+[）)]\s*$/u, '').trim()
   const loweredSnippet = snippet.toLowerCase()
   // 「实验报告」整体属于实验类，其中的「报告」不能作为第二个类别的证据。
   const nameWithoutExperimentReport = loweredName.replaceAll('实验报告', '')
@@ -120,10 +124,12 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
         ? 'high'
         : 'medium'
     const source = inSnippet ? (inName ? '文件名与正文' : '正文') : '文件名'
-    matched.push({ rule, tier, source })
+    const supportsPurpose = !rule.weakEvidence || (inName && title.endsWith(rule.subdir))
+    matched.push({ rule, tier, source, supportsPurpose })
   }
 
-  if (matched.length === 0 && isDocument &&
+  const first = matched.find((entry) => entry.supportsPurpose)
+  if (!first && isDocument &&
     /\bisbn\s*[-:]?\s*(?:\d[-\s]*){10,13}/iu.test(snippet) &&
     /出版社|出版发行|著者|作者|publisher|copyright/iu.test(snippet)) {
     return {
@@ -138,35 +144,35 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
     }
   }
 
-  if (matched.length === 0) {
-    const reason = snippet
-      ? '文件名与正文均未命中用途关键词，需人工确认'
-      : (snippetNote ?? '文件名未命中任何用途关键词，当前版本未解析正文，需人工确认')
+  const matchedSubdirs = [...new Set(matched.map((entry) => entry.rule.subdir))]
+  const matchedKeywords = matched.map((entry) => entry.rule.keyword)
+  if (!first) {
+    const reason = matchedKeywords.length > 0
+      ? `命中线索「${matchedKeywords.join('、')}」，尚不能确认文件用途，需复核`
+      : snippet ? '文件名与正文未提供明确用途，需复核'
+        : (snippetNote ?? '文件名未提供明确用途，需复核')
     return {
       classification: {
         subdir: UNCLASSIFIED,
         topic: null,
-        keywords: [],
+        keywords: matchedKeywords,
         snippet,
         confidenceTier: 'low',
         reason,
       },
-      matchedSubdirs: [],
-      matchedKeywords: [],
+      matchedSubdirs,
+      matchedKeywords,
       isAmbiguous: true,
-      ambiguityReasons: ['unmatched'],
+      ambiguityReasons: [matchedKeywords.length > 0 ? 'weak-purpose' : 'unmatched'],
     }
   }
 
-  // 保持原有优先级：规则表顺序即优先级，首个命中决定建议。
-  const first = matched[0]!
-  const matchedSubdirs = [...new Set(matched.map((entry) => entry.rule.subdir))]
   const classification: Classification = {
     subdir: first.rule.subdir,
     topic: first.rule.subdir,
     keywords: [first.rule.keyword],
     snippet,
-    confidenceTier: first.tier,
+    confidenceTier: matchedSubdirs.length > 1 && first.tier === 'high' ? 'medium' : first.tier,
     reason: `${first.source}包含「${first.rule.keyword}」，按用途归入「${first.rule.subdir}」${
       snippet === '' && snippetNote !== null ? `；${snippetNote}` : ''
     }`,
@@ -182,7 +188,7 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
   return {
     classification,
     matchedSubdirs,
-    matchedKeywords: matched.map((entry) => entry.rule.keyword),
+    matchedKeywords,
     isAmbiguous: reasons.length > 0,
     ambiguityReasons: reasons,
   }
@@ -197,9 +203,9 @@ export function analyzeRuleMatches(
   return judge(file, snippet, snippetNote)
 }
 
-/** 当前分类器：文件名 + 正文片段关键词规则；云端模型可用时由服务层覆盖。 */
+/** 本地规则分类器；证据不足时由服务层请求本机模型。 */
 export class RuleBasedAdapter implements ModelAdapter {
-  readonly name = 'rule-based-v2'
+  readonly name = 'rule-based-v3'
 
   classify(file: ScannedFile, snippet = '', snippetNote: string | null = null): Classification {
     return judge(file, snippet, snippetNote).classification
