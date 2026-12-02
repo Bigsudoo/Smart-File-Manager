@@ -294,6 +294,7 @@ function runInMigration(db: Database, fn: () => void, targetVersion: number): vo
 
 /** 在单个事务中执行；回调抛出异常时回滚。 */
 export function withTransaction<T>(db: Database, fn: () => T): T {
+  if (db.isTransaction) throw new DomainError('E_INTERNAL', '事务已在运行：写入函数不得自行开启事务')
   db.exec('BEGIN')
   try {
     const result = fn()

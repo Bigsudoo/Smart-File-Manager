@@ -3,7 +3,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { describeDurability, openDatabase, SCHEMA_VERSION } from '../src/domain/db.ts'
+import { describeDurability, openDatabase, SCHEMA_VERSION, withTransaction } from '../src/domain/db.ts'
 import { cleanup, makeTempDir } from './helpers.ts'
 
 describe('openDatabase', () => {
@@ -84,5 +84,54 @@ describe('openDatabase', () => {
     } finally {
       await cleanup(dir)
     }
+  })
+})
+
+describe('withTransaction', () => {
+  it('以 E_INTERNAL 拒绝嵌套调用，并且不执行内层回调', (t) => {
+    const db = openDatabase(':memory:')
+    t.after(() => db.close())
+
+    assert.throws(() => withTransaction(db, () => withTransaction(db, () => assert.fail('内层回调不应执行'))), {
+      code: 'E_INTERNAL',
+      message: '事务已在运行：写入函数不得自行开启事务',
+    })
+    assert.equal(db.isTransaction, false)
+  })
+
+  it('内层拒绝时外层保留控制权，回滚后外层写入不可见', (t) => {
+    const db = openDatabase(':memory:')
+    t.after(() => db.close())
+    db.exec('CREATE TABLE transaction_test (id INTEGER)')
+    const rollback = new Error('由外层决定回滚')
+
+    assert.throws(() => withTransaction(db, () => {
+      db.exec('INSERT INTO transaction_test VALUES (1)')
+      assert.throws(() => withTransaction(db, () => undefined), { code: 'E_INTERNAL' })
+      assert.equal(db.isTransaction, true)
+      assert.equal(db.prepare('SELECT id FROM transaction_test').get()?.id, 1)
+      throw rollback
+    }), rollback)
+    assert.equal(db.isTransaction, false)
+    assert.equal(db.prepare('SELECT id FROM transaction_test').get(), undefined)
+  })
+
+  it('单层事务正常提交和回滚', (t) => {
+    const db = openDatabase(':memory:')
+    t.after(() => db.close())
+    db.exec('CREATE TABLE transaction_test (id INTEGER)')
+
+    assert.equal(withTransaction(db, () => {
+      db.exec('INSERT INTO transaction_test VALUES (1)')
+      return db.isTransaction
+    }), true)
+    assert.equal(db.isTransaction, false)
+
+    assert.throws(() => withTransaction(db, () => {
+      db.exec('INSERT INTO transaction_test VALUES (2)')
+      throw new Error('回滚')
+    }), /回滚/)
+    assert.equal(db.isTransaction, false)
+    assert.deepEqual(db.prepare('SELECT id FROM transaction_test ORDER BY id').all().map(({ id }) => id), [1])
   })
 })
