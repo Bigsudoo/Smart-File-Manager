@@ -1,6 +1,6 @@
 {
   "name": "foliomind",
-  "version": "0.2.1-demo",
+  "version": "0.2.2-demo",
   "private": true,
   "description": "FolioMind - 本地优先的可控式语义文件整理工具",
   "type": "module",

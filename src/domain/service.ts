@@ -17,7 +17,7 @@ import { basename, dirname, extname, join, parse, resolve } from 'node:path'
 import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
-import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath } from './paths.ts'
+import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
 import {
   RuleBasedAdapter,
@@ -47,6 +47,7 @@ import {
   type ModelTestResult,
   type SecretStore,
 } from './model.ts'
+import { pickEmbeddingModel, planSemanticClassification, type SemanticExample, type SemanticPlan } from './semantic.ts'
 import { ScanAbortError, ScanControl, walkRoot } from './scan.ts'
 import { NodeFileOps, type FileOps } from './file-ops.ts'
 import { extractPdfOcr, extractPdfText, extractSnippet, OFFICE_MAX_BYTES, PDF_MAX_BYTES, type SnippetResult } from './content.ts'
@@ -262,6 +263,8 @@ export interface HealthSnapshot {
   }
 }
 
+type ClassificationClient = Pick<OpenAIClient, 'test' | 'classify' | 'listModels'> & Partial<Pick<OpenAIClient, 'embedTexts'>>
+
 export class TaskService {
   private readonly db: Database
   private readonly policy: ProtectedPolicy
@@ -273,7 +276,7 @@ export class TaskService {
     baseUrl: string
     model: string
     apiKey: string
-  }) => Pick<OpenAIClient, 'test' | 'classify' | 'listModels'>
+  }) => ClassificationClient
   /** FR-19：按任务保存扫描作业（内存态，不落库）。 */
   private readonly scans = new Map<string, ScanJobState>()
   private readonly journalNote = '执行与撤销均已接入（FR-09 ~ FR-12）；撤销窗口由设置项 undoWindowHours 控制'
@@ -284,7 +287,7 @@ export class TaskService {
     adapter?: ModelAdapter,
     ops?: FileOps,
     secrets?: SecretStore,
-    modelClientFactory?: (config: { baseUrl: string; model: string; apiKey: string }) => Pick<OpenAIClient, 'test' | 'classify' | 'listModels'>,
+    modelClientFactory?: (config: { baseUrl: string; model: string; apiKey: string }) => ClassificationClient,
   ) {
     this.db = db
     this.policy = policy
@@ -1938,6 +1941,67 @@ export class TaskService {
    *（≤100 个、20/批、片段 ≤800 字）→ 合并结果。
    * 模型失败只放弃本次新请求，缓存命中的结果继续有效（E06）。
    */
+  private async prepareSemanticPlan(
+    task: Task,
+    client: ClassificationClient,
+    entries: Array<{ file: ScannedFile; snippet: string }>,
+    control?: ScanControl,
+  ): Promise<SemanticPlan> {
+    const result: SemanticPlan = { matches: [], groups: [] }
+    const embedTexts = client.embedTexts?.bind(client)
+    if (!embedTexts) return result
+    const candidates = entries.flatMap(({ file, snippet }, index) => {
+      if (snippet.trim().length < 40) return []
+      return [{ index, kind: extname(file.absPath).toLowerCase(), text: `${basename(file.absPath)}\n${snippet}` }]
+    })
+    // 小批任务直接分类，避免额外加载向量模型。
+    if (candidates.length < 32) return result
+    try {
+      const model = pickEmbeddingModel(await client.listModels(1500))
+      if (!model) return result
+      const scopes = task.rangeRoots.map((scope) => scope.path)
+      const rows = this.db.prepare(
+        `SELECT f.abs_path, p.target_path, p.snippet FROM proposals p JOIN files f ON f.id = p.file_id
+         WHERE p.status = 'confirmed' AND length(p.snippet) >= 40 AND p.task_id <> ?
+         ORDER BY p.rowid DESC LIMIT 200`,
+      ).all(task.id) as Array<{ abs_path: string; target_path: string; snippet: string }>
+      const examples: SemanticExample[] = []
+      for (const row of rows) {
+        const scope = scopes.find((path) => isWithin(row.abs_path, path))
+        if (!scope) continue
+        const targetDir = dirname(row.target_path)
+        if (foldFilesystemPath(dirname(targetDir)) !== foldFilesystemPath(scope)) continue
+        try {
+          assertWritableTarget(row.abs_path, scopes, task.exclusions, this.policy)
+        } catch {
+          continue
+        }
+        const category = normalizeCategoryName(basename(targetDir))
+        if (!category || category === UNCLASSIFIED_GROUP) continue
+        examples.push({ category, kind: extname(row.abs_path).toLowerCase(), text: `${basename(row.abs_path)}\n${row.snippet}` })
+      }
+      const embed = async (items: Array<{ text: string }>) => {
+        const vectors: number[][] = []
+        for (let offset = 0; offset < items.length; offset += 32) {
+          await control?.checkpoint()
+          vectors.push(...await embedTexts(model, items.slice(offset, offset + 32).map((item) => item.text)))
+        }
+        return vectors
+      }
+      const exampleVectors = await embed(examples)
+      for (let offset = 0; offset < candidates.length; offset += 512) {
+        const window = candidates.slice(offset, offset + 512)
+        const vectors = await embed(window)
+        const plan = await planSemanticClassification(window, examples, [...vectors, ...exampleVectors])
+        result.matches.push(...plan.matches.map(({ index, category }) => ({ index: window[index]!.index, category })))
+        result.groups.push(...plan.groups.map((group) => group.map((index) => window[index]!.index)))
+      }
+    } catch (error) {
+      if (error instanceof ScanAbortError) throw error
+    }
+    return result
+  }
+
   private async classifyWithModel(
     task: Task,
     files: ScannedFile[],
@@ -2002,19 +2066,26 @@ export class TaskService {
     onProgress?.(result.size, ambiguous.length)
     if (pending.length === 0) return result
 
-    // ADR-004 §1.4：最多 20 条一批，尝试全部候选。
+    const client = this.modelClientFactory({ baseUrl: config.baseUrl, model: config.model, apiKey })
+    const semantic = await this.prepareSemanticPlan(task, client, pending, control)
+    const resolved = new Set<number>()
+    for (const { index, category } of semantic.matches) {
+      const entry = pending[index]!
+      const accepted = await accept(entry.file, {
+        subdir: category, topic: category, keywords: [], snippet: entry.snippet, confidenceTier: 'medium',
+        reason: '本地语义匹配到已确认的同类型文件，请复核',
+      })
+      if (accepted) resolved.add(index)
+    }
+    const held = new Set(semantic.groups.flatMap((group) => group.slice(2)))
+
+    // ADR-004 §1.4：每批最多 20 项。
     const BATCH = 20
     // 并行批次数：本机服务可并行推理时，「几十份不确定文件」从串行等待降为 1~2 个批次耗时。
     const CONCURRENCY = 3
-    const batches: Array<Array<{ file: ScannedFile; key: string; snippet: string }>> = []
-    for (let offset = 0; offset < pending.length; offset += BATCH) batches.push(pending.slice(offset, offset + BATCH))
-
-    const client = this.modelClientFactory({ baseUrl: config.baseUrl, model: config.model, apiKey })
     const cacheHits = result.size
     let processed = 0
     let stopped = false
-    let next = 0
-
     const runBatch = async (batch: Array<{ file: ScannedFile; key: string; snippet: string }>): Promise<void> => {
       await control?.checkpoint()
       try {
@@ -2028,23 +2099,30 @@ export class TaskService {
           undefined,
           [...additionalCategories.values()].slice(-30),
         )
-        // 按 fileName 回填：模型偶尔漏项或换序时，只让受影响的那条回退规则，而不是整批作废。
-        // 条目字段已在 parseSuggestions 里逐项校验（BR-07），这里只做对齐。
+        // 优先按短编号回填，兼容旧模型的文件名和完整位置回退。
         if (suggestions.length > batch.length) {
           throw new ModelRequestError('模型返回的条目数多于请求', 'output')
         }
         const byName = new Map<string, ModelSuggestion[]>()
+        const byIndex = new Map<number, ModelSuggestion | null>()
         for (const suggestion of suggestions) {
+          if (suggestion.fileIndex !== undefined) {
+            if (suggestion.fileIndex >= 1 && suggestion.fileIndex <= batch.length) {
+              byIndex.set(suggestion.fileIndex, byIndex.has(suggestion.fileIndex) ? null : suggestion)
+            }
+            continue
+          }
           if (!suggestion.fileName) continue
           const queue = byName.get(suggestion.fileName) ?? []
           queue.push(suggestion)
           byName.set(suggestion.fileName, queue)
         }
-        const positionalOnly = byName.size === 0 && suggestions.length === batch.length
+        const numbered = suggestions.some((item) => item.fileIndex !== undefined)
+        const positionalOnly = !numbered && byName.size === 0 && suggestions.length === batch.length
         await Promise.all(batch.map(async (entry, index) => {
           const fileName = basename(entry.file.absPath)
-          const matched = byName.get(fileName)?.shift()
-          const suggestion = matched ?? (positionalOnly ? suggestions[index] : undefined)
+          const suggestion = numbered ? byIndex.get(index + 1)
+            : byName.get(fileName)?.shift() ?? (positionalOnly ? suggestions[index] : undefined)
           if (!suggestion) return
           const classification = toClassification(suggestion, entry.snippet)
           const accepted = await accept(entry.file, classification)
@@ -2059,21 +2137,39 @@ export class TaskService {
       }
     }
 
-    const workerCount = Math.min(CONCURRENCY, batches.length)
-    const workers: Array<Promise<void>> = []
-    for (let index = 0; index < workerCount; index += 1) {
-      workers.push(
-        (async () => {
-          while (!stopped) {
-            const current = next
-            next += 1
-            if (current >= batches.length) return
-            await runBatch(batches[current]!)
-          }
-        })(),
-      )
+    const runBatches = async (entries: typeof pending) => {
+      let next = 0
+      const run = async () => {
+        while (!stopped && next < entries.length) {
+          const start = next
+          next += BATCH
+          await runBatch(entries.slice(start, start + BATCH))
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.ceil(entries.length / BATCH)) }, run))
     }
-    await Promise.all(workers)
+    onProgress?.(cacheHits, ambiguous.length)
+    await runBatches(pending.filter((_, index) => !held.has(index) && !resolved.has(index)))
+
+    const remaining: typeof pending = []
+    for (const [first, second, ...members] of semantic.groups) {
+      await control?.checkpoint()
+      const one = result.get(pending[first!]!.file.absPath)
+      const two = result.get(pending[second!]!.file.absPath)
+      const agreement = one && two && one.subdir === two.subdir && one.subdir !== UNCLASSIFIED_GROUP &&
+        one.confidenceTier !== 'low' && two.confidenceTier !== 'low'
+      for (const index of members) {
+        const entry = pending[index]!
+        const accepted = agreement && await accept(entry.file, {
+          subdir: one.subdir, topic: one.subdir, keywords: [], snippet: entry.snippet, confidenceTier: 'medium',
+          reason: '本地语义分组，两份代表文件分类一致，请复核',
+        })
+        if (accepted) processed += 1
+        else remaining.push(entry)
+      }
+    }
+    if (held.size > 0) onProgress?.(Math.min(cacheHits + processed, ambiguous.length), ambiguous.length)
+    await runBatches(remaining)
 
     this.pruneModelCache()
     return result

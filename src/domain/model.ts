@@ -50,7 +50,29 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v5'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v6'
+
+const COMPACT_CLASSIFICATION_SCHEMA = {
+  type: 'object',
+  required: ['items'],
+  additionalProperties: false,
+  properties: {
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['i', 'c', 't', 'r'],
+        additionalProperties: false,
+        properties: {
+          i: { type: 'integer' },
+          c: { type: 'string' },
+          t: { type: 'string', enum: ['high', 'medium', 'low'] },
+          r: { type: 'string' },
+        },
+      },
+    },
+  },
+}
 
 /** 发送给模型的单条文件信息：文件名、相对路径与最多 800 字正文片段（BR-08 预览可核对）。 */
 export interface ModelFilePayload {
@@ -61,6 +83,8 @@ export interface ModelFilePayload {
 }
 
 export interface ModelSuggestion {
+  /** 请求内从 1 开始的文件编号。 */
+  fileIndex?: number
   /** 模型回显的文件名：用于按文件名回填，容忍漏项与换序；缺失时为 null。 */
   fileName?: string | null
   subdir: string
@@ -213,7 +237,8 @@ export class OpenAIClient {
     if (files.length === 0) return []
     const prompt = [
       '你是文件整理助手。根据文件名、相对路径与正文片段（可能为空，PDF 常为空）判断文件应归入哪个用途子目录。',
-      '只输出 JSON，格式：{"items":[{"fileName":"...","subdir":"实验报告","topic":"实验报告","keywords":["实验"],"confidenceTier":"high","reason":"..."}]}',
+      '只输出 JSON，格式：{"items":[{"i":1,"c":"实验报告","t":"high","r":"实验步骤与结论"}]}。i 是输入编号 id，c 是目录名，t 是置信档，r 是简短理由。',
+      '每个输入编号恰好返回一次，按原编号对应。不要重写文件名、路径、关键词或重复输出目录主题。',
       `优先复用合适的已有类别：${[...CLASSIFICATION_SUBDIRS, ...additionalCategories].join('、')}。`,
       '已有类别不合适时，可以根据文件用途建议新的目录名，例如「公示与通知」。同类文件使用同一名称。',
       'subdir 只填一个短类别名，最多 32 字，可用文字、数字、空格、连字符和下划线。禁止提供完整路径、文件名或多级目录。',
@@ -228,10 +253,11 @@ export class OpenAIClient {
       '- 笔记/复习/总结 → 笔记',
       '- 报告/汇报/调研 → 报告',
       '- 文件名、路径和片段都缺乏用途线索时才用未归类；缺少正文片段不能作为一律未归类的理由。',
-      'confidenceTier 只能是 high / medium / low。reason 用不超过 20 字的中文说明，不得编造正文内容。',
+      '置信档只能用 high / medium / low。理由最多 12 字，片段为空时不得声称看过正文。',
       '输入：',
       JSON.stringify(
-        files.map((file) => ({
+        files.map((file, index) => ({
+          id: index + 1,
           fileName: file.fileName,
           relPath: file.relPath,
           fileType: file.fileType,
@@ -240,21 +266,64 @@ export class OpenAIClient {
       ),
     ].join('\n')
 
-    const content = await this.request(
-      [
-        { role: 'system', content: '你只输出 JSON，不输出解释。' },
-        { role: 'user', content: prompt },
-      ],
-      2000,
-      timeoutMs,
-    )
+    const messages = [
+      { role: 'system', content: '你只输出 JSON，不输出解释。' },
+      { role: 'user', content: prompt },
+    ]
+    const deadline = performance.now() + timeoutMs
+    let content: string
+    try {
+      content = await this.request(messages, 2000, timeoutMs, COMPACT_CLASSIFICATION_SCHEMA)
+    } catch (error) {
+      // 有些本机兼容接口只实现基础 Chat API。
+      if (!(error instanceof ModelRequestError) || (error.status !== 400 && error.status !== 422)) throw error
+      const remaining = Math.floor(deadline - performance.now())
+      if (remaining <= 0) throw new ModelRequestError('模型请求超时', 'timeout')
+      content = await this.request(messages, 2000, remaining)
+    }
     return parseSuggestions(content)
+  }
+
+  async embedTexts(model: string, input: string[], timeoutMs = 20_000): Promise<number[][]> {
+    if (!isLocalUrl(this.config.baseUrl) || isCloudModelName(model)) {
+      throw new ModelRequestError('向量模型必须在本机运行', 'config')
+    }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const base = this.config.baseUrl.replace(/\/+$/, '')
+      const response = await this.fetchImpl(`${base}/embeddings`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.config.apiKey}` },
+        body: JSON.stringify({ model, input }),
+        signal: controller.signal,
+      })
+      if (!response.ok) throw new ModelRequestError(`本机向量服务返回 HTTP ${response.status}`, 'http', response.status)
+      const body = await response.json() as { data?: Array<{ index?: unknown; embedding?: unknown }> }
+      if (!Array.isArray(body?.data) || body.data.length !== input.length) throw new ModelRequestError('向量数量不匹配', 'output')
+      const result: number[][] = []
+      for (const row of body.data) {
+        const index = row?.index
+        const vector = row?.embedding
+        if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= input.length ||
+          result[index] || !Array.isArray(vector) || vector.length === 0 || vector.length > 4096 ||
+          !vector.every((value: unknown) => typeof value === 'number' && Number.isFinite(value))) {
+          throw new ModelRequestError('本机向量输出不合法', 'output')
+        }
+        result[index] = vector
+      }
+      return result
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   private async request(
     messages: Array<{ role: string; content: string }>,
     maxTokens: number,
     timeoutMs: number,
+    schema?: typeof COMPACT_CLASSIFICATION_SCHEMA,
   ): Promise<string> {
     const base = this.config.baseUrl.replace(/\/+$/, '')
     const controller = new AbortController()
@@ -267,7 +336,10 @@ export class OpenAIClient {
           'content-type': 'application/json',
           authorization: `Bearer ${this.config.apiKey}`,
         },
-        body: JSON.stringify({ model: this.config.model, messages, max_tokens: maxTokens, temperature: 0 }),
+        body: JSON.stringify({
+          model: this.config.model, messages, max_tokens: maxTokens, temperature: 0,
+          ...(schema ? { response_format: { type: 'json_schema', json_schema: { name: 'classification', strict: true, schema } } } : {}),
+        }),
         signal: controller.signal,
       })
       if (!response.ok) {
@@ -322,7 +394,16 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
 
   for (const raw of items) {
     if (typeof raw !== 'object' || raw === null) throw new ModelRequestError('模型输出项不是对象', 'output')
-    const item = raw as Record<string, unknown>
+    if (Array.isArray(raw) && raw.length !== 4) throw new ModelRequestError('模型条目字段数量非法', 'output')
+    const fields = raw as Record<string, unknown>
+    const compact = Array.isArray(raw) || Object.hasOwn(fields, 'i')
+    const item = (Array.isArray(raw)
+      ? { fileIndex: raw[0], subdir: raw[1], confidenceTier: raw[2], reason: raw[3] }
+      : compact ? { fileIndex: fields.i, subdir: fields.c, confidenceTier: fields.t, reason: fields.r } : fields) as Record<string, unknown>
+    const fileIndex = item.fileIndex
+    if (fileIndex !== undefined && (typeof fileIndex !== 'number' || !Number.isSafeInteger(fileIndex) || fileIndex < 1)) {
+      throw new ModelRequestError('模型回显文件编号非法', 'output')
+    }
     const subdir = normalizeCategoryName(item.subdir)
     if (subdir === null) throw new ModelRequestError('模型给出的类别名不符合单级目录规则', 'output')
     const tier = typeof item.confidenceTier === 'string' ? item.confidenceTier : ''
@@ -331,9 +412,13 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
       ? item.keywords.filter((value): value is string => typeof value === 'string').slice(0, 8)
       : []
     const reason = typeof item.reason === 'string' ? item.reason.trim().slice(0, 200) : ''
-    const topic = typeof item.topic === 'string' && item.topic.trim() !== '' ? item.topic.trim().slice(0, 60) : null
+    const topic = compact ? subdir
+      : typeof item.topic === 'string' && item.topic.trim() !== '' ? item.topic.trim().slice(0, 60) : null
     const fileName = typeof item.fileName === 'string' && item.fileName.trim() !== '' ? item.fileName.trim() : null
-    suggestions.push({ fileName, subdir, topic, keywords, confidenceTier: tier as ConfidenceTier, reason })
+    suggestions.push({
+      ...(fileIndex === undefined ? {} : { fileIndex }),
+      fileName, subdir, topic, keywords, confidenceTier: tier as ConfidenceTier, reason,
+    })
   }
   return suggestions
 }

@@ -7,7 +7,7 @@
  *
  * 验证：以 FOLIOMIND_SMOKE=1 启动打包后的 exe，检查启动日志里的 smoke health。
  *
- * 用法：node scripts/build-release.mjs
+ * 用法：node scripts/build-release.mjs [--name=FolioMind-<标识>-win32-x64]
  */
 
 import { spawnSync } from 'node:child_process'
@@ -19,7 +19,10 @@ import { fileURLToPath } from 'node:url'
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const electronDist = join(projectRoot, 'node_modules', 'electron', 'dist')
 const releaseRoot = join(projectRoot, 'release')
-const appName = 'FolioMind-uac-win32-x64'
+const appName = process.argv.find((argument) => argument.startsWith('--name='))?.slice(7) ?? 'FolioMind-uac-win32-x64'
+if (!/^FolioMind-[A-Za-z0-9.-]{1,64}-win32-x64$/.test(appName)) {
+  throw new Error('发布目录名须为 FolioMind-<标识>-win32-x64')
+}
 const outDir = join(releaseRoot, appName)
 const zipPath = join(releaseRoot, `${appName}.zip`)
 const smokeLog = join(releaseRoot, 'smoke.log')
@@ -30,15 +33,15 @@ function run(command, args, options = {}) {
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} 失败（exit ${result.status}）`)
 }
 
-/** Windows 上 pnpm 是 .cmd：Node 不允许直接 spawn，必须经 shell。 */
-function runPnpm(args) {
-  const result = spawnSync(`pnpm ${args.join(' ')}`, {
+/** 使用已安装的依赖构建，避免打包时重新解析依赖。 */
+function buildApp() {
+  const result = spawnSync('npm run build', {
     stdio: 'inherit',
     cwd: projectRoot,
     shell: true,
   })
   if (result.error) throw result.error
-  if (result.status !== 0) throw new Error(`pnpm ${args.join(' ')} 失败（exit ${result.status}）`)
+  if (result.status !== 0) throw new Error(`npm run build 失败（exit ${result.status}）`)
 }
 
 /** C# 启动器源码：双击 FolioMind.exe 时带参数拉起 FolioMind-core.exe。String.raw 保留 \" 转义。 */
@@ -117,7 +120,7 @@ async function main() {
   }
 
   console.log('1/5 构建项目…')
-  runPnpm(['build'])
+  buildApp()
 
   console.log('2/5 复制 Electron 运行时…')
   await mkdir(releaseRoot, { recursive: true })
@@ -186,11 +189,12 @@ async function main() {
 
   const readme = join(outDir, '运行说明.txt')
   const readmeBody = [
-    'FolioMind Demo 运行说明',
+    `FolioMind ${rootPackage.version} 运行说明`,
     '',
     '1. 双击「FolioMind.exe」，在 Windows UAC 中批准后启动，取消则结束本次启动。',
     '2. 保留整个解压目录，启动器需要同目录的 FolioMind-core.exe 和运行时文件。',
     '3. 数据与日志保存在程序目录下的 userdata 文件夹，启动日志为 userdata\\startup.log。',
+    '4. 本地模型模式会检测同一服务上的已安装向量模型。使用 Ollama 时可运行 ollama pull qwen3-embedding:0.6b 启用该能力。',
     '',
   ].join('\r\n')
   await writeFile(readme, `\uFEFF${readmeBody}`, 'utf8')
