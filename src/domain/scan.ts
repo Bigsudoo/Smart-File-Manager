@@ -14,7 +14,7 @@ import { open, readdir } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { DomainError } from './errors.ts'
-import { matchesExclusion } from './paths.ts'
+import { foldPath, matchesExclusion } from './paths.ts'
 import { classifyFileType, detectProjectRoot, isHardProtected, type ProtectedPolicy } from './policy.ts'
 import type { Exclusions, FileType, ScannedFile } from './types.ts'
 
@@ -24,6 +24,8 @@ export interface WalkOptions {
   policy: ProtectedPolicy
   /** 是否把项目根整体跳过（BR-25 默认 skip）。 */
   skipProjectRoots?: boolean
+  /** 已分类目录仅跳过扫描，仍可作为整理目标。 */
+  skipDirs?: readonly string[]
   /** 单次扫描的文件上限，防止误选大目录时失控。 */
   maxFiles?: number
   /** 协作式检查点：每处理若干项调用一次，用于暂停 / 取消（FR-19）。 */
@@ -39,6 +41,7 @@ export interface WalkStats {
   filesSkippedByExclusion: number
   dirsSkippedProtected: number
   dirsSkippedProject: number
+  dirsSkippedCategory: number
   symlinksSkipped: number
   unreadableDirs: number
   truncated: boolean
@@ -57,6 +60,7 @@ function emptyStats(): WalkStats {
     filesSkippedByExclusion: 0,
     dirsSkippedProtected: 0,
     dirsSkippedProject: 0,
+    dirsSkippedCategory: 0,
     symlinksSkipped: 0,
     unreadableDirs: 0,
     truncated: false,
@@ -133,7 +137,7 @@ async function readEntries(dir: string): Promise<Dirent[] | null> {
 /**
  * 递归枚举单个授权根下的文件。
  *
- * 显式跳过：符号链接（不跟随）、受保护目录、排除项、项目根（默认）。
+ * 显式跳过：符号链接、受保护目录、排除项、已分类目录和项目根（默认）。
  */
 export async function walkRoot(root: string, options: WalkOptions): Promise<WalkResult> {
   const policy = options.policy
@@ -148,6 +152,7 @@ export async function walkRoot(root: string, options: WalkOptions): Promise<Walk
   const stats = emptyStats()
   const maxFiles = options.maxFiles ?? 5000
   const skipProjects = options.skipProjectRoots !== false
+  const categoryRoots = new Set(options.skipDirs?.map(foldPath))
 
   const stack: string[] = [base]
   while (stack.length > 0) {
@@ -158,6 +163,10 @@ export async function walkRoot(root: string, options: WalkOptions): Promise<Walk
       continue
     }
     if (matchesExclusion(dir, options.exclusions)) {
+      continue
+    }
+    if (dir !== base && categoryRoots.size > 0 && categoryRoots.has(foldPath(dir))) {
+      stats.dirsSkippedCategory += 1
       continue
     }
     if (skipProjects && dir !== base) {

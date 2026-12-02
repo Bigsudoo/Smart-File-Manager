@@ -1313,7 +1313,7 @@ components:
         degradation:
           type: string
           nullable: true
-          description: 模型不可用时的降级说明（E06）
+          description: 模型降级（E06）、目录分组回退及本次跳过已分类目录的说明。
         truncated:
           type: boolean
           description: 是否因达到单任务 10 万文件上限而截断（D-04）

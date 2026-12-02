@@ -19,6 +19,7 @@ import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
+import { deriveCategoryRoots, pickScopeRoot } from './category-roots.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
 import {
@@ -508,6 +509,8 @@ export class TaskService {
       const task = this.requireTask(taskId)
       const allFiles: ScannedFile[] = []
       let skipped = 0
+      let categoryDirs = 0
+      const skipDirs = deriveCategoryRoots(this.db, task.rangeRoots.map((scope) => scope.path), task.exclusions)
 
       for (const scope of task.rangeRoots) {
         const result = await walkRoot(scope.path, {
@@ -515,6 +518,7 @@ export class TaskService {
           exclusions: task.exclusions,
           policy: this.policy,
           skipProjectRoots: task.protectedDirPolicy === 'skip',
+          skipDirs,
           // D-04：单任务扫描上限 10 万，超过部分会被标记 truncated（不静默丢目录）。
           maxFiles: 100_000,
           checkpoint: () => job.control.checkpoint(),
@@ -525,12 +529,9 @@ export class TaskService {
         })
         allFiles.push(...result.files)
         if (result.stats.truncated) job.truncated = true
-        skipped +=
-          result.stats.filesSkippedByType +
-          result.stats.filesSkippedByExclusion +
-          result.stats.symlinksSkipped +
-          result.stats.dirsSkippedProtected +
-          result.stats.dirsSkippedProject
+        categoryDirs += result.stats.dirsSkippedCategory
+        skipped += result.stats.filesSkippedByType + result.stats.filesSkippedByExclusion + result.stats.symlinksSkipped
+        skipped += result.stats.dirsSkippedProtected + result.stats.dirsSkippedProject
         job.stats.failed += result.stats.unreadableDirs
         this.db
           .prepare('UPDATE scope_items SET file_count = ? WHERE task_id = ? AND path = ?')
@@ -538,7 +539,7 @@ export class TaskService {
       }
 
       job.stats.succeeded = allFiles.length
-      job.stats.skipped = skipped
+      job.stats.skipped = skipped + categoryDirs
       const snippets = await this.collectScanSnippets(task, allFiles, job)
 
       job.phase = 'classifying'
@@ -579,6 +580,9 @@ export class TaskService {
         if (treeNote) job.degradation = job.degradation ? `${job.degradation}；${treeNote}` : treeNote
       }
 
+      if (categoryDirs > 0) {
+        job.degradation = [job.degradation, `已跳过 ${categoryDirs} 个已分类目录`].filter(Boolean).join('；')
+      }
       job.phase = 'finalizing'
       job.currentPath = null
       job.total = allFiles.length
@@ -777,7 +781,7 @@ export class TaskService {
       const parsed = snippets?.get(file.absPath)
       const classification =
         modelMap?.get(file.absPath) ?? this.adapter.classify(file, parsed?.snippet ?? '', parsed?.note ?? null)
-      const scopeRoot = this.pickScopeRoot(file.absPath, scopeRoots)
+      const scopeRoot = pickScopeRoot(file.absPath, scopeRoots)
       const targetDir = resolveTargetPath(scopeRoot, classification)
       const placementKey = foldFilesystemPath(targetDir)
       const placement = categoryTree?.placements.get(placementKey)
@@ -838,15 +842,6 @@ export class TaskService {
     }
 
     return created
-  }
-
-  private pickScopeRoot(absPath: string, scopes: readonly string[]): string {
-    const lowered = absPath.toLowerCase()
-    const hit = scopes.find((scope) => {
-      const folded = scope.toLowerCase().replace(/[\\/]+$/, '')
-      return lowered === folded || lowered.startsWith(`${folded}\\`) || lowered.startsWith(`${folded}/`)
-    })
-    return hit ?? scopes[0] ?? parse(absPath).root
   }
 
   /** FR-07：读取建议（目录树视图与主题聚合视图返回同一批数据）。 */
@@ -2050,7 +2045,7 @@ export class TaskService {
     const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
       const category = normalizeCategoryName(classification.subdir)
       if (!category) return null
-      const root = this.pickScopeRoot(file.absPath, scopes)
+      const root = pickScopeRoot(file.absPath, scopes)
       const target = join(root, category)
       const key = foldFilesystemPath(target)
       let check = directoryChecks.get(key)
@@ -2265,7 +2260,7 @@ export class TaskService {
       const { subdir } = classification
       if (subdir === UNCLASSIFIED_GROUP || normalizeCategoryName(subdir) !== subdir) continue
       const categoryKey = process.platform === 'win32' ? subdir.toLowerCase() : subdir
-      const root = this.pickScopeRoot(file.absPath, scopes)
+      const root = pickScopeRoot(file.absPath, scopes)
       const summary = byCategory.get(categoryKey) ?? { subdir, count: 0, roots: new Map<string, number>() }
       summary.count += 1
       summary.roots.set(root, (summary.roots.get(root) ?? 0) + 1)
