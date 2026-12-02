@@ -273,11 +273,18 @@ type ClassificationClient = Pick<OpenAIClient, 'test' | 'classify' | 'listModels
 interface CategoryPlacement {
   targetDir: string
   topic: string
+  compacted?: boolean
 }
 
 interface CategoryTree {
   placements: Map<string, CategoryPlacement>
   incomplete: boolean
+}
+
+interface CategoryLeaf {
+  name: string
+  count: number
+  sourceKeys: string[]
 }
 
 export class TaskService {
@@ -807,7 +814,10 @@ export class TaskService {
       let finalTier = placement && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
       let topic = placement?.topic ?? classification.topic
       let reason = classification.reason
-      if (placement) reason = `${reason}；本地模型归纳的目录层级，待用户确认`
+      if (placement) {
+        const note = placement.compacted ? '相近的小类已合并，待用户确认' : '本地模型归纳的目录层级，待用户确认'
+        reason = `${reason}；${note}`
+      }
       const modelFailure = modelFailures?.get(file.absPath)
       if (modelFailure) reason = `${modelFailure}，已回退规则；${reason}`
       if (parsed?.note && !reason.includes(parsed.note)) reason = `${reason}；${parsed.note}`
@@ -2272,7 +2282,7 @@ export class TaskService {
     if (!client.groupCategories) return tree
 
     const scopes = task.rangeRoots.map((scope) => scope.path)
-    const byCategory = new Map<string, CategorySummary & { roots: Set<string> }>()
+    const byCategory = new Map<string, CategorySummary & { roots: Map<string, number> }>()
     for (let index = 0; index < files.length; index += 1) {
       if (index % INSERT_BATCH === 0) {
         await yieldToMain()
@@ -2284,9 +2294,10 @@ export class TaskService {
       const { subdir } = classification
       if (subdir === UNCLASSIFIED_GROUP || normalizeCategoryName(subdir) !== subdir) continue
       const categoryKey = process.platform === 'win32' ? subdir.toLowerCase() : subdir
-      const summary = byCategory.get(categoryKey) ?? { subdir, count: 0, roots: new Set<string>() }
+      const root = this.pickScopeRoot(file.absPath, scopes)
+      const summary = byCategory.get(categoryKey) ?? { subdir, count: 0, roots: new Map<string, number>() }
       summary.count += 1
-      summary.roots.add(this.pickScopeRoot(file.absPath, scopes))
+      summary.roots.set(root, (summary.roots.get(root) ?? 0) + 1)
       byCategory.set(categoryKey, summary)
     }
 
@@ -2294,6 +2305,7 @@ export class TaskService {
     if (categories.length < 2) return tree
     const topics = new Map<string, string>()
     const checkedDirs = new Map<string, Promise<boolean>>()
+    const leavesByParent = new Map<string, Map<string, CategoryLeaf>>()
     const pageSize = 20
     for (let offset = 0; offset < categories.length; offset += pageSize) {
       await control.checkpoint()
@@ -2347,10 +2359,11 @@ export class TaskService {
         const topicKey = process.platform === 'win32' ? topic.toLowerCase() : topic
         const canonicalTopic = topics.get(topicKey) ?? topic
         const leafKey = process.platform === 'win32' ? subdir.toLowerCase() : subdir
-        const sourceKey = process.platform === 'win32' ? source.subdir.toLowerCase() : source.subdir
-        const leaf = leafKey !== topicKey ? subdir : sourceKey !== topicKey ? source.subdir : null
-        for (const root of source.roots) {
-          const targetDir = leaf === null ? join(root, canonicalTopic) : join(root, canonicalTopic, leaf)
+        const sourceNameKey = process.platform === 'win32' ? source.subdir.toLowerCase() : source.subdir
+        const leaf = leafKey !== topicKey ? subdir : sourceNameKey !== topicKey ? source.subdir : null
+        for (const [root, count] of source.roots) {
+          const parent = join(root, canonicalTopic)
+          const targetDir = leaf === null ? parent : join(parent, leaf)
           const targetKey = foldFilesystemPath(targetDir)
           let check = checkedDirs.get(targetKey)
           if (!check) {
@@ -2358,15 +2371,66 @@ export class TaskService {
             checkedDirs.set(targetKey, check)
           }
           if (await check) {
-            tree.placements.set(foldFilesystemPath(join(root, source.subdir)), { targetDir, topic: canonicalTopic })
+            const sourceKey = foldFilesystemPath(join(root, source.subdir))
+            tree.placements.set(sourceKey, { targetDir, topic: canonicalTopic })
             topics.set(topicKey, canonicalTopic)
+            if (leaf !== null) {
+              const leaves = leavesByParent.get(parent) ?? new Map<string, CategoryLeaf>()
+              const entry = leaves.get(targetKey) ?? { name: leaf, count: 0, sourceKeys: [] }
+              entry.count += count
+              entry.sourceKeys.push(sourceKey)
+              leaves.set(targetKey, entry)
+              leavesByParent.set(parent, leaves)
+            }
           } else {
             tree.incomplete = true
           }
         }
       }
     }
+    await this.compactCategoryLeaves(tree.placements, leavesByParent, task, scopes, control)
     return tree
+  }
+
+  /** 少量文件按已有用途的共同名称合并，保留各自的分类依据。 */
+  private async compactCategoryLeaves(
+    placements: Map<string, CategoryPlacement>,
+    leavesByParent: Map<string, Map<string, CategoryLeaf>>,
+    task: Task,
+    scopes: readonly string[],
+    control: ScanControl,
+  ): Promise<void> {
+    for (const [parent, leaves] of leavesByParent) {
+      const families = new Map<string, CategoryLeaf[]>()
+      for (const entry of leaves.values()) {
+        const prefix = entry.name.match(/^\p{Script=Han}{2}/u)?.[0]
+        if (!prefix) continue
+        const family = families.get(prefix) ?? []
+        family.push(entry)
+        families.set(prefix, family)
+      }
+      for (const [prefix, family] of families) {
+        if (family.length < 3 || family.some(({ count }) => count > 2)) continue
+        if (family.reduce((total, { count }) => total + count, 0) > 8) continue
+
+        const sharedLeaf = family.find(({ name }) => family.every((entry) => entry.name.startsWith(name)))
+        const name = sharedLeaf?.name ?? prefix
+        const targetDir = basename(parent).startsWith(name) ? parent : join(parent, name)
+        await control.checkpoint()
+        try {
+          await this.assertDestinationDirectory(task, scopes, targetDir)
+        } catch (error) {
+          if (!isDomainError(error)) throw error
+          continue
+        }
+        for (const { sourceKeys } of family) {
+          for (const key of sourceKeys) {
+            const placement = placements.get(key)!
+            placements.set(key, { ...placement, targetDir, compacted: true })
+          }
+        }
+      }
+    }
   }
 
   /** 旧配置或失效端点均按规则分类（BR-08）。 */

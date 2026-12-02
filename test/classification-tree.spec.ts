@@ -185,6 +185,42 @@ describe('本机模型归纳目录树', () => {
     ].sort())
   })
 
+  it('同一主题下稀疏的实验小类合并，排除项和文件较多的小类保留原路径', async () => {
+    const experiments = ['实验报告', '实验报告模板-01', '实验报告模板-02', '实验任务书', '实验数据处理', '实验指导书']
+    for (const name of [...experiments, '课件']) await touch(scanRoot, `${name}.txt`, '示例文件内容。')
+    const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: '学习资料', subdir,
+    })), [], (fileName) => fileName.replace(/(?:-\d+)?\.txt$/, ''))
+
+    const compactedDir = join(scanRoot, '学习资料', '实验')
+    const before = await snapshotTree(scanRoot)
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const proposals = service.listProposals(task.id).items
+    assert.equal(proposals.length, 7)
+    for (const { targetPath, fileName, reason } of proposals) {
+      if (fileName === '课件.txt') {
+        assert.equal(targetPath, join(scanRoot, '学习资料', '课件', fileName))
+      } else {
+        assert.equal(targetPath, join(compactedDir, fileName))
+        assert.match(reason, /小类已合并/)
+      }
+    }
+    assert.deepEqual(await snapshotTree(scanRoot), before)
+
+    const excluded = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [compactedDir] } })
+    assert.equal((await scanAndWait(service, excluded.id)).status, 'completed')
+    const originalReport = service.listProposals(excluded.id).items.find(({ fileName }) => fileName === '实验报告.txt')
+    assert.equal(originalReport?.targetPath, join(scanRoot, '学习资料', '实验报告', '实验报告.txt'))
+
+    await touch(scanRoot, '第二次实验报告.txt', '示例文件内容。')
+    await touch(scanRoot, '第三次实验报告.txt', '示例文件内容。')
+    const larger = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, larger.id)).status, 'completed')
+    const largerReport = service.listProposals(larger.id).items.find(({ fileName }) => fileName === '实验报告.txt')
+    assert.equal(largerReport?.targetPath, join(scanRoot, '学习资料', '实验报告', '实验报告.txt'))
+  })
+
   it('只补试同一批遗漏的用途，保留已通过校验的主题', async () => {
     await touch(scanRoot, '实验报告.txt', '测量过程已有结果和结论')
     await touch(scanRoot, '采购合同.txt', '采购双方确认交货期限')
