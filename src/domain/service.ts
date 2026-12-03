@@ -28,6 +28,7 @@ import {
   CLASSIFICATION_SUBDIRS,
   UNCLASSIFIED_GROUP,
   analyzeRuleMatches,
+  lacksDocumentEvidence,
   isIncludedType,
   resolveTargetPath,
   type Classification,
@@ -692,7 +693,7 @@ export class TaskService {
       }
       const office = ['.doc', '.docx', '.xls', '.xlsx', '.pptx'].includes(extension)
       if (!office && !isTextLike(file.absPath)) continue
-      if (office && file.size > OFFICE_MAX_BYTES) {
+      if (office && extension !== '.docx' && file.size > OFFICE_MAX_BYTES) {
         snippets.set(file.absPath, { snippet: '', note: 'Office 正文未解析（超过 2 MB 读取上限）' })
       } else {
         regular.push(file)
@@ -1847,7 +1848,7 @@ export class TaskService {
   /**
    * 模型分类的歧义闸门：只把本地判不准的文件交给模型（纯计算、零 IO）。
    *
-   * 判定口径见 classify.ts：未命中 / 规则冲突必送；置信不足且缺少正文证据时才送。
+   * 判定口径见 classify.ts；只有编号等通用线索且正文为空的文档留待复核。
    */
   private ambiguousFiles(
     files: readonly ScannedFile[],
@@ -1856,6 +1857,7 @@ export class TaskService {
     const result: Array<{ file: ScannedFile; analysis: RuleMatchAnalysis }> = []
     for (const file of files) {
       const parsed = snippets?.get(file.absPath)
+      if (lacksDocumentEvidence(file, parsed?.snippet ?? '')) continue
       const analysis = analyzeRuleMatches(file, parsed?.snippet ?? '', parsed?.note ?? null)
       if (analysis.isAmbiguous) result.push({ file, analysis })
     }

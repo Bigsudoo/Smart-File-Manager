@@ -5,6 +5,7 @@
 
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -19,10 +20,12 @@ export interface SnippetResult {
 export const PDF_MAX_BYTES = 64 * 1024 * 1024
 export const OFFICE_MAX_BYTES = 2_000_000
 const runFile = promisify(execFile)
+const DOCX_CACHE_LIMIT = 1024
+const docxCache = new Map<string, { version: string; result: SnippetResult }>()
 
 /** 用独立 worker 限制复杂格式的解析时间和 JS 堆内存。 */
 function runSnippetWorker(
-  script: string, label: string, timeout: number, workerData: { path: string; maxBytes: number },
+  script: string, label: string, timeout: number, workerData: { path: string; maxBytes?: number },
 ): Promise<SnippetResult & { needsOcr?: boolean }> {
   return new Promise<SnippetResult & { needsOcr?: boolean }>((resolve) => {
     const worker = new Worker(new URL(`../worker/${script}`, import.meta.url), {
@@ -136,9 +139,41 @@ class ParseWorkerClient {
 
 const parseWorker = new ParseWorkerClient()
 
+async function docxVersion(path: string): Promise<{ key: string; large: boolean }> {
+  const info = await stat(path, { bigint: true })
+  return {
+    key: [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':'),
+    large: info.size > BigInt(OFFICE_MAX_BYTES),
+  }
+}
+
+/** 只缓存成功的短片段，跟随进程生命周期；文件改写或替换后重新读取。 */
+async function readDocx(path: string): Promise<SnippetResult> {
+  try {
+    const { key, large } = await docxVersion(path)
+    const cached = docxCache.get(path)
+    docxCache.delete(path)
+    if (cached?.version === key) {
+      docxCache.set(path, cached)
+      return cached.result
+    }
+    const result = large
+      ? await runSnippetWorker('docx-worker.mjs', 'Word 正文', 3_000, { path })
+      : await parseWorker.extract(path)
+    if (!result.snippet) return result
+    if ((await docxVersion(path)).key !== key) return { snippet: '', note: 'Word 正文未解析（读取期间文件已变化）' }
+    docxCache.set(path, { version: key, result })
+    if (docxCache.size > DOCX_CACHE_LIMIT) docxCache.delete(docxCache.keys().next().value!)
+    return result
+  } catch {
+    return { snippet: '', note: 'Word 正文未解析（文件不可读或本机解析进程不可用）' }
+  }
+}
+
 /** 抽取至少量正文。Office 解压仅允许在 worker 中执行（NFR-P-10）。 */
 export async function extractSnippet(path: string): Promise<SnippetResult> {
   const extension = extname(path).toLowerCase()
+  if (extension === '.docx') return readDocx(path)
   if (extension === '.doc' || extension === '.xls') {
     return runSnippetWorker('legacy-office-worker.mjs', '旧版 Office 正文', 3_000, { path, maxBytes: OFFICE_MAX_BYTES })
   }

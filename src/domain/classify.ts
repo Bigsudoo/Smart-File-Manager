@@ -96,6 +96,17 @@ interface MatchedRule {
   supportsPurpose: boolean
 }
 
+const DOCUMENT_FORMAT = /\.(?:docx?|xlsx?|pptx?|pdf)$/iu
+const GENERIC_NAME = /^(?:附件|材料|文档|文件|未命名|新建文档|扫描件|影印件|文档副本|office|word|pdf|scan|file|document|attachment)?$/iu
+
+/** 数字或通用占位名只提供格式线索，无法区分正文为空的文档。 */
+export function lacksDocumentEvidence(file: ScannedFile, snippet: string): boolean {
+  if (snippet.trim() || file.fileType !== 'document' || !DOCUMENT_FORMAT.test(file.relPath)) return false
+  return file.relPath.replace(DOCUMENT_FORMAT, '').split(/[\\/]/).every((part) =>
+    GENERIC_NAME.test(part.normalize('NFKC').replace(/[\s_.\p{Nd}\p{Pd}\p{Ps}\p{Pe}]+/gu, '')),
+  )
+}
+
 function judge(file: ScannedFile, snippet: string, snippetNote: string | null): RuleMatchAnalysis {
   const baseName = file.absPath.split(/[\\/]/).pop() ?? file.absPath
   const loweredName = baseName.toLowerCase()
@@ -147,7 +158,9 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
   const matchedSubdirs = [...new Set(matched.map((entry) => entry.rule.subdir))]
   const matchedKeywords = matched.map((entry) => entry.rule.keyword)
   if (!first) {
-    const reason = matchedKeywords.length > 0
+    const reason = lacksDocumentEvidence(file, snippet)
+      ? [snippetNote, '只有编号或通用文件名，缺少分类证据，需复核'].filter(Boolean).join('；')
+      : matchedKeywords.length > 0
       ? `命中线索「${matchedKeywords.join('、')}」，尚不能确认文件用途，需复核`
       : snippet ? '文件名与正文未提供明确用途，需复核'
         : (snippetNote ?? '文件名未提供明确用途，需复核')
