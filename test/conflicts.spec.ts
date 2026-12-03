@@ -88,6 +88,37 @@ describe('DC-06：批次内抢占同一 targetPath', () => {
     assert.equal(others.length, 1)
     assert.equal(others[0]?.status, 'pending')
   })
+
+  for (const strategy of ['skipFile', 'keepBoth'] as const) {
+    it(`批次内同名冲突按 ${strategy} 处理后，刷新仍可执行（BR-02、DC-06）`, async () => {
+      await touch(scanRoot, 'a/同名.pdf', 'first')
+      await touch(scanRoot, 'b/同名.pdf', 'second')
+
+      const taskId = await scannedTask()
+      const [conflict] = service.listConflicts(taskId).items
+      assert.ok(conflict)
+      assert.equal(conflict.existing, null)
+      const before = await snapshotTree(scanRoot)
+      const other = service.listProposals(taskId).items.find((item) =>
+        item.targetPath === conflict.targetPath && item.id !== conflict.proposalId)
+      assert.ok(other)
+      service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [other.id] }])
+
+      const resolved = await service.resolveConflict(taskId, conflict.id, { strategy })
+      assert.equal(resolved.strategy, strategy)
+      assert.deepEqual(await service.detectConflicts(taskId), { created: 0, unresolved: 0 })
+      const proposal = service.listProposals(taskId).items.find((item) => item.id === conflict.proposalId)
+      assert.equal(proposal?.status, strategy === 'skipFile' ? 'excluded' : 'pending')
+      assert.equal(proposal?.targetPath, resolved.targetPath)
+      if (strategy === 'keepBoth') {
+        assert.notEqual(resolved.targetPath, conflict.targetPath)
+        service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [conflict.proposalId] }])
+      }
+      assert.deepEqual(await snapshotTree(scanRoot), before)
+      const result = await service.execute(taskId)
+      assert.equal(result.counts.success, strategy === 'skipFile' ? 1 : 2)
+    })
+  }
 })
 
 describe('BR-02：目标位置已有同名文件', () => {
