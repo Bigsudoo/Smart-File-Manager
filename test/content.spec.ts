@@ -9,7 +9,8 @@ import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { deflateRawSync } from 'node:zlib'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
 import { extractSnippet } from '../src/domain/content.ts'
@@ -36,24 +37,26 @@ function makeTextPdf(text: string): string {
   return pdf + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
 }
 
-/** 构造最小 ZIP（stored 模式），用于 docx/pptx 解析测试。 */
-function makeZip(entries: Record<string, string>): Buffer {
+/** 构造最小 ZIP，用于 Office 部件解析测试。 */
+function makeZip(entries: Record<string, string | Buffer>, deflated: readonly string[] = []): Buffer {
   const locals: Buffer[] = []
   const centrals: Buffer[] = []
   let offset = 0
   for (const [name, content] of Object.entries(entries)) {
     const nameBuf = Buffer.from(name)
-    const data = Buffer.from(content)
+    const original = typeof content === 'string' ? Buffer.from(content) : content
+    const method = deflated.includes(name) ? 8 : 0
+    const data = method === 8 ? deflateRawSync(original) : original
     const local = Buffer.alloc(30)
     local.writeUInt32LE(0x04034b50, 0)
     local.writeUInt16LE(20, 4)
     local.writeUInt16LE(0, 6)
-    local.writeUInt16LE(0, 8)
+    local.writeUInt16LE(method, 8)
     local.writeUInt16LE(0, 10)
     local.writeUInt16LE(0, 12)
     local.writeUInt32LE(0, 14)
     local.writeUInt32LE(data.length, 18)
-    local.writeUInt32LE(data.length, 22)
+    local.writeUInt32LE(original.length, 22)
     local.writeUInt16LE(nameBuf.length, 26)
     local.writeUInt16LE(0, 28)
     locals.push(local, nameBuf, data)
@@ -63,12 +66,12 @@ function makeZip(entries: Record<string, string>): Buffer {
     central.writeUInt16LE(20, 4)
     central.writeUInt16LE(20, 6)
     central.writeUInt16LE(0, 8)
-    central.writeUInt16LE(0, 10)
+    central.writeUInt16LE(method, 10)
     central.writeUInt16LE(0, 12)
     central.writeUInt16LE(0, 14)
     central.writeUInt32LE(0, 16)
     central.writeUInt32LE(data.length, 20)
-    central.writeUInt32LE(data.length, 24)
+    central.writeUInt32LE(original.length, 24)
     central.writeUInt16LE(nameBuf.length, 28)
     central.writeUInt16LE(0, 30)
     central.writeUInt16LE(0, 32)
@@ -127,6 +130,50 @@ describe('extractText', () => {
     assert.match(result.text, /本实验报告的内容/)
   })
 
+  it('大 DOCX 优先读取继承的大纲标题并略过包内图片', async () => {
+    const file = join(dir, '1.docx')
+    const entries = {
+      'word/styles.xml': '<w:styles><w:style w:type="paragraph" w:styleId="OutlineBase"><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>' +
+        '<w:style w:type="paragraph" w:styleId="Custom"><w:basedOn w:val="OutlineBase"/></w:style></w:styles>',
+      'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>' + '重复模板文字'.repeat(100) +
+        '</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Custom"/></w:pPr><w:r><w:t>作业要求：配置 VLAN</w:t></w:r></w:p></w:body></w:document>',
+      'word/media/fixture.png': Buffer.alloc(3 * 1024 * 1024),
+    }
+    await writeFile(file, makeZip(entries, ['word/document.xml', 'word/styles.xml']))
+    const extracted = await extractSnippet(file)
+    assert.ok(extracted.snippet.startsWith('作业要求：配置 VLAN'))
+    assert.ok(extracted.snippet.length <= 400)
+    assert.match(extracted.note ?? '', /标题导航或目录/)
+  })
+
+  it('无导航的巨大压缩正文能抽取未闭合长段落中的开头文字', async () => {
+    const file = join(dir, '2.docx')
+    const xml = '<w:document><w:body><w:p><w:r><w:t>课件内容：路由配置。' +
+      '这一段没有标题导航。'.repeat(100_000) + '</w:t></w:r></w:p></w:body></w:document>'
+    await writeFile(file, makeZip({
+      'word/document.xml': xml,
+      'word/media/fixture.bin': Buffer.alloc(3 * 1024 * 1024),
+    }, ['word/document.xml']))
+    const extracted = await extractSnippet(file)
+    assert.ok(extracted.snippet.startsWith('课件内容：路由配置'))
+    assert.equal(extracted.snippet.length, 400)
+    assert.match(extracted.note ?? '', /正文抽样/)
+  })
+
+  it('DOCX 重读可以复用片段，改写同名文件后读取新正文', async () => {
+    const file = join(dir, '3.docx')
+    const makeDocument = (text: string) => makeZip({
+      'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>' + text + '</w:t></w:r></w:p></w:body></w:document>',
+    })
+    await writeFile(file, makeDocument('本次作业需要配置交换机'))
+    const first = await extractSnippet(file)
+    assert.deepEqual(await extractSnippet(file), first)
+    await writeFile(file, makeDocument('本份课件介绍三层交换机与 VLAN 之间的关系'))
+    const second = await extractSnippet(file)
+    assert.match(second.snippet, /本份课件/)
+    assert.notEqual(second.snippet, first.snippet)
+  })
+
   it('pptx 解析幻灯片文本', async () => {
     const file = join(dir, 'a.pptx')
     await writeFile(
@@ -181,6 +228,50 @@ describe('extractText', () => {
 })
 
 describe('正文参与分类', () => {
+  it('大 DOCX 先用本机取样分类，无内容的编号 Office 项跳过模型（FR-06）', async () => {
+    const root = await makeTempDir('folio-docx-scan-')
+    const namedCalls: string[] = []
+    try {
+      service = new TaskService(db, fakePolicy(), undefined, undefined, undefined, () => ({
+        async test() { return { ok: true, latencyMs: 0, error: null } },
+        async listModels() { return ['fixture-model'] },
+        async classify(files) {
+          namedCalls.push(...files.map(({ fileName }) => fileName))
+          return files.map((_, index) => ({
+            fileIndex: index + 1, subdir: '园区通知', topic: null, keywords: [], confidenceTier: 'medium', reason: '测试通知',
+          }))
+        },
+      }))
+      service.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:1/v1', model: 'fixture-model' })
+      const makeDocument = (body: string) => makeZip({
+        'word/document.xml': '<w:document><w:body>' + body + '</w:body></w:document>',
+        'word/media/fixture.png': Buffer.alloc(3 * 1024 * 1024),
+      })
+      await writeFile(join(root, '1.docx'), makeDocument('<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>作业评分规则</w:t></w:r></w:p>'))
+      await writeFile(join(root, '2.docx'), makeDocument('<w:p><w:r><w:drawing/></w:r></w:p>'))
+      await touch(root, '附件/3.docx', '不是有效的 DOCX')
+      await writeFile(join(root, '4.doc'), Buffer.alloc(2_000_001))
+      await writeFile(join(root, '5.docx'), makeDocument('<w:p><w:r><w:t>园区周末将暂停供水，请提前通知住户，恢复时间由值班室公布。</w:t></w:r></w:p>'))
+
+      const task = await service.createTask({ rangeRoots: [root] })
+      assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+      const results = new Map(service.listProposals(task.id).items.map((item) => [basename(item.fileName), item]))
+      assert.equal(results.size, 5)
+      assert.deepEqual(namedCalls, ['5.docx'])
+      assert.equal(results.get('1.docx')?.topic, '作业')
+      assert.match(results.get('1.docx')?.reason ?? '', /Word 标题/)
+      for (const name of ['2.docx', '3.docx', '4.doc']) {
+        assert.equal(results.get(name)?.confidenceTier, 'low')
+        assert.match(results.get(name)?.targetPath ?? '', /未归类/)
+        assert.match(results.get(name)?.reason ?? '', /缺少分类证据/)
+      }
+      assert.match(results.get('4.doc')?.reason ?? '', /超过 2 MB/)
+      assert.match(results.get('5.docx')?.reason ?? '', /模型建议/)
+    } finally {
+      await cleanup(root)
+    }
+  })
+
   it('疑似乱码的 PDF 文字层进入 OCR 且不给分类提供乱码', () => {
     assert.deepEqual(assessPdfText('ㅢж㢸 \u0003 ᮽ᱄ഴᲥ \u0003 ⭞㘹ਚᆜ'), {
       snippet: '', note: 'PDF 文字层疑似乱码', needsOcr: true,

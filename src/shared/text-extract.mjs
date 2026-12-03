@@ -6,6 +6,7 @@
 
 import { open, readFile } from 'node:fs/promises'
 import { inflateRawSync } from 'node:zlib'
+import { sampleDocx } from './docx-sample.mjs'
 
 const TEXT_EXT = new Set([
   'txt', 'md', 'markdown', 'csv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'html', 'htm',
@@ -147,10 +148,7 @@ export async function extractText(path, options = {}) {
   }
 
   if (extension === 'docx') {
-    const entries = readZip(await readFile(path), (entry) => entry === 'word/document.xml')
-    const document = entries.get('word/document.xml')
-    if (!document) return { text: '', note: 'docx 中未找到正文（可能为加密或损坏）' }
-    return { text: normalize(stripXml(document.toString('utf8')), maxChars), note: null }
+    return sampleDocx(path, maxChars)
   }
 
   if (extension === 'pptx') {
