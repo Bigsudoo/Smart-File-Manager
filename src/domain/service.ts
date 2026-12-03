@@ -20,6 +20,7 @@ import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
 import { deriveCategoryRoots, pickScopeRoot } from './category-roots.ts'
+import { foldPath, hasTargetReservation } from './conflict-targets.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
 import {
@@ -1054,7 +1055,7 @@ export class TaskService {
    * - keepBoth：按 BR-21 生成 `原名 (n).扩展名`，建议回到 pending 等待确认；
    * - replace：当前版本拒绝（BR-03 不允许覆盖/删除既有文件），返回 E_FEATURE_DISABLED。
    *
-   * 若目标文件在用户处理前已消失，按文件系统事实把冲突标记为已解决、建议回到 pending（DC-07）。
+   * 目标文件已消失且同批没有其他建议占用目标时，建议回到 pending（DC-06、DC-07）。
    */
   async resolveConflict(taskId: string, conflictId: string, input: ResolveConflictInput): Promise<ConflictItem> {
     const task = this.requireTask(taskId)
@@ -1084,7 +1085,7 @@ export class TaskService {
     }
 
     const existing = await this.ops.statFile(row.target_path)
-    if (existing === null) {
+    if (existing === null && !hasTargetReservation(this.db, taskId, row.proposal_id, row.target_path)) {
       withTransaction(this.db, () => {
         this.db.prepare('UPDATE conflicts SET resolved = 1 WHERE id = ?').run(conflictId)
         this.db
@@ -3192,10 +3193,6 @@ function csvCell(value: string): string {
 }
 
 /** 路径比较键：Windows 下大小写不敏感，统一成小写反斜杠形式。 */
-function foldPath(path: string): string {
-  return path.replace(/\//g, '\\').toLowerCase()
-}
-
 /** 把模型建议转成分类结果；片段保留发送时的原文（预览可核对）。 */
 function toClassification(suggestion: ModelSuggestion, snippet = ''): Classification {
   const basis = snippet ? '模型建议' : '模型建议（仅依据文件名和相对路径）'

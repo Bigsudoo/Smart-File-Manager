@@ -509,7 +509,7 @@ paths:
         skipFile 把建议标记为 excluded，不再参与执行。
         replace 会覆盖既有文件，违反 BR-03（不删文件、不合并），当前版本一律返回 422 E_FEATURE_DISABLED，
         待执行器支持“备份改名”后再开放（confirmReplace 为保留字段，暂不生效）。
-        处理只改建议层，不写物理层（BR-01）；目标文件若已消失，按文件系统事实把冲突标记为已解决。
+        处理只改建议层，不写物理层（BR-01）；目标文件已消失且同批没有其他建议占用目标时，标记冲突为已解决。
       requestBody:
         required: true
         content:

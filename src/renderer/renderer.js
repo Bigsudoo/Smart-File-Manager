@@ -434,25 +434,22 @@ function selectedConfirmed() {
 }
 
 function updatePreviewToolbar() {
-  const pending = pendingIds().length
   $('confirm-selected').disabled = selectedPending().length === 0 || state.busy
   $('exclude-selected').disabled = state.selected.size === 0 || state.busy
   $('unconfirm-selected').disabled = selectedConfirmed().length === 0 || state.busy
   $('retarget-selected').disabled = selectedPending().length === 0 || state.busy
   const confirmed = state.counts?.confirmed ?? 0
-  // BR-02：未决冲突必须显式提示，并在处理完之前禁用「执行」（后端也会阻断）。
+  // BR-02：切换预览筛选时也要显示未决冲突的阻塞原因。
   const unresolved = state.conflicts.filter((item) => !item.resolved).length
-  const conflictNote = $('preview-conflict-note')
-  if (conflictNote) {
-    const showConflict = state.filter === 'all' || state.filter === 'conflict'
-    conflictNote.hidden = unresolved === 0 || !showConflict
-    conflictNote.textContent =
-      unresolved > 0 && showConflict
-        ? `未决冲突 ${unresolved} 条：请先在下方冲突清单处理（跳过 / 保留两份），处理完才能执行。`
-        : ''
-  }
-  $('execute-confirmed').disabled =
-    state.busy || confirmed === 0 || state.taskStatus !== 'ready' || unresolved > 0
+  const note = $('preview-execute-note')
+  let blocked = ''
+  if (state.busy) blocked = '正在处理，请等待当前操作完成。'
+  else if (state.taskStatus !== 'ready') blocked = '当前任务状态不允许执行。'
+  else if (unresolved > 0) blocked = `还有 ${unresolved} 条同名冲突。点击上方「冲突」，选择跳过或保留两份。`
+  else if (confirmed === 0) blocked = '请勾选要整理的文件，再点击「确认所选」。'
+  note.textContent = blocked
+  note.hidden = blocked === ''
+  $('execute-confirmed').disabled = blocked !== ''
   $('delete-preview-task').hidden = state.taskStatus !== 'ready'
   $('delete-preview-task').disabled = state.busy
   const canRevert =
@@ -883,7 +880,7 @@ function renderConflicts() {
     card.append(el('div', 'meta', `${conflict.fileName} → ${conflict.targetPath}`))
     const existing = conflict.existing
       ? `既有 ${conflict.existing.size} B（${new Date(conflict.existing.modifiedAt).toLocaleString()}）`
-      : '既有文件已不存在'
+      : '同批另一条建议已占用此目标路径'
     const incoming = `待移入 ${conflict.incoming.size} B（${new Date(conflict.incoming.modifiedAt).toLocaleString()}）`
     card.append(el('div', 'hint', `${existing} · ${incoming}`))
 
