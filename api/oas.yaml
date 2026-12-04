@@ -480,6 +480,7 @@ paths:
         对 pending / confirmed 建议逐个检查目标路径：目标位置已存在同名文件，或同批内多个建议
         指向同一目标（DC-06）时，创建冲突记录并把建议标为 conflict。
         幂等：已有未处理冲突的建议不重复创建；只改建议层，不写物理层（BR-01）。
+        启用自动改名时，按模板处理本次发现及此前未处理的同名冲突。
       responses:
         '200':
           description: 检测结果
@@ -834,7 +835,7 @@ paths:
       description: |
         当前暂停云端模式，设置 cloud 返回 422 E_FEATURE_DISABLED（ADR-004）。
         修改受保护目录策略为关闭（ask）时必须携带 confirmRisk=true，否则返回 422（BR-25）。
-        conflictPolicy=rename 时，新检测到的冲突会自动按 BR-21 模板改名解决（只写库）；
+        conflictPolicy=rename 时，检测会按 BR-21 模板处理新旧未决冲突（只写库）；
         skip/ask 则保留冲突清单交人工处理。renameTemplate 必须包含 {name}、{n}、{ext}。
       requestBody:
         required: true
@@ -855,6 +856,33 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
+
+  /v1/settings/conflicts/auto-rename:
+    post:
+      tags: [conflicts]
+      operationId: enableAutoRenameConflicts
+      summary: 启用全局自动改名并处理待确认任务的现有冲突（FR-08、BR-20、BR-21）
+      description: |
+        保存 conflictPolicy=rename 和 renameTemplate={name}_{n}{ext}，处理所有待确认整理的未决冲突。
+        只改数据库中的建议目标。改名后的建议仍需确认，文件移动由执行入口完成（BR-01）。
+      responses:
+        '200':
+          description: 批量处理结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks, renamed, remaining]
+                properties:
+                  tasks:
+                    type: integer
+                    minimum: 0
+                  renamed:
+                    type: integer
+                    minimum: 0
+                  remaining:
+                    type: integer
+                    minimum: 0
 
   /v1/model/config:
     get:

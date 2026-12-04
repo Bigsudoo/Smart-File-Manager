@@ -1400,6 +1400,23 @@ async function saveRules() {
   }
 }
 
+async function enableAutoRenameConflicts() {
+  const button = $('bulk-auto-rename')
+  button.disabled = true
+  setRulesStatus('正在处理同名冲突…')
+  try {
+    const { tasks, renamed, remaining } = await invoke('POST /v1/settings/conflicts/auto-rename')
+    $('set-conflictPolicy').value = 'rename'
+    $('set-renameTemplate').value = '{name}_{n}{ext}'
+    setRulesStatus(`已检查 ${tasks} 个任务，已改名 ${renamed} 项，剩余 ${remaining} 条冲突`)
+    if (state.taskId) await loadPreview(state.taskId).catch(() => setStatus('请重新打开任务以刷新预览'))
+  } catch (error) {
+    setRulesStatus(`批量改名失败：${error.message}`)
+  } finally {
+    button.disabled = false
+  }
+}
+
 async function loadAppSettings() {
   try {
     const settings = await invoke('GET /v1/settings')
@@ -1936,6 +1953,7 @@ $('execute-confirmed').addEventListener('click', executeConfirmed)
 $('revert-all').addEventListener('click', () => revertExecution('all'))
 $('revert-recoverable').addEventListener('click', () => revertExecution('recoverableOnly'))
 $('save-rules').addEventListener('click', saveRules)
+$('bulk-auto-rename').addEventListener('click', enableAutoRenameConflicts)
 $('reload-rules').addEventListener('click', () => void loadRules())
 $('add-exclusion-rule').addEventListener('click', addExclusionRule)
 $('pick-rule-dir').addEventListener('click', pickRuleDirectory)
