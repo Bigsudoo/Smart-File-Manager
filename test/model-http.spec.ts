@@ -107,6 +107,18 @@ function replyWithSuggestions(recorded: Recorded, response: ServerResponse, subd
   response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) } }] }))
 }
 
+function isCategoryRequest({ body }: Recorded): boolean {
+  return body.response_format?.json_schema?.name === 'category_grouping'
+}
+
+function replyWithCategoryGroup(recorded: Recorded, response: ServerResponse): void {
+  const prompt = recorded.body.messages?.[1]?.content ?? ''
+  const summary = JSON.parse(prompt.split('\n').at(-1) ?? '{}') as { categories: Array<{ name: string }> }
+  const groups = [{ name: '教学相关', leaves: summary.categories.map(({ name }) => name) }]
+  response.writeHead(200, { 'content-type': 'application/json' })
+  response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ groups }) } }] }))
+}
+
 let workDir: string
 let scanRoot: string
 let db: Database
@@ -204,16 +216,8 @@ describe('OpenAIClient：真实 HTTP 请求', () => {
 describe('服务层：真实 HTTP 链路', () => {
   it('扫描 → 只送歧义文件 → 建议来自 HTTP 响应；二次扫描命中缓存', async () => {
     server = await startServer((recorded, response) => {
-      if (recorded.body.response_format?.json_schema?.name !== 'category_grouping') {
-        replyWithSuggestions(recorded, response)
-        return
-      }
-      const prompt = recorded.body.messages?.[1]?.content ?? ''
-      const summary = JSON.parse(prompt.split('\n').at(-1) ?? '{}') as { categories: Array<{ name: string }> }
-      const leaves = summary.categories.map(({ name }) => name)
-      const groups = [{ name: '学习资料', leaves }]
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ groups }) } }] }))
+      if (isCategoryRequest(recorded)) replyWithCategoryGroup(recorded, response)
+      else replyWithSuggestions(recorded, response)
     })
     const classificationRequests = () => server!.requests.filter(({ body }) => body.response_format?.json_schema?.name === 'classification')
     const service = new TaskService(db, fakePolicy())
@@ -232,7 +236,7 @@ describe('服务层：真实 HTTP 链路', () => {
 
     const apple = service.listProposals(task.id).items.find((item) => item.fileName === '苹果.txt')
     assert.ok(apple, '扫描结果应包含苹果.txt')
-    assert.equal(apple.targetPath, join(scanRoot, '学习资料', '笔记', '苹果.txt'))
+    assert.equal(apple.targetPath, join(scanRoot, '教学相关', '笔记', '苹果.txt'))
     assert.match(apple.reason, /真实 HTTP 返回/)
 
     const second = await service.createTask({ rangeRoots: [scanRoot] })
@@ -264,6 +268,7 @@ describe('服务层：真实 HTTP 链路', () => {
   it('按正文长度拆批，非法编号只影响所在批次', async () => {
     const failed = new Set<string>()
     server = await startServer((recorded, response) => {
+      if (isCategoryRequest(recorded)) return replyWithCategoryGroup(recorded, response)
       const files = payloadFiles(recorded)
       if (files.some((file) => file.fileName === '资料00.txt')) {
         for (const file of files) failed.add(file.fileName)
@@ -294,6 +299,7 @@ describe('服务层：真实 HTTP 链路', () => {
 
   it('几十份歧义文件按批次并发请求（不再串行等待）', async () => {
     server = await startServer((recorded, response) => {
+      if (isCategoryRequest(recorded)) return replyWithCategoryGroup(recorded, response)
       setTimeout(() => replyWithSuggestions(recorded, response), 200)
     })
     const service = new TaskService(db, fakePolicy())
@@ -307,9 +313,10 @@ describe('服务层：真实 HTTP 链路', () => {
     const job = await scanAndWait(service, task.id)
 
     assert.equal(job.status, 'completed')
-    assert.equal(server.requests.length, 3, '45 个文件应按每批 20 条拆成 3 批')
+    const classificationRequests = server.requests.filter((request) => !isCategoryRequest(request))
+    assert.equal(classificationRequests.length, 3, '45 个文件应按每批 20 条拆成 3 批')
     assert.ok(server.stats.maxInFlight >= 2, `批次应并发发出，实际最大并发 ${server.stats.maxInFlight}`)
-    const batchSizes = server.requests.map((request) => payloadFiles(request).length).sort((a, b) => b - a)
+    const batchSizes = classificationRequests.map((request) => payloadFiles(request).length).sort((a, b) => b - a)
     assert.deepEqual(batchSizes, [20, 20, 5])
     assert.equal(service.listProposals(task.id).items.length, 45)
   })

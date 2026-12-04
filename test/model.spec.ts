@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
+import { CATEGORY_TOPICS } from '../src/domain/category-topics.ts'
 import { DomainError } from '../src/domain/errors.ts'
 import { ModelRequestError, OpenAIClient, parseSuggestions } from '../src/domain/model.ts'
 import type { ModelFilePayload, ModelSuggestion, SecretStore } from '../src/domain/model.ts'
@@ -333,35 +334,59 @@ describe('本机模型归纳上级主题', () => {
       const { groups } = body.response_format.json_schema.schema.properties
       assert.equal(groups.minItems, 1)
       assert.equal(groups.maxItems, 2)
+      assert.deepEqual(groups.items.properties.name.enum, CATEGORY_TOPICS)
+      assert.match(body.messages[0].content, /严禁自创/)
       assert.deepEqual(groups.items.properties.leaves.items.enum, ['水费账单', '电费账单'])
       assert.deepEqual(JSON.parse(body.messages[1].content.split('\n').at(-1)), {
-        knownTopics: ['家庭事务'],
+        knownTopics: ['文书档案'],
         categories: [{ name: '水费账单', count: 2 }, { name: '电费账单', count: 3 }],
       })
-      const groupsReply = [{ name: '家庭事务', leaves: ['电费账单', '水费账单'] }]
+      const groupsReply = [{ name: '文书档案', leaves: ['电费账单', '水费账单'] }]
       return Response.json({ choices: [{ message: { content: JSON.stringify({ groups: groupsReply }) } }] })
     })
-    assert.deepEqual(await client.groupCategories(categories, ['家庭事务']), [
-      { categoryIndex: 2, topic: '家庭事务', subdir: '电费账单' },
-      { categoryIndex: 1, topic: '家庭事务', subdir: '水费账单' },
+    assert.deepEqual(await client.groupCategories(categories, ['学习资料', '文书档案']), [
+      { categoryIndex: 2, topic: '文书档案', subdir: '电费账单' },
+      { categoryIndex: 1, topic: '文书档案', subdir: '水费账单' },
     ])
   })
 
   it('拒绝未知和重复的用途以及非法目录名称', async () => {
-    const valid = { name: '家庭事务', leaves: ['水费账单', '电费账单'] }
+    const valid = { name: '文书档案', leaves: ['水费账单', '电费账单'] }
     for (const groups of [
       [{ ...valid, leaves: ['水费账单', '未知类别'] }],
       [{ ...valid, leaves: ['水费账单', '水费账单'] }],
       [{ ...valid, leaves: ['家用／电费账单'] }],
-      [{ ...valid, path: '家庭事务/电费账单' }],
+      [{ ...valid, path: '文书档案/电费账单' }],
       [{ ...valid, name: 'C:\\外部' }],
-      [{ ...valid, name: '未归类' }],
       [valid, valid, valid],
     ]) {
       const response = { choices: [{ message: { content: JSON.stringify({ groups }) } }] }
       const client = new OpenAIClient(config, async () => Response.json(response))
       await assert.rejects(client.groupCategories(categories, []), { kind: 'output' })
     }
+  })
+
+  it('白名单外主题被拦截并告警，未归类保留为独立主题', async (context) => {
+    const warn = context.mock.method(console, 'warn', () => {})
+    const groups = [{ name: '其他类别', leaves: ['水费账单'] }, { name: '未归类', leaves: ['电费账单'] }]
+    const client = new OpenAIClient(config, async () => Response.json({
+      choices: [{ message: { content: JSON.stringify({ groups }) } }],
+    }))
+    assert.deepEqual(await client.groupCategories(categories, []), [
+      { categoryIndex: 1, topic: '其他资料', subdir: '水费账单' },
+      { categoryIndex: 2, topic: '未归类', subdir: '电费账单' },
+    ])
+    assert.equal(warn.mock.callCount(), 1)
+  })
+
+  it('同一批允许使用白名单中的全部大类，避免合并无关用途', async () => {
+    const summaries = ['通知', '作业', '论文', '代码', '证件', '纪要', '照片', '占位文档']
+      .map((subdir) => ({ subdir, count: 1 }))
+    const groups = CATEGORY_TOPICS.map((name, index) => ({ name, leaves: [summaries[index]!.subdir] }))
+    const client = new OpenAIClient(config, async () => Response.json({
+      choices: [{ message: { content: JSON.stringify({ groups }) } }],
+    }))
+    assert.deepEqual((await client.groupCategories(summaries, [])).map(({ topic }) => topic), CATEGORY_TOPICS)
   })
 
   it('远程端点和云端模型不会发起主题归纳请求', async () => {
