@@ -380,6 +380,13 @@ export const ROUTES: Route[] = [
     handle: (service, ctx) => service.patchSettings(body<SettingsPatch>(ctx)),
   },
   {
+    method: 'POST',
+    path: '/v1/settings/conflicts/auto-rename',
+    operationId: 'enableAutoRenameConflicts',
+    status: 200,
+    handle: (service) => service.enableAutoRenameConflicts(),
+  },
+  {
     method: 'GET',
     path: '/v1/health',
     operationId: 'getHealth',

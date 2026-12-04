@@ -21,7 +21,7 @@ import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
 import { deriveCategoryRoots, pickScopeRoot, readExecutedTopics } from './category-roots.ts'
 import { guardModelTopic, isConcreteTopic, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
-import { foldPath, hasTargetReservation } from './conflict-targets.ts'
+import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
 import {
@@ -1008,14 +1008,21 @@ export class TaskService {
       }
     })
 
-    // BR-20：冲突策略为 rename 时自动改名解决；skip / ask 留给冲突清单人工处理。
-    if (createdIds.length > 0 && this.getSettings().conflictPolicy === 'rename') {
-      for (const conflictId of createdIds) {
-        await this.autoResolveKeepBoth(taskId, conflictId)
+    // BR-20：启用自动改名后也处理旧的未决冲突。
+    if ((createdIds.length > 0 || unresolved.size > 0) && this.getSettings().conflictPolicy === 'rename') {
+      const queued = this.db.prepare('SELECT id FROM conflicts WHERE task_id = ? AND resolved = 0 ORDER BY created_at, rowid')
+        .all(taskId) as Array<{ id: string }>
+      for (const { id } of queued) {
+        await this.autoResolveKeepBoth(taskId, id)
       }
     }
 
     return { created: createdIds.length, unresolved: this.countUnresolvedConflicts(taskId) }
+  }
+
+  async enableAutoRenameConflicts(): Promise<{ tasks: number; renamed: number; remaining: number }> {
+    this.patchSettings({ conflictPolicy: 'rename', renameTemplate: '{name}_{n}{ext}' })
+    return renameExistingConflicts(this.db, (id) => this.detectConflicts(id))
   }
 
   /**
@@ -1028,9 +1035,13 @@ export class TaskService {
     const task = this.requireTask(taskId)
     const scopes = task.rangeRoots.map((scope) => scope.path)
     try {
-      assertWritableTarget(dirname(row.target_path), scopes, task.exclusions, this.policy)
+      await this.assertDestinationDirectory(task, scopes, dirname(row.target_path))
       const newTarget = await this.uniqueTargetPath(taskId, row.target_path)
+      assertWritableTarget(newTarget, scopes, task.exclusions, this.policy)
       withTransaction(this.db, () => {
+        const current = this.findConflict(taskId, conflictId)
+        if (!current || current.resolved || current.target_path !== row.target_path ||
+          hasTargetReservation(this.db, taskId, row.proposal_id, newTarget)) return
         this.db
           .prepare("UPDATE conflicts SET resolved = 1, strategy = 'keepBoth', target_path = ? WHERE id = ?")
           .run(newTarget, conflictId)

@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
+import { createDispatcher } from '../src/main/dispatch.ts'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, snapshotTree, touch } from './helpers.ts'
 
 let workDir: string
@@ -122,6 +123,32 @@ describe('DC-06：批次内抢占同一 targetPath', () => {
 })
 
 describe('BR-02：目标位置已有同名文件', () => {
+  it('批量启用自动改名处理已有任务，以序号避让现有文件和批内目标', async () => {
+    const first = await scannedTask()
+    const second = await scannedTask()
+    await makeExistingTarget(first)
+    await touch(join(scanRoot, '实验报告'), '实验三-实验报告_1.pdf', 'reserved-on-disk')
+    assert.equal((await service.detectConflicts(second)).unresolved, 1)
+    const before = await snapshotTree(scanRoot)
+    assert.equal(service.getSettings().conflictPolicy, 'skip')
+
+    const invoke = createDispatcher(service)
+    assert.deepEqual(await invoke('POST /v1/settings/conflicts/auto-rename'), {
+      status: 200, body: { tasks: 2, renamed: 2, remaining: 0 },
+    })
+    assert.equal(service.getSettings().conflictPolicy, 'rename')
+    assert.equal(service.getSettings().renameTemplate, '{name}_{n}{ext}')
+    for (const id of [first, second]) {
+      const proposal = service.listProposals(id).items.find(({ fromPath }) => fromPath === join(scanRoot, '实验三-实验报告.pdf'))
+      assert.equal(proposal?.status, 'pending')
+      assert.equal(proposal?.targetPath, join(scanRoot, '实验报告', '实验三-实验报告_2.pdf'))
+    }
+    assert.deepEqual(await invoke('POST /v1/settings/conflicts/auto-rename'), {
+      status: 200, body: { tasks: 0, renamed: 0, remaining: 0 },
+    })
+    assert.deepEqual(await snapshotTree(scanRoot), before)
+  })
+
   it('手动改目标后重新检测新目录的同名冲突', async () => {
     const taskId = await scannedTask()
     const { proposalId, conflictId } = await makeExistingTarget(taskId)
