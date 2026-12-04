@@ -1,7 +1,9 @@
 /** FR-05、BR-06：从已执行的整理记录推导仅用于扫描的分类目录。 */
 
-import { isAbsolute, join, parse, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, sep } from 'node:path'
+import { isConcreteTopic } from './category-topics.ts'
 import type { Database } from './db.ts'
+import { normalizeCategoryName } from './model.ts'
 import { foldPath, isWithin, matchesExclusion } from './paths.ts'
 import type { Exclusions } from './types.ts'
 
@@ -28,6 +30,29 @@ export function deriveCategoryRoots(db: Database, scopes: readonly string[], exc
     roots.set(foldPath(directory), directory)
   }
   return [...roots.values()]
+}
+
+/** 只复用在同一授权根成功执行过的白名单主题。 */
+export function readExecutedTopics(db: Database, taskId: string, root: string): Map<string, string> {
+  const rows = db.prepare(`
+    SELECT e.to_path FROM execution_items e
+    WHERE e.result = 'success' AND e.task_id <> ?
+      AND e.task_id IN (SELECT task_id FROM scope_items WHERE path = ? COLLATE NOCASE)
+    ORDER BY e.rowid DESC LIMIT 2000
+  `).iterate(taskId, root) as Iterable<{ to_path: string }>
+  const topics = new Map<string, string>()
+  const rootKey = foldPath(root)
+  for (const { to_path: target } of rows) {
+    const leafDir = dirname(target)
+    const parentDir = dirname(leafDir)
+    if (foldPath(dirname(parentDir)) !== rootKey) continue
+    const topic = basename(parentDir)
+    const leaf = normalizeCategoryName(basename(leafDir))
+    if (!isConcreteTopic(topic) || !leaf || leaf === '未归类' || foldPath(topic) === foldPath(leaf)) continue
+    const key = foldPath(join(root, leaf))
+    if (!topics.has(key)) topics.set(key, topic)
+  }
+  return topics
 }
 
 /** 保持建议目标原有的授权根选择顺序。 */
