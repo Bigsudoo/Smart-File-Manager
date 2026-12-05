@@ -19,6 +19,7 @@ import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
+import { confirmedHighKeywords, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
 import { deriveCategoryRoots, pickScopeRoot, readExecutedTopics } from './category-roots.ts'
 import { guardModelTopic, isConcreteTopic, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
@@ -271,6 +272,7 @@ interface CategoryTree {
   placements: Map<string, CategoryPlacement>
   unplaced: Set<string>
   usedFallback: boolean
+  confirmedEvidence: ConfirmedCategoryEvidence
 }
 
 interface CategoryLeaf {
@@ -790,11 +792,16 @@ export class TaskService {
       const placementKey = foldFilesystemPath(targetDir)
       const placement = categoryTree?.placements.get(placementKey)
       const fileName = basename(file.absPath)
+      const highKeywords = categoryTree && placement?.fallback === 'history' &&
+          foldFilesystemPath(placement.targetDir) === foldFilesystemPath(join(scopeRoot, placement.topic, classification.subdir))
+        ? confirmedHighKeywords(this.db, categoryTree.confirmedEvidence,
+          { taskId, root: scopeRoot, targetDir: placement.targetDir, file, classification })
+        : undefined
 
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
       let finalDir = placement?.targetDir ?? targetDir
-      let finalTier = placement?.topic === UNCLASSIFIED_GROUP ? 'low'
-        : placement && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
+      let finalTier: ConfidenceTier = highKeywords ? 'high' : placement?.topic === UNCLASSIFIED_GROUP ? 'low'
+        : (placement || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
       let topic = placement?.topic ?? classification.topic
       let reason = classification.reason
       if (placement) {
@@ -827,6 +834,9 @@ export class TaskService {
       }
 
       // 落库的是**完整目标文件路径**（目录 + 原文件名），执行阶段直接作为 toPath。
+      if (finalTier === 'high' && highKeywords) {
+        reason = `${reason.replace(`；${NEW_CATEGORY_CONFIRMATION}`, '')}；关键词已核验：${highKeywords.join('、')}`
+      }
       const finalTarget = join(finalDir, fileName)
 
       insertProposal.run(
@@ -835,7 +845,7 @@ export class TaskService {
         fileId,
         'move',
         finalTarget,
-        JSON.stringify(classification.keywords),
+        JSON.stringify((finalTier === 'high' && highKeywords) || classification.keywords),
         classification.snippet,
         finalTier,
         'pending',
@@ -2075,17 +2085,18 @@ export class TaskService {
       const subdir = additionalCategories.get(categoryKey) ?? category
       const isNew = !CLASSIFICATION_SUBDIRS.has(subdir)
       if (isNew) additionalCategories.set(categoryKey, subdir)
-      const confirmationNote = '模型建议的新目录，待用户确认'
       const pdfWithoutText = classification.snippet === '' && extname(file.absPath).toLowerCase() === '.pdf'
       const accepted: Classification = {
         ...classification,
         subdir,
         topic: isNew ? subdir : classification.topic,
+        keywords: verifiedCategoryKeywords(basename(file.absPath), classification.snippet, classification.keywords),
+        modelHighCandidate: classification.confidenceTier === 'high' && !weakPurpose.has(file.absPath),
         confidenceTier: subdir === UNCLASSIFIED_GROUP || pdfWithoutText ? 'low'
           : (isNew || weakPurpose.has(file.absPath)) && classification.confidenceTier === 'high'
             ? 'medium' : classification.confidenceTier,
-        reason: isNew && !classification.reason.endsWith(confirmationNote)
-          ? `${classification.reason}；${confirmationNote}` : classification.reason,
+        reason: isNew && !classification.reason.endsWith(NEW_CATEGORY_CONFIRMATION)
+          ? `${classification.reason}；${NEW_CATEGORY_CONFIRMATION}` : classification.reason,
       }
       result.set(file.absPath, accepted)
       return accepted
@@ -2170,7 +2181,7 @@ export class TaskService {
           }
           const classification = toClassification(suggestion, entry.snippet)
           const accepted = await accept(entry.file, classification)
-          if (accepted) this.writeModelCache(entry.key, accepted)
+          if (accepted) this.writeModelCache(entry.key, { ...accepted, confidenceTier: classification.confidenceTier })
           else failures.set(entry.file.absPath, '本地模型建议的目录未通过校验')
         }))
       } catch (error) {
@@ -2256,7 +2267,7 @@ export class TaskService {
     snippets: Map<string, SnippetResult>,
     control: ScanControl,
   ): Promise<CategoryTree> {
-    const tree: CategoryTree = { placements: new Map(), unplaced: new Set(), usedFallback: false }
+    const tree: CategoryTree = { placements: new Map(), unplaced: new Set(), usedFallback: false, confirmedEvidence: new Map() }
     const config = this.storedModelConfig()
     if (!this.modelEnabled(config)) return tree
     const apiKey = this.effectiveApiKey(config)

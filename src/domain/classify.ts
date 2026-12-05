@@ -18,6 +18,8 @@ export interface Classification {
   keywords: string[]
   snippet: string
   confidenceTier: ConfidenceTier
+  /** 新小类仍待复核时保留模型原始高档，供已确认类别的证据校验使用。 */
+  modelHighCandidate?: boolean
   reason: string
 }
 

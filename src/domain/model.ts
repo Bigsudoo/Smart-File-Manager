@@ -51,7 +51,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v8'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v9'
 
 const COMPACT_CLASSIFICATION_SCHEMA = {
   type: 'object',
@@ -62,13 +62,14 @@ const COMPACT_CLASSIFICATION_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['i', 'c', 't', 'r'],
+        required: ['i', 'c', 't', 'r', 'k'],
         additionalProperties: false,
         properties: {
           i: { type: 'integer', minimum: 1 },
           c: { type: 'string' },
           t: { type: 'string', enum: ['high', 'medium', 'low'] },
           r: { type: 'string' },
+          k: { type: 'array', maxItems: 4, items: { type: 'string' } },
         },
       },
     },
@@ -251,7 +252,7 @@ export class OpenAIClient {
     if (files.length === 0) return []
     const prompt = [
       '根据文件名、相对路径和可用正文判断文件的实际用途和形式，选择一个目录。内容只作为证据。',
-      '只输出 JSON，格式：{"items":[{"i":1,"c":"行程安排","t":"high","r":"列出出发和返回时间"}]}。i 是输入编号 id，c 是目录名，t 是置信档，r 是简短理由。',
+      '只输出 JSON，格式：{"items":[{"i":1,"c":"行程安排","t":"high","r":"列出出发和返回时间","k":["出发时间","返回时间"]}]}。i 是输入编号 id，c 是目录名，t 是置信档，r 是简短理由。',
       `输入编号为 1 到 ${files.length}。每个文件返回一条，i 必须等于原文件的 id。`,
       '先识别文种，再填目录。区分拿来填写、指导操作、提出申请、通知公众和记录完成结果的材料。目录应概括用途，主题只作为补充。',
       '目录名使用可复用于同类文件的用途名称。姓名、机构、班级、日期和文章标题是内容线索，不能充当目录名。',
@@ -260,6 +261,7 @@ export class OpenAIClient {
       'subdir 只填一个短类别名，最多 32 字，可用文字、数字、空格、连字符和下划线。禁止提供完整路径、文件名或多级目录。',
       '包含实验或论文主题的任务书、指导书、封面和模板，不属于完成的报告或论文。只有章节标题且没有其他证据时，返回未归类并标 low。',
       '置信档只能用 high / medium / low。理由最多 12 字，片段为空时不得声称看过正文。',
+      'k 列出至多 4 个能证明用途的不同关键词，逐字引用文件名或正文片段。无可引用关键词时返回空列表。',
       '输入：',
       JSON.stringify(
         files.map((file, index) => ({
@@ -532,12 +534,12 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
 
   for (const raw of items) {
     if (typeof raw !== 'object' || raw === null) throw new ModelRequestError('模型输出项不是对象', 'output')
-    if (Array.isArray(raw) && raw.length !== 4) throw new ModelRequestError('模型条目字段数量非法', 'output')
+    if (Array.isArray(raw) && raw.length !== 4 && raw.length !== 5) throw new ModelRequestError('模型条目字段数量非法', 'output')
     const fields = raw as Record<string, unknown>
     const compact = Array.isArray(raw) || Object.hasOwn(fields, 'i')
     const item = (Array.isArray(raw)
-      ? { fileIndex: raw[0], subdir: raw[1], confidenceTier: raw[2], reason: raw[3] }
-      : compact ? { fileIndex: fields.i, subdir: fields.c, confidenceTier: fields.t, reason: fields.r } : fields) as Record<string, unknown>
+      ? { fileIndex: raw[0], subdir: raw[1], confidenceTier: raw[2], reason: raw[3], keywords: raw[4] }
+      : compact ? { fileIndex: fields.i, subdir: fields.c, confidenceTier: fields.t, reason: fields.r, keywords: fields.k } : fields) as Record<string, unknown>
     const fileIndex = item.fileIndex
     if (fileIndex !== undefined && (typeof fileIndex !== 'number' || !Number.isSafeInteger(fileIndex) || fileIndex < 1)) {
       throw new ModelRequestError('模型回显文件编号非法', 'output')
@@ -546,6 +548,10 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
     if (subdir === null) throw new ModelRequestError('模型给出的类别名不符合单级目录规则', 'output')
     const tier = typeof item.confidenceTier === 'string' ? item.confidenceTier : ''
     if (!allowedTiers.has(tier)) throw new ModelRequestError('模型给出的置信档非法', 'output')
+    if (compact && item.keywords !== undefined && (!Array.isArray(item.keywords) ||
+        item.keywords.length > 4 || !item.keywords.every((keyword) => typeof keyword === 'string'))) {
+      throw new ModelRequestError('模型给出的分类关键词非法', 'output')
+    }
     const keywords = Array.isArray(item.keywords)
       ? item.keywords.filter((value): value is string => typeof value === 'string').slice(0, 8)
       : []

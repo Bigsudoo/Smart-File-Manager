@@ -273,6 +273,12 @@ describe('模型输出校验（BR-07）', () => {
     assert.throws(() => parseSuggestions('{"items":[[0,"考试资料","medium","期末试卷"]]}'), ModelRequestError)
   })
 
+  it('读取并校验精简编号响应的证据关键词', () => {
+    const [suggestion] = parseSuggestions('{"items":[{"i":1,"c":"发布步骤","t":"high","r":"描述发布流程","k":["灰度切换","回滚验证"]}]}')
+    assert.deepEqual(suggestion?.keywords, ['灰度切换', '回滚验证'])
+    assert.throws(() => parseSuggestions('{"items":[{"i":1,"c":"发布步骤","t":"high","r":"描述发布流程","k":[1]}]}'), ModelRequestError)
+  })
+
   it('接受新类别名并拒绝路径、设备名和多级目录', () => {
     const reply = (subdir: string) => JSON.stringify({ items: [{ subdir, confidenceTier: 'high' }] })
     assert.equal(parseSuggestions(reply('  公示与通知  '))[0]?.subdir, '公示与通知')

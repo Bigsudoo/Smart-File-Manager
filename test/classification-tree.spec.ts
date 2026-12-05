@@ -32,6 +32,7 @@ function createService(
   groupCategories: GroupCategories,
   leafCalls: ModelFilePayload[] = [],
   subdirForFile: (fileName: string) => string = (fileName) => fileName === '资料未定.txt' ? '未归类' : '发布步骤',
+  evidence: string[] = [],
 ): TaskService {
   const service = new TaskService(db, fakePolicy(), undefined, undefined, undefined, () => ({
     async test() { return { ok: true, latencyMs: 1, error: null } },
@@ -42,7 +43,7 @@ function createService(
         fileIndex: index + 1,
         subdir: subdirForFile(file.fileName),
         topic: null,
-        keywords: [],
+        keywords: evidence,
         confidenceTier: 'high',
         reason: '根据正文判断用途',
       }))
@@ -54,6 +55,47 @@ function createService(
 }
 
 describe('本机模型归纳目录树', () => {
+  it('已执行的小类复用时，只有在本文件核验两个独立关键词才保留 high', async () => {
+    const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: '系统与技术', subdir,
+    })), [], (fileName) => fileName === '巡检说明.txt' ? '故障巡检' : '发布步骤',
+    ['灰度切换', '灰度', '回滚验证', '告警阈值', '未出现的关键词'])
+    const otherRoot = await makeTempDir('folio-tree-unconfirmed-')
+    try {
+      await touch(scanRoot, '首份说明.txt', '首先完成灰度切换，然后进行回滚验证。')
+      await touch(scanRoot, '巡检说明.txt', '按告警阈值进行处置。')
+      const first = await service.createTask({ rangeRoots: [scanRoot] })
+      assert.equal((await scanAndWait(service, first.id)).status, 'completed')
+      const initial = service.listProposals(first.id).items
+      assert.deepEqual(initial.map(({ confidenceTier }) => confidenceTier), ['medium', 'medium'])
+      assert.equal(service.patchProposals(first.id, [{ op: 'confirm', proposalIds: initial.map(({ id }) => id) }]).applied, 2)
+      assert.deepEqual((await service.execute(first.id)).items.map(({ result }) => result), ['success', 'success'])
+
+      const content = '灰度切换全部完成，回滚验证已通过。'
+      await touch(scanRoot, '证据齐全.txt', content)
+      await touch(scanRoot, '仅一个命中.txt', '灰度切换已完成，暂未复核。')
+      await touch(scanRoot, '已有规则冲突.txt', `${content} 附有作业要求和文献来源。`)
+      await touch(scanRoot, '历史证据冲突.txt', `${content} 定期检查告警阈值。`)
+      await touch(otherRoot, '其他范围.txt', content)
+      for (let index = 0; index < 2; index += 1) {
+        const task = await service.createTask({ rangeRoots: [scanRoot, otherRoot] })
+        assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+        const listed = new Map(service.listProposals(task.id).items.map((proposal) => [proposal.fileName, proposal]))
+        const verified = listed.get('证据齐全.txt')
+        assert.equal(verified?.targetPath, join(scanRoot, '系统与技术', '发布步骤', '证据齐全.txt'))
+        assert.equal(verified?.confidenceTier, 'high')
+        assert.deepEqual(verified?.keywords, ['灰度切换', '回滚验证'])
+        assert.match(verified?.reason ?? '', /关键词已核验/)
+        assert.equal(listed.get('仅一个命中.txt')?.confidenceTier, 'medium')
+        assert.equal(listed.get('已有规则冲突.txt')?.confidenceTier, 'medium')
+        assert.equal(listed.get('历史证据冲突.txt')?.confidenceTier, 'medium')
+        assert.equal(listed.get('其他范围.txt')?.confidenceTier, 'medium')
+      }
+    } finally {
+      await cleanup(otherRoot)
+    }
+  })
+
   it('只提交类别与数量，预览保留叶子分类依据，确认后按两层目录移动并可撤销', async () => {
     const reportName = '实验报告.txt'
     const reportContent = '测量过程已有结果和结论'
