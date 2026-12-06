@@ -420,10 +420,6 @@ function pendingIds() {
   return state.proposals.filter((item) => item.status === 'pending').map((item) => item.id)
 }
 
-function isSelectedByDefault(item) {
-  return item.status === 'pending' && (item.confidenceTier === 'high' || item.confidenceTier === 'medium')
-}
-
 function pendingSelection() {
   const tiers = { high: 0, medium: 0, low: 0 }
   const ids = []
@@ -506,7 +502,7 @@ async function loadMoreProposals() {
     for (const item of page.items) {
       if (existing.has(item.id)) continue
       state.proposals.push(item)
-      if (isSelectedByDefault(item)) state.selected.add(item.id)
+      if (globalThis.isSelectedByDefault(item)) state.selected.add(item.id)
     }
     state.proposalCursor = page.nextCursor
     renderPreview()
@@ -976,7 +972,7 @@ async function loadPreview(taskId) {
 
   if (!state.selectionReady) {
     state.collapsedGroups.clear()
-    state.selected = new Set(page.items.filter(isSelectedByDefault).map((item) => item.id))
+    state.selected = new Set(page.items.filter(globalThis.isSelectedByDefault).map((item) => item.id))
     state.selectionReady = true
   } else {
     const pending = new Set(pendingIds())
