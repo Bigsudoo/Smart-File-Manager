@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
-import { CATEGORY_TOPICS } from '../src/domain/category-topics.ts'
+import { CATEGORY_TOPICS, isConcreteTopic } from '../src/domain/category-topics.ts'
 import { DomainError } from '../src/domain/errors.ts'
 import { ModelRequestError, OpenAIClient, parseSuggestions } from '../src/domain/model.ts'
 import type { ModelFilePayload, ModelSuggestion, SecretStore } from '../src/domain/model.ts'
@@ -330,6 +330,39 @@ describe('模型输出校验（BR-07）', () => {
 describe('本机模型归纳上级主题', () => {
   const categories = [{ subdir: '水费账单', count: 2 }, { subdir: '电费账单', count: 3 }]
   const config = { baseUrl: 'http://127.0.0.1:11434/v1', model: 'demo-model', apiKey: 'local' }
+
+  it('小类约束为具体名词，六个大类均不匹配时要求使用其他资料', async () => {
+    const client = new OpenAIClient(config, async (_url, init) => {
+      const body = JSON.parse(String(init?.body))
+      const schema = body.response_format.json_schema
+      let reply: object
+      if (schema.name === 'classification') {
+        assert.deepEqual(schema.schema.properties.items.items.properties.c, { type: 'string', minLength: 2, maxLength: 8 })
+        const prompt: string = body.messages[1].content
+        assert.match(prompt, /2–8 字的名词性用途/)
+        assert.match(prompt, /禁止时间短语、动词短语和泛词/)
+        assert.match(prompt, /吊装作业等施工作业不属于课程作业/)
+        const reusable = prompt.split('\n').find((line) => line.startsWith('可复用的小类'))!
+        assert.match(reusable, /钥匙签收/)
+        assert.doesNotMatch(reusable, /工作记录/)
+        reply = { items: [{ i: 1, c: '影像相册', t: 'medium', r: '生活照片', k: [] }] }
+      } else {
+        const prompt: string = body.messages[0].content
+        for (const category of CATEGORY_TOPICS.filter(isConcreteTopic)) assert.ok(prompt.includes(`${category}：用于`))
+        assert.match(prompt, /都不匹配时.*必须填「其他资料」/)
+        assert.match(body.messages[1].content, /逐个用途独立匹配定义/)
+        reply = { groups: [{ name: '其他资料', leaves: ['影像相册'] }] }
+      }
+      return Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }] })
+    })
+    const [suggestion] = await client.classify([{
+      fileName: '周末.txt', relPath: '周末.txt', fileType: 'document', snippet: '按拍摄日期收藏生活照片。',
+    }], undefined, ['钥匙签收', '工作记录'])
+    assert.equal(suggestion?.subdir, '影像相册')
+    assert.deepEqual(await client.groupCategories([{ subdir: '影像相册', count: 1 }], []), [
+      { categoryIndex: 1, topic: '其他资料', subdir: '影像相册' },
+    ])
+  })
 
   it('只发送类别摘要，约束编号范围，并按编号关联分组建议', async () => {
     const client = new OpenAIClient(config, async (url, init) => {
