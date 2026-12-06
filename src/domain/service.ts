@@ -63,6 +63,7 @@ import { extractPdfOcr, extractPdfText, extractSnippet, OFFICE_MAX_BYTES, PDF_MA
 import { isTextLike } from '../shared/text-extract.mjs'
 import { Journal } from './journal.ts'
 import { MoveTransaction } from './executor.ts'
+import { revertExecutionItem, type RevertExecutionRow } from './revert-execution-item.ts'
 import { TaskState, mapTaskRow, type TaskRow } from './task-state.ts'
 import { RecoveryService, type RecoveryResult } from './recovery.ts'
 import type {
@@ -110,6 +111,9 @@ import { DEFAULT_SETTINGS } from './types.ts'
 
 const DEFAULT_INCLUDE_TYPES: FileType[] = ['document', 'archive', 'image']
 const INSERT_BATCH = 500
+const REVERT_EXPORT_STATUS: Record<ExecutionBatchRevert['result'], string> = {
+  completed: '已撤销（completed）', partially_completed: '部分撤销', failed: '撤销失败',
+}
 
 interface ProposalRow {
   id: string
@@ -297,6 +301,7 @@ export class TaskService {
   }) => ModelSupervisor
   /** FR-19：按任务保存扫描作业（内存态，不落库）。 */
   private readonly scans = new Map<string, ScanJobState>()
+  private readonly activeReverts = new Set<string>()
   private readonly journalNote = '执行与撤销均已接入（FR-09 ~ FR-12）；撤销窗口由设置项 undoWindowHours 控制'
 
   constructor(
@@ -1552,42 +1557,38 @@ export class TaskService {
    * FR-11 / FR-12：撤销一次执行批次。
    *
    * BR-09：撤销前逐个比对内容哈希，被修改或被占用的项标 notRecoverable，绝不覆盖。
-   * D-02：超出撤销窗口直接拒绝；同一批次只允许撤销一次。
+   * D-02：超出撤销窗口直接拒绝；只重试尚未成功撤销的项。
    */
   async revert(taskId: string, options: RevertOptions): Promise<RevertReportDto> {
     const task = this.requireTask(taskId)
-    if (task.status !== 'completed' && task.status !== 'partially_failed') {
+    if (this.activeReverts.has(taskId)) {
+      throw new DomainError('E_TASK_BUSY', '该任务正在撤销', { taskId })
+    }
+    if (task.status !== 'completed' && task.status !== 'partially_failed' && task.status !== 'reverted') {
       throw new DomainError('E_TASK_STATE_INVALID', `任务状态 ${task.status} 不允许撤销`, { status: task.status })
     }
 
     const rows = this.db
       .prepare(
-        `SELECT id, proposal_id, from_path, to_path, finished_at
-         FROM execution_items
-         WHERE task_id = ? AND execution_id = ? AND result = 'success'
-         ORDER BY finished_at`,
+        `SELECT e.id, e.proposal_id, e.from_path, e.to_path, e.finished_at,
+           EXISTS (SELECT 1 FROM revert_items i WHERE i.execution_item_id = e.id AND i.result = 'reverted') AS already_reverted
+         FROM execution_items e
+         WHERE e.task_id = ? AND e.execution_id = ? AND e.result = 'success'
+           AND NOT EXISTS (SELECT 1 FROM revert_runs r WHERE r.id = e.execution_id)
+         ORDER BY e.finished_at`,
       )
-      .all(taskId, options.executionId) as Array<{
-      id: string
-      proposal_id: string
-      from_path: string
-      to_path: string
-      finished_at: string | null
-    }>
+      .all(taskId, options.executionId) as unknown as Array<RevertExecutionRow & { finished_at: string | null; already_reverted: number }>
 
     if (rows.length === 0) {
       throw new DomainError('E_INVALID_ARGUMENT', '该批次没有可撤销的成功项', { executionId: options.executionId })
     }
 
-    for (const row of rows) {
-      const already = this.db
-        .prepare('SELECT result FROM revert_items WHERE execution_item_id = ? LIMIT 1')
-        .get(row.id) as { result: string } | undefined
-      if (already) {
-        throw new DomainError('E_TASK_STATE_INVALID', '该批次已经撤销过，不允许重复撤销', { executionItemId: row.id })
-      }
+    const pending = rows.filter((row) => !row.already_reverted)
+    if (pending.length === 0) {
+      throw new DomainError('E_TASK_STATE_INVALID', '该批次的可恢复项已全部撤销', { executionId: options.executionId })
     }
 
+    // D-02：重试仍以原批次最早的成功项计算窗口。
     const hours = this.readUndoWindowHours()
     const finishedTimes = rows
       .map((row) => (row.finished_at ? Date.parse(row.finished_at) : Number.NaN))
@@ -1599,93 +1600,35 @@ export class TaskService {
 
     const mode = options.mode ?? 'all'
     const revertId = randomUUID()
-    const startedAt = new Date().toISOString()
     this.db
       .prepare(
         'INSERT INTO revert_runs (id, task_id, execution_id, mode, result, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(revertId, taskId, options.executionId, mode, 'running', startedAt, null)
+      .run(revertId, taskId, options.executionId, mode, 'running', new Date().toISOString(), null)
 
     const transaction = new MoveTransaction(this.db, this.ops, this.journal)
     const items: RevertItemDto[] = []
-
-    for (const row of rows) {
-      const precheck = await this.precheckRevert(row)
-      if (precheck) {
-        items.push({
-          executionItemId: row.id,
-          result: mode === 'recoverableOnly' ? 'skipped' : 'notRecoverable',
-          reason: precheck.reason,
-          code: precheck.code,
-        })
-        continue
-      }
-
-      try {
-        const outcome = await transaction.run({
-          taskId,
-          proposalId: row.proposal_id,
-          fromPath: row.to_path,
-          toPath: row.from_path,
-          executionId: revertId,
-          op: 'revertMove',
-        })
-        items.push({
-          executionItemId: row.id,
-          result: outcome.result === 'success' ? 'reverted' : 'failed',
-          reason: outcome.message,
-          code: outcome.errorCode,
-        })
-      } catch (error) {
-        if (!isDomainError(error)) throw error
-        items.push({ executionItemId: row.id, result: 'failed', reason: error.message, code: error.code })
-      }
-    }
-
-    const revertedCount = items.filter((item) => item.result === 'reverted').length
-    const result: RevertReportDto['result'] =
-      revertedCount === items.length ? 'completed' : revertedCount > 0 ? 'partially_completed' : 'failed'
-
-    this.db
-      .prepare('UPDATE revert_runs SET result = ?, finished_at = ? WHERE id = ?')
-      .run(result, new Date().toISOString(), revertId)
-    // SRS 5.4：completed / partially_failed → reverted（执行撤销后）；逐项结果在 revert_items 里。
-    this.taskState.completeRevert(taskId)
     const insertItem = this.db.prepare(
       'INSERT INTO revert_items (id, revert_run_id, execution_item_id, result, reason, code) VALUES (?, ?, ?, ?, ?, ?)',
     )
-    for (const item of items) {
-      insertItem.run(randomUUID(), revertId, item.executionItemId, item.result, item.reason, item.code)
-    }
-
-    return { revertId, taskId, result, items }
-  }
-
-  private async precheckRevert(row: {
-    id: string
-    from_path: string
-    to_path: string
-  }): Promise<{ reason: string; code: string } | null> {
-    const current = await this.ops.statFile(row.to_path)
-    if (current === null) {
-      return { reason: '目标文件已不存在，无法撤销', code: 'E_TASK_STATE_INVALID' }
-    }
-    const original = await this.ops.statFile(row.from_path)
-    if (original !== null) {
-      return { reason: '原位置已被占用，不覆盖', code: 'E_NAME_CONFLICT' }
-    }
-    const committed = this.db
-      .prepare(
-        "SELECT content_hash FROM journal WHERE execution_item_id = ? AND state = 'committed' ORDER BY seq DESC LIMIT 1",
-      )
-      .get(row.id) as { content_hash: string | null } | undefined
-    if (committed?.content_hash) {
-      const hash = await this.ops.hashFile(row.to_path)
-      if (hash !== committed.content_hash) {
-        return { reason: '文件内容在执行后被修改，不可恢复', code: 'E_UNDO_CONFLICT' }
+    this.activeReverts.add(taskId)
+    try {
+      for (const row of pending) {
+        const item = await revertExecutionItem(this.db, this.ops, transaction, row, taskId, revertId, mode)
+        insertItem.run(randomUUID(), revertId, item.executionItemId, item.result, item.reason, item.code)
+        items.push(item)
       }
+      const revertedCount = items.filter((item) => item.result === 'reverted').length
+      const result = revertedCount === items.length ? 'completed' : revertedCount > 0 ? 'partially_completed' : 'failed'
+      withTransaction(this.db, () => {
+        this.db.prepare('UPDATE revert_runs SET result = ?, finished_at = ? WHERE id = ?')
+          .run(result, new Date().toISOString(), revertId)
+        if (revertedCount > 0) this.taskState.completeRevert(taskId)
+      })
+      return { revertId, taskId, result, items }
+    } finally {
+      this.activeReverts.delete(taskId)
     }
-    return null
   }
 
   /* ---------------- 本机模型 Provider（ADR-004） ---------------- */
@@ -2713,7 +2656,7 @@ export class TaskService {
         result: item.result === 'success' ? '成功' : '失败',
         errorCode: item.errorCode ?? '',
         message: item.message ?? '',
-        revert: batch.revert ? `已撤销（${batch.revert.result}）` : '未撤销',
+        revert: batch.revert ? REVERT_EXPORT_STATUS[batch.revert.result] : '未撤销',
       })),
     )
 
@@ -3023,14 +2966,14 @@ export class TaskService {
     }>
 
     const revertRows = this.db
-      .prepare('SELECT id, execution_id, result, finished_at FROM revert_runs WHERE task_id = ?')
+      .prepare('SELECT id, execution_id, result, finished_at FROM revert_runs WHERE task_id = ? ORDER BY rowid')
       .all(taskId) as unknown as Array<{
       id: string
       execution_id: string
       result: string
       finished_at: string | null
     }>
-    const revertByExecution = new Map(revertRows.map((row) => [row.execution_id, row]))
+    const revertByExecution = new Map(revertRows.filter((row) => row.finished_at !== null).map((row) => [row.execution_id, row]))
     const revertIds = new Set(revertRows.map((row) => row.id))
 
     const batches = new Map<string, ExecutionBatch>()

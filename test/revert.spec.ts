@@ -9,16 +9,41 @@
 
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
+import { DomainError } from '../src/domain/errors.ts'
+import { NodeFileOps } from '../src/domain/file-ops.ts'
 import { Journal } from '../src/domain/journal.ts'
 import { TaskService } from '../src/domain/service.ts'
+import { TaskState } from '../src/domain/task-state.ts'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, snapshotTree, touch } from './helpers.ts'
 
 let workDir: string
 let scanRoot: string
 let db: Database
 let service: TaskService
+
+class OccupiedFileOps extends NodeFileOps {
+  readonly attempts: string[] = []
+  private readonly blocked: ReadonlySet<string>
+  private readonly occupiedCode: string
+
+  constructor(blocked: ReadonlySet<string>, occupiedCode = 'EPERM') {
+    super()
+    this.blocked = blocked
+    this.occupiedCode = occupiedCode
+  }
+
+  override async renameNoOverwrite(from: string, to: string): Promise<void> {
+    this.attempts.push(from)
+    if (this.blocked.has(from)) {
+      if (this.occupiedCode === 'E_FILE_OCCUPIED') throw new DomainError('E_FILE_OCCUPIED', '文件被占用')
+      throw Object.assign(new Error('文件被其他程序占用'), { code: this.occupiedCode })
+    }
+    await super.renameNoOverwrite(from, to)
+  }
+}
 
 beforeEach(async () => {
   workDir = await makeTempDir('folio-revert-work-')
@@ -46,6 +71,11 @@ async function executeAll(): Promise<{ taskId: string; executionId: string; targ
   const report = await service.execute(task.id)
   assert.equal(report.status, 'completed')
   return { taskId: task.id, executionId: report.executionId, targets }
+}
+
+async function snapshotFiles(): Promise<Record<string, string>> {
+  const tree = await snapshotTree(scanRoot)
+  return Object.fromEntries(Object.entries(tree).filter(([, entry]) => entry !== 'dir'))
 }
 
 describe('撤销成功路径', () => {
@@ -143,5 +173,132 @@ describe('批次与窗口约束', () => {
     const skipped = report.items.find((item) => item.result === 'skipped')
     assert.ok(skipped, '可恢复模式下不可恢复项应为 skipped')
     assert.equal(report.result, 'partially_completed')
+  })
+})
+
+describe('FR-12：撤销失败与重试', () => {
+  const retryHint = /文件可能正被其他程序占用，关闭后重试$/
+  const fullyReverted = { code: 'E_TASK_STATE_INVALID', message: '该批次的可恢复项已全部撤销' }
+
+  it('EPERM 全失败保持任务状态，仍被占用时也可以再次尝试', async () => {
+    const { taskId, executionId, targets } = await executeAll()
+    const before = service.getTask(taskId)
+    const occupied = new OccupiedFileOps(new Set(targets))
+    service = new TaskService(db, fakePolicy(), undefined, occupied)
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const report = await service.revert(taskId, { executionId })
+      assert.equal(report.result, 'failed')
+      assert.equal(report.items.length, 2)
+      for (const item of report.items) {
+        assert.equal(item.result, 'failed')
+        assert.equal(item.code, 'E_PERMISSION_DENIED')
+        assert.match(item.reason ?? '', retryHint)
+      }
+      assert.deepEqual(service.getTask(taskId), before)
+      assert.deepEqual(service.getRevert(taskId, report.revertId), report)
+      assert.equal(service.listExecutions(taskId).items[0]?.revert?.revertId, report.revertId)
+    }
+    assert.equal(occupied.attempts.length, 4)
+    const rollback = db.prepare("SELECT COUNT(*) AS n FROM journal WHERE state = 'rolledBack' AND error_code = 'E_PERMISSION_DENIED'").get()
+    assert.equal(rollback?.n, 4)
+  })
+
+  it('解除占用后可以重试旧版误标为 reverted 的失败批次', async () => {
+    const originalFiles = await snapshotFiles()
+    const { taskId, executionId, targets } = await executeAll()
+    const occupied = new OccupiedFileOps(new Set(targets), 'E_FILE_OCCUPIED')
+    service = new TaskService(db, fakePolicy(), undefined, occupied)
+    const failed = await service.revert(taskId, { executionId })
+    assert.equal(failed.result, 'failed')
+    assert.equal(failed.items.length, 2)
+    for (const item of failed.items) {
+      assert.equal(item.code, 'E_FILE_OCCUPIED')
+      assert.match(item.reason ?? '', retryHint)
+    }
+    // 旧版全失败后也会写入 reverted。
+    new TaskState(db).completeRevert(taskId)
+
+    service = new TaskService(db, fakePolicy())
+    const report = await service.revert(taskId, { executionId })
+    assert.equal(report.result, 'completed')
+    assert.equal(report.items.length, 2)
+    assert.equal(service.getTask(taskId).status, 'reverted')
+    assert.deepEqual(await snapshotFiles(), originalFiles)
+  })
+
+  it('所有成功项已还原时明确拒绝，也不能把反向移动当成整理批次撤销', async () => {
+    const { taskId, executionId } = await executeAll()
+    const report = await service.revert(taskId, { executionId })
+    assert.equal(report.result, 'completed')
+    await assert.rejects(service.revert(taskId, { executionId }), fullyReverted)
+    await assert.rejects(service.revert(taskId, { executionId: report.revertId }), { code: 'E_INVALID_ARGUMENT' })
+    assert.equal(service.listExecutions(taskId).items.length, 1)
+  })
+
+  it('部分成功后以 reverted 展示，重试只移动失败项', async () => {
+    const { taskId, executionId, targets } = await executeAll()
+    const [blockedTarget] = targets as [string, string]
+    service = new TaskService(db, fakePolicy(), undefined, new OccupiedFileOps(new Set([blockedTarget])))
+    const partial = await service.revert(taskId, { executionId })
+    assert.equal(partial.result, 'partially_completed')
+    assert.equal(service.getTask(taskId).status, 'reverted')
+    const failed = partial.items.find((item) => item.result === 'failed')
+    assert.ok(failed)
+    assert.equal(partial.items.filter((item) => item.result === 'reverted').length, 1)
+
+    const available = new OccupiedFileOps(new Set())
+    service = new TaskService(db, fakePolicy(), undefined, available)
+    const retry = await service.revert(taskId, { executionId })
+    assert.equal(retry.result, 'completed')
+    assert.deepEqual(retry.items.map((item) => item.executionItemId), [failed.executionItemId])
+    assert.deepEqual(available.attempts, [blockedTarget])
+    await assert.rejects(service.revert(taskId, { executionId }), fullyReverted)
+  })
+
+  for (const mode of ['all', 'recoverableOnly'] as const) {
+    it(`${mode} 模式下暂不可恢复的项解除冲突后可以重试`, async () => {
+      const { taskId, executionId } = await executeAll()
+      const original = await touch(scanRoot, '实验一-实验报告.pdf', 'OCCUPIED')
+      const first = await service.revert(taskId, { executionId, mode })
+      const blocked = first.items.find((item) => item.code === 'E_NAME_CONFLICT')
+      assert.equal(blocked?.result, mode === 'all' ? 'notRecoverable' : 'skipped')
+      await unlink(original)
+      const retry = await service.revert(taskId, { executionId, mode })
+      assert.equal(retry.result, 'completed')
+      assert.deepEqual(retry.items.map((item) => item.executionItemId), [blocked?.executionItemId])
+    })
+  }
+
+  it('并发撤销同一任务时只允许一次开始移动', async () => {
+    const { taskId, executionId } = await executeAll()
+    const first = service.revert(taskId, { executionId })
+    await assert.rejects(service.revert(taskId, { executionId }), { code: 'E_TASK_BUSY' })
+    assert.equal((await first).result, 'completed')
+  })
+
+  it('重试使用原批次的窗口，即使最早完成的项已经还原', async () => {
+    const { taskId, executionId, targets } = await executeAll()
+    service = new TaskService(db, fakePolicy(), undefined, new OccupiedFileOps(new Set(targets.slice(0, 1))))
+    const first = await service.revert(taskId, { executionId })
+    const restored = first.items.find((item) => item.result === 'reverted')
+    assert.ok(restored)
+    db.prepare('UPDATE execution_items SET finished_at = ? WHERE id = ?')
+      .run(new Date(Date.now() - 3 * 24 * 3600_000).toISOString(), restored.executionItemId)
+    await assert.rejects(service.revert(taskId, { executionId }), { code: 'E_UNDO_WINDOW_EXPIRED' })
+  })
+
+  it('正常批次的 101 项均可成功撤销', async () => {
+    for (let index = 0; index < 99; index += 1) {
+      await touch(scanRoot, `批次${index}-实验报告.txt`, `取样记录 ${index}`)
+    }
+    const originalFiles = await snapshotFiles()
+    const { taskId, executionId } = await executeAll()
+    const report = await service.revert(taskId, { executionId })
+    assert.equal(report.result, 'completed')
+    assert.equal(report.items.length, 101)
+    assert.ok(report.items.every((item) => item.result === 'reverted'))
+    assert.equal(service.getTask(taskId).status, 'reverted')
+    assert.deepEqual(await snapshotFiles(), originalFiles)
   })
 })

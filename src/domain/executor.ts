@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, parse } from 'node:path'
 import type { Database } from './db.ts'
 import { DomainError, isDomainError, type ErrorCode } from './errors.ts'
-import type { FileOps } from './file-ops.ts'
+import { mapFileAccessError, type FileOps } from './file-ops.ts'
 import type { Journal, JournalMode } from './journal.ts'
 
 /** 测试用：模拟进程在此刻崩溃（不写任何后续日志）。 */
@@ -108,7 +108,8 @@ export class MoveTransaction {
       return this.finish(input, executionItemId, mode, 'success', null, null)
     } catch (error) {
       if (error instanceof SimulatedCrash) throw error
-      if (!isDomainError(error)) throw error
+      const failure = isDomainError(error) ? error : mapFileAccessError(error, input.fromPath, input.toPath)
+      if (!failure) throw error
       // 文件操作失败：只要源文件未被改动，就可以安全回滚（ADR-002 §3）。
       this.journal.append({
         executionItemId,
@@ -119,10 +120,10 @@ export class MoveTransaction {
         toPath: input.toPath,
         tmpPath,
         contentHash,
-        errorCode: error.code,
-        reason: error.message,
+        errorCode: failure.code,
+        reason: failure.message,
       })
-      return this.finish(input, executionItemId, mode, 'failed', error.code, error.message)
+      return this.finish(input, executionItemId, mode, 'failed', failure.code, failure.message)
     }
   }
 

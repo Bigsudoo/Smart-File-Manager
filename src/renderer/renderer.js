@@ -455,7 +455,7 @@ function updatePreviewToolbar() {
   const canRevert =
     !state.busy &&
     state.lastExecutionId !== null &&
-    (state.taskStatus === 'completed' || state.taskStatus === 'partially_failed')
+    canUndoTask(state.taskStatus)
   $('revert-all').disabled = !canRevert
   $('revert-recoverable').disabled = !canRevert
   $('refresh-preview').disabled = state.busy
@@ -1227,11 +1227,13 @@ async function executeConfirmed() {
   }
 }
 
-function renderRevert(report) {
-  $('result-card').hidden = false
-  const label = report.result === 'completed' ? '完成' : report.result === 'partially_completed' ? '部分完成' : '失败'
-  $('revert-summary').textContent = `撤销${label}：共 ${report.items.length} 项`
-  const host = $('revert-items')
+const REVERT_LABEL = { completed: '撤销完成', partially_completed: '部分撤销', failed: '撤销失败' }
+
+function canUndoTask(status) {
+  return ['completed', 'partially_failed', 'reverted'].includes(status)
+}
+
+function renderRevertItems(host, report) {
   host.replaceChildren()
   for (const item of report.items) {
     const row = el('div', 'result-row')
@@ -1248,7 +1250,7 @@ function renderRevert(report) {
 
 async function revertExecution(mode) {
   if (!state.taskId || !state.lastExecutionId || state.busy) return
-  const count = mode === 'recoverableOnly' ? '仅撤销可恢复项' : '尝试撤销本次执行的全部成功项'
+  const count = mode === 'recoverableOnly' ? '仅撤销可恢复项' : '尝试撤销尚未还原的成功项'
   const ok = await askConfirm({
     title: '确认撤销本次执行？',
     lines: [
@@ -1268,11 +1270,14 @@ async function revertExecution(mode) {
       executionId: state.lastExecutionId,
       mode,
     })
+    if (report.result === 'completed') state.lastExecutionId = null
     await loadPreview(state.taskId)
-    renderRevert(report)
+    $('result-card').hidden = false
+    $('revert-summary').textContent = `${REVERT_LABEL[report.result]}：共 ${report.items.length} 项`
+    renderRevertItems($('revert-items'), report)
     const reverted = report.items.filter((item) => item.result === 'reverted').length
-    setStatus(`撤销${report.result === 'completed' ? '完成' : '结束'}：${reverted} 项已还原`)
-    void notifyUser('撤销完成', `${reverted} 项已还原`)
+    setStatus(`${REVERT_LABEL[report.result]}：${reverted} 项已还原`)
+    void notifyUser(REVERT_LABEL[report.result], `${reverted} 项已还原`)
   } catch (error) {
     setStatus(`撤销失败：${error.message}`)
   } finally {
@@ -1692,7 +1697,7 @@ function renderRecordDetail() {
     (acc, batch) => {
       acc.success += batch.counts.success
       acc.failed += batch.counts.failed
-      if (batch.revert) acc.reverted += 1
+      if (batch.revert?.result === 'completed') acc.reverted += 1
       return acc
     },
     { success: 0, failed: 0, reverted: 0 },
@@ -1722,7 +1727,7 @@ function renderRecordDetail() {
     head.append(el('span', undefined, `批次 ${String(batch.executionId).slice(0, 8)}…`))
     head.append(el('span', 'tag tag-success', `成功 ${batch.counts.success}`))
     if (batch.counts.failed > 0) head.append(el('span', 'tag tag-failed', `失败 ${batch.counts.failed}`))
-    if (batch.revert) head.append(el('span', 'tag tag-excluded', `已撤销（${batch.revert.result}）`))
+    if (batch.revert) head.append(el('span', 'tag tag-excluded', REVERT_LABEL[batch.revert.result]))
     card.append(head)
     if (batch.finishedAt) card.append(el('div', 'path-line', new Date(batch.finishedAt).toLocaleString()))
 
@@ -1748,14 +1753,29 @@ function renderRecordDetail() {
       card.append(row)
     }
 
-    if (!batch.revert && (task.status === 'completed' || task.status === 'partially_failed')) {
-      const revert = el('button', 'btn btn-sm btn-danger', '撤销这批')
+    if (batch.counts.success > 0 && batch.revert?.result !== 'completed' && canUndoTask(task.status)) {
+      const revert = el('button', 'btn btn-sm btn-danger', batch.revert ? '重试撤销' : '撤销这批')
       revert.type = 'button'
       revert.addEventListener('click', () => void revertFromHistory(task, batch))
       const actions = el('div', 'row')
       actions.style.marginTop = '8px'
       actions.append(revert)
       card.append(actions)
+    }
+    if (batch.revert) {
+      const details = el('details')
+      const results = el('div')
+      details.append(el('summary', 'hint', '查看最近一次撤销结果'), results)
+      details.addEventListener('toggle', async () => {
+        if (!details.open || results.hasChildNodes()) return
+        try {
+          const report = await invoke(`GET /v1/tasks/${task.id}/reverts/${batch.revert.revertId}`)
+          renderRevertItems(results, report)
+        } catch (error) {
+          setRecordStatus(`读取撤销结果失败：${error.message}`)
+        }
+      })
+      card.append(details)
     }
     host.append(card)
   }
@@ -1776,14 +1796,11 @@ async function revertFromHistory(task, batch) {
     const report = await invoke(`POST /v1/tasks/${task.id}/reverts`, { executionId: batch.executionId, mode: 'all' })
     await loadRecords()
     const reverted = report.items.filter((item) => item.result === 'reverted').length
-    setStatus(`撤销${report.result === 'completed' ? '完成' : '结束'}：${reverted} 项已还原`)
+    setRecordStatus(`${REVERT_LABEL[report.result]}：${reverted} 项已还原`)
     const refreshed = state.records.find((item) => item.id === task.id)
-    if (refreshed) {
-      state.recordDetail = null
-      await openTaskDetail(refreshed)
-    }
+    await openTaskDetail(refreshed ?? task)
   } catch (error) {
-    setStatus(`撤销失败：${error.message}`)
+    setRecordStatus(`撤销失败：${error.message}`)
   }
 }
 

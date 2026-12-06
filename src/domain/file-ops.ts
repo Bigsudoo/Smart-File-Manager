@@ -204,6 +204,11 @@ export class NodeFileOps implements FileOps {
   }
 }
 
+export function mapFileAccessError(error: unknown, from: string, to: string): DomainError | null {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' ? mapFsError(error, from, to) : null
+}
+
 export function mapFsError(error: unknown, from: string, to: string): DomainError {
   const code = (error as NodeJS.ErrnoException).code
   switch (code) {
