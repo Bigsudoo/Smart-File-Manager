@@ -1,5 +1,6 @@
 import { join, parse } from 'node:path'
 import { CLASSIFICATION_SUBDIRS, lacksDocumentEvidence, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
+import type { CategoryGrouping } from './model.ts'
 import type { ScannedFile } from './types.ts'
 
 export const OTHER_TOPIC = '其他资料'
@@ -56,6 +57,28 @@ export function guardModelTopic(value: unknown): CategoryTopic {
   if (isCategoryTopic(value)) return value
   console.warn('[分类] 模型返回白名单外的大类，已降级为「其他资料」')
   return OTHER_TOPIC
+}
+
+export function indexCategoryGroupings(groupings: readonly CategoryGrouping[], size: number): Map<number, CategoryGrouping | null> {
+  const byIndex = new Map<number, CategoryGrouping | null>()
+  for (const item of groupings) {
+    if (Number.isInteger(item.categoryIndex) && item.categoryIndex >= 1 && item.categoryIndex <= size) {
+      byIndex.set(item.categoryIndex, byIndex.has(item.categoryIndex) ? null : item)
+    }
+  }
+  return byIndex
+}
+
+export function categoryTreeDegradation(tree?: {
+  unplaced: ReadonlySet<string>
+  unmatchedLeaves: ReadonlySet<string>
+  usedFallback: boolean
+}): string {
+  const note = !tree || tree.unplaced.size > 0
+    ? '部分文件的两级目录未通过校验，请查看分类依据'
+    : tree.usedFallback ? '部分建议已复用历史分类或进入兜底目录' : ''
+  const unmatched = tree?.unmatchedLeaves.size ?? 0
+  return [note, unmatched ? `${unmatched} 个用途名称未能与输入对齐，已按其他资料处理` : ''].filter(Boolean).join('；')
 }
 
 export function isUsableCategoryLeaf(leaf: string | null): leaf is string {

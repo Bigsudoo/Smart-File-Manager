@@ -21,7 +21,7 @@ import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
 import { confirmedHighKeywords, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
 import { deriveCategoryRoots, pickScopeRoot, readExecutedTopics } from './category-roots.ts'
-import { canonicalLeaf, chooseCategoryDirectory, guardModelTopic, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
+import { canonicalLeaf, categoryTreeDegradation, chooseCategoryDirectory, guardModelTopic, indexCategoryGroupings, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
@@ -38,6 +38,7 @@ import {
   type RuleMatchAnalysis,
 } from './classify.ts'
 import {
+  CategoryAlignmentError,
   CLASSIFY_PROMPT_VERSION,
   DEFAULT_LOCAL_ENDPOINTS,
   DEFAULT_MODEL_CONFIG,
@@ -277,6 +278,7 @@ interface CategoryTree {
   placements: Map<string, CategoryPlacement>
   unplaced: Set<string>
   usedFallback: boolean
+  unmatchedLeaves: Set<string>
   confirmedEvidence: ConfirmedCategoryEvidence
 }
 
@@ -583,9 +585,7 @@ export class TaskService {
         } catch (error) {
           if (error instanceof ScanAbortError) throw error
         }
-        const treeNote = !categoryTree || categoryTree.unplaced.size > 0
-          ? '部分文件的两级目录未通过校验，请查看分类依据'
-          : categoryTree.usedFallback ? '部分建议已复用历史分类或进入兜底目录' : null
+        const treeNote = categoryTreeDegradation(categoryTree)
         if (treeNote) job.degradation = job.degradation ? `${job.degradation}；${treeNote}` : treeNote
       }
 
@@ -2213,7 +2213,7 @@ export class TaskService {
     snippets: Map<string, SnippetResult>,
     control: ScanControl,
   ): Promise<CategoryTree> {
-    const tree: CategoryTree = { placements: new Map(), unplaced: new Set(), usedFallback: false, confirmedEvidence: new Map() }
+    const tree: CategoryTree = { placements: new Map(), unplaced: new Set(), usedFallback: false, unmatchedLeaves: new Set(), confirmedEvidence: new Map() }
     const config = this.storedModelConfig()
     if (!this.modelEnabled(config)) return tree
     const apiKey = this.effectiveApiKey(config)
@@ -2270,11 +2270,14 @@ export class TaskService {
       const page = categories.slice(offset, offset + pageSize)
       const summaries = page.map(({ subdir, count }) => ({ subdir, count }))
       const groupings: CategoryGrouping[] = []
+      let receivedAlignment = false
       if (canRequestTopics) {
         try {
           groupings.push(...await supervisor.groupCategories(summaries, [...topics.values()].slice(-24)))
+          receivedAlignment = true
         } catch (error) {
           if (error instanceof ScanAbortError) throw error
+          receivedAlignment = error instanceof CategoryAlignmentError
           const kind = modelRequestFailure(error)?.kind
           if (kind === 'network' || kind === 'config') {
             canRequestTopics = false
@@ -2317,12 +2320,7 @@ export class TaskService {
         await control.checkpoint()
       }
 
-      const byIndex = new Map<number, CategoryGrouping | null>()
-      for (const item of groupings) {
-        if (Number.isInteger(item.categoryIndex) && item.categoryIndex >= 1 && item.categoryIndex <= page.length) {
-          byIndex.set(item.categoryIndex, byIndex.has(item.categoryIndex) ? null : item)
-        }
-      }
+      const byIndex = indexCategoryGroupings(groupings, page.length)
       for (let index = 0; index < page.length; index += 1) {
         await control.checkpoint()
         const grouping = byIndex.get(index + 1)
@@ -2352,6 +2350,7 @@ export class TaskService {
             continue
           }
           if (placement.fallback) tree.usedFallback = true
+          if (receivedAlignment && !grouping && placement.topic === OTHER_TOPIC) tree.unmatchedLeaves.add(source.subdir)
           tree.placements.set(sourceKey, placement)
           if (placement.topic === OTHER_TOPIC || placement.topic === UNCLASSIFIED_GROUP) continue
           topics.set(foldFilesystemPath(placement.topic), placement.topic)

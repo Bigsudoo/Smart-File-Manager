@@ -7,7 +7,7 @@
  */
 
 import { CLASSIFICATION_SUBDIRS, UNCLASSIFIED_GROUP } from './classify.ts'
-import { CATEGORY_TOPICS, guardModelTopic, isBroadCategoryLeaf, isConcreteTopic } from './category-topics.ts'
+import { canonicalLeaf, CATEGORY_TOPICS, guardModelTopic, isBroadCategoryLeaf, isConcreteTopic } from './category-topics.ts'
 import type { ConfidenceTier } from './types.ts'
 
 export interface SecretStore {
@@ -126,6 +126,12 @@ export class ModelRequestError extends Error {
     this.name = 'ModelRequestError'
     this.kind = kind
     this.status = status
+  }
+}
+
+export class CategoryAlignmentError extends ModelRequestError {
+  constructor() {
+    super('模型归纳的用途名称均未与输入对齐', 'output')
   }
 }
 
@@ -365,7 +371,7 @@ export class OpenAIClient {
       { role: 'user', content: prompt },
     ]
     const content = await this.requestStructured(messages, 1400, timeoutMs, 'category_grouping', schema)
-    return parseCategoryGroupings(content, names, maxTopics)
+    return parseCategoryGroupings(content, categories.map(({ subdir }) => subdir))
   }
 
   async embedTexts(model: string, input: string[], timeoutMs = 20_000): Promise<number[][]> {
@@ -483,7 +489,7 @@ function normalizeGroupingName(value: unknown): string | null {
   return name === UNCLASSIFIED_GROUP ? null : name
 }
 
-function parseCategoryGroupings(content: string, names: string[], maxTopics: number): CategoryGrouping[] {
+function parseCategoryGroupings(content: string, names: string[]): CategoryGrouping[] {
   let parsed: unknown
   try {
     parsed = JSON.parse(stripFence(content))
@@ -492,30 +498,47 @@ function parseCategoryGroupings(content: string, names: string[], maxTopics: num
   }
   const groups = (parsed as { groups?: unknown } | null)?.groups
   if (typeof parsed !== 'object' || parsed === null || Object.keys(parsed).length !== 1 ||
-    !Array.isArray(groups) || groups.length === 0 || groups.length > maxTopics) {
+    !Array.isArray(groups) || groups.length === 0 || groups.length > CATEGORY_TOPICS.length) {
     throw new ModelRequestError('模型归纳的主题列表格式非法', 'output')
   }
-  const byName = new Map(names.map((name, index) => [name, index + 1]))
-  const suggestions: CategoryGrouping[] = []
+  const leavesToMatch: Array<{ name: string; topic: string; index?: number }> = []
   for (const group of groups as unknown[]) {
     if (typeof group !== 'object' || group === null || Object.keys(group).length !== 2) {
       throw new ModelRequestError('模型归纳的主题格式非法', 'output')
     }
     const { name, leaves } = group as Record<string, unknown>
     if (typeof name !== 'string' || !normalizeCategoryName(name) ||
-      !Array.isArray(leaves) || leaves.length === 0 || leaves.length > names.length) {
+      !Array.isArray(leaves) || leaves.length === 0) {
       throw new ModelRequestError('模型归纳的主题名称或用途列表非法', 'output')
     }
     const topic = guardModelTopic(name)
-    for (const subdir of leaves as unknown[]) {
-      const categoryIndex = typeof subdir === 'string' ? byName.get(subdir) : undefined
-      if (categoryIndex === undefined || typeof subdir !== 'string') {
-        throw new ModelRequestError('模型归纳的用途名称未知或重复', 'output')
-      }
-      byName.delete(subdir)
-      suggestions.push({ categoryIndex, topic, subdir })
+    for (const leaf of leaves as unknown[]) {
+      const normalized = normalizeGroupingName(leaf)
+      if (normalized !== null) leavesToMatch.push({ name: normalized, topic })
     }
   }
+  const byName = new Map(names.map((name, index) => [normalizeGroupingName(name)!, index + 1]))
+  const used = new Set<number>()
+  const match = (leaf: (typeof leavesToMatch)[number], index: number | undefined): void => {
+    if (index === undefined || used.has(index)) return
+    leaf.index = index
+    used.add(index)
+  }
+  for (const leaf of leavesToMatch) match(leaf, byName.get(leaf.name))
+  for (const leaf of leavesToMatch) {
+    if (leaf.index !== undefined || byName.has(leaf.name)) continue
+    const folded = [...byName].filter(([name]) => name.toLowerCase() === leaf.name.toLowerCase())
+    if (folded.length === 1) match(leaf, folded[0]![1])
+  }
+  for (const leaf of leavesToMatch) {
+    if (leaf.index !== undefined || [...byName.keys()].some((name) => name.toLowerCase() === leaf.name.toLowerCase())) continue
+    const canonical = canonicalLeaf(leaf.name)
+    const aliases = [...byName].filter(([name, index]) => !used.has(index) && canonicalLeaf(name) === canonical)
+    if (aliases.length === 1) match(leaf, aliases[0]![1])
+  }
+  const suggestions = leavesToMatch.flatMap(({ index, topic }) => index === undefined
+    ? [] : [{ categoryIndex: index, topic, subdir: names[index - 1]! }])
+  if (suggestions.length === 0) throw new CategoryAlignmentError()
   return suggestions
 }
 

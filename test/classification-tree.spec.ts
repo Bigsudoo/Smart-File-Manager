@@ -661,6 +661,21 @@ describe('本机模型归纳目录树', () => {
     ].sort())
   })
 
+  it('补试后仍未对齐的用途只统计一次，已归纳的用途保留原大类', async () => {
+    await touch(scanRoot, '采购合同.txt', '采购双方约定了交付日期。')
+    await touch(scanRoot, '实验报告.txt', '测量有完整结果与结论。')
+    const service = createService(async (categories) => categories.flatMap(({ subdir }, index) =>
+      subdir === '合同' ? [{ categoryIndex: index + 1, topic: '文书档案', subdir }] : []))
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    const job = await scanAndWait(service, task.id)
+    assert.equal(job.status, 'completed')
+    assert.match(job.degradation ?? '', /1 个用途名称未能与输入对齐，已按其他资料处理/)
+    assert.deepEqual(service.listProposals(task.id).items.map(({ targetPath }) => targetPath).sort(), [
+      join(scanRoot, '其他资料', '实验报告', '实验报告.txt'),
+      join(scanRoot, '文书档案', '合同', '采购合同.txt'),
+    ].sort())
+  })
+
   it('父目录命中排除或指向授权范围外时回退，其他目录建议仍有效', async () => {
     await touch(scanRoot, '财务部电子发票.txt', '付款金额和日期')
     await touch(scanRoot, '办公用品采购合同.txt', '采购双方确认交货期限')

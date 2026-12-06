@@ -389,20 +389,66 @@ describe('本机模型归纳上级主题', () => {
     ])
   })
 
-  it('拒绝未知和重复的用途以及非法目录名称', async () => {
+  it('拒绝全部未知的用途以及非法的归纳结构', async () => {
     const valid = { name: '文书档案', leaves: ['水费账单', '电费账单'] }
     for (const groups of [
-      [{ ...valid, leaves: ['水费账单', '未知类别'] }],
-      [{ ...valid, leaves: ['水费账单', '水费账单'] }],
+      [{ ...valid, leaves: ['未知类别', '陌生名称'] }],
       [{ ...valid, leaves: ['家用／电费账单'] }],
       [{ ...valid, path: '文书档案/电费账单' }],
       [{ ...valid, name: 'C:\\外部' }],
-      [valid, valid, valid],
+      Array.from({ length: CATEGORY_TOPICS.length + 1 }, () => valid),
     ]) {
       const response = { choices: [{ message: { content: JSON.stringify({ groups }) } }] }
       const client = new OpenAIClient(config, async () => Response.json(response))
       await assert.rejects(client.groupCategories(categories, []), { kind: 'output' })
     }
+  })
+
+  function groupingClient(groups: Array<{ name: string; leaves: string[] }>): OpenAIClient {
+    return new OpenAIClient(config, async () => Response.json({
+      choices: [{ message: { content: JSON.stringify({ groups }) } }],
+    }))
+  }
+
+  for (const [example, name] of [
+    ['原名', '加工合同'], ['首尾空格', ' 加工合同  '], ['规范别名', '合同'],
+  ]) {
+    it(`按${example}匹配加工合同并返回原始输入`, async () => {
+      const client = groupingClient([{ name: '文书档案', leaves: [name!] }])
+      assert.deepEqual(await client.groupCategories([{ subdir: '加工合同', count: 1 }], []), [
+        { categoryIndex: 1, topic: '文书档案', subdir: '加工合同' },
+      ])
+    })
+  }
+
+  it('按 NFKC 和大小写匹配全角拉丁字符，返回原始输入', async () => {
+    const client = groupingClient([{ name: '文书档案', leaves: [' ｐｄｆ合同　'] }])
+    assert.deepEqual(await client.groupCategories([{ subdir: 'PDF合同', count: 1 }], []), [
+      { categoryIndex: 1, topic: '文书档案', subdir: 'PDF合同' },
+    ])
+  })
+
+  it('只跳过陌生和重复用途，保留两个有效用途', async () => {
+    const client = groupingClient([{ name: '文书档案', leaves: ['水费账单', '陌生用途', '水费账单', '电费账单'] }])
+    assert.deepEqual(await client.groupCategories([...categories, { subdir: '燃气账单', count: 1 }], []), [
+      { categoryIndex: 1, topic: '文书档案', subdir: '水费账单' },
+      { categoryIndex: 2, topic: '文书档案', subdir: '电费账单' },
+    ])
+  })
+
+  it('原名优先于别名，多个别名仍有歧义时跳过', async () => {
+    const client = groupingClient([
+      { name: '申请与证明', leaves: ['合同'] },
+      { name: '文书档案', leaves: ['加工合同'] },
+    ])
+    const inputs = ['加工合同', '合同协议', '借用协议'].map((subdir) => ({ subdir, count: 1 }))
+    assert.deepEqual(await client.groupCategories(inputs, []), [
+      { categoryIndex: 1, topic: '文书档案', subdir: '加工合同' },
+    ])
+    assert.deepEqual(await client.groupCategories(inputs.slice(0, 2), []), [
+      { categoryIndex: 2, topic: '申请与证明', subdir: '合同协议' },
+      { categoryIndex: 1, topic: '文书档案', subdir: '加工合同' },
+    ])
   })
 
   it('白名单外主题被拦截并告警，未归类保留为独立主题', async (context) => {
