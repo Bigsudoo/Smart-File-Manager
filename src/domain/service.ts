@@ -808,7 +808,8 @@ export class TaskService {
         const source = placement.fallback === 'history' ? '复用本目录已确认的大类'
           : placement.fallback === 'default' ? '未能确定可用大类，需复核' : '本地模型归纳的目录层级'
         const compacted = placement.compacted ? '，相近的小类已合并' : ''
-        reason = `${reason}；${source}${compacted}，待用户确认`
+        const fallback = isConcreteTopic(placement.topic) ? '' : '，未分大类'
+        reason = `${reason}；${source}${compacted}${fallback}，待用户确认`
       } else if (categoryTree?.unplaced.has(placementKey)) {
         finalTier = 'low'
         reason = `${reason}；两级目录未通过路径校验，待用户指定目标`
@@ -2392,8 +2393,15 @@ export class TaskService {
           for (const parent of new Set([previous, topic, UNCLASSIFIED_GROUP])) {
             if (!parent) continue
             const leaf = parent === previous || !subdir || subdir === parent || subdir === UNCLASSIFIED_GROUP ? source.subdir : subdir
-            const targetDir = isConcreteTopic(parent) && parent !== leaf ? join(root, parent, leaf) : join(root, parent)
+            const concrete = isConcreteTopic(parent)
+            const parentDir = join(root, parent)
+            let targetDir = concrete && parent !== leaf ? join(parentDir, leaf) : parentDir
             if (!await checkDirectory(targetDir)) continue
+            const fallbackLeaf = grouping ? subdir : source.subdir
+            if (!concrete && fallbackLeaf && fallbackLeaf !== UNCLASSIFIED_GROUP && fallbackLeaf !== OTHER_TOPIC) {
+              const leafDir = join(root, fallbackLeaf)
+              if (await checkDirectory(leafDir)) targetDir = leafDir
+            }
             placement = { targetDir, topic: parent, fallback: parent === previous ? 'history' : parent === topic ? undefined : 'default' }
             break
           }
