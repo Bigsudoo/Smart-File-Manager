@@ -95,19 +95,20 @@ export function isBroadCategoryLeaf(leaf: string | null): boolean {
   return [...name].length <= 2 || PLACEHOLDER_LEAF.test(name) || BROAD_LEAF_ENDING.test(name)
 }
 
-function categoryDirectoryCandidates(root: string, parent: string, leaf: string | null, allowPresetRoot: boolean): string[] {
+function categoryDirectoryCandidates(root: string, parent: string, leaf: string | null, allowPresetRoot: boolean, confirmed: boolean): string[] {
   const parentDir = join(root, parent)
   if (parent === UNCLASSIFIED_GROUP || !isUsableCategoryLeaf(leaf) || leaf.toLowerCase() === parent.toLowerCase()) return [parentDir]
   const nested = join(parentDir, leaf)
-  if (allowPresetRoot && FOLDED_PRESET_SUBDIRS.has(leaf.toLowerCase())) return [join(root, leaf), nested, parentDir]
+  if (allowPresetRoot && (confirmed || FOLDED_PRESET_SUBDIRS.has(leaf.toLowerCase()))) return [join(root, leaf), nested, parentDir]
   return [nested, parentDir]
 }
 
 export async function chooseCategoryDirectory(
   root: string, parent: string, leaf: string | null, allowPresetRoot: boolean,
   checkDirectory: (path: string) => Promise<boolean>,
+  confirmed = false,
 ): Promise<string | undefined> {
-  for (const candidate of categoryDirectoryCandidates(root, parent, leaf, allowPresetRoot)) {
+  for (const candidate of categoryDirectoryCandidates(root, parent, leaf, allowPresetRoot, confirmed)) {
     if (await checkDirectory(candidate)) return candidate
   }
 }

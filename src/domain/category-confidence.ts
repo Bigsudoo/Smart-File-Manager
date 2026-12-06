@@ -22,6 +22,21 @@ export function modelCategoryReason(reason: string, isNew: boolean, aliasResolve
   return reason
 }
 
+export function categoryPlacementReason(reason: string, placement: {
+  topic: string
+  fallback?: 'history' | 'default'
+  compacted?: boolean
+  reusedLeaf?: boolean
+}): string {
+  const source = placement.fallback === 'history' ? '复用本目录已确认的大类'
+    : placement.fallback === 'default' ? '未能确定可用大类，需复核' : '本地模型归纳的目录层级'
+  const compacted = placement.compacted ? '，相近的小类已合并' : ''
+  const fallback = isConcreteTopic(placement.topic) ? '' : '，未分大类'
+  const base = placement.reusedLeaf
+    ? `${reason.replace(`；${NEW_CATEGORY_CONFIRMATION}`, '')}；复用本目录已确认的用途` : reason
+  return `${base}；${source}${compacted}${fallback}，待用户确认`
+}
+
 /** 证据必须能在展示给用户的文件名或片段中找到。 */
 export function verifiedCategoryKeywords(fileName: string, snippet: string, keywords: readonly string[]): string[] {
   const text = evidenceText(fileName, snippet)

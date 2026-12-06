@@ -19,7 +19,8 @@ import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
-import { confirmedHighKeywords, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
+import { categoryPlacementReason, confirmedHighKeywords, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
+import { confirmedLeaves, confirmedLeafTopic, type ConfirmedLeafCache } from './category-memory.ts'
 import { deriveCategoryRoots, pickScopeRoot, readExecutedTopics } from './category-roots.ts'
 import { canonicalLeaf, categoryTreeDegradation, chooseCategoryDirectory, guardModelTopic, indexCategoryGroupings, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
@@ -271,6 +272,7 @@ interface CategoryPlacement {
   topic: string
   broadLeaf?: boolean
   compacted?: boolean
+  reusedLeaf?: boolean
   fallback?: 'history' | 'default'
 }
 
@@ -280,6 +282,7 @@ interface CategoryTree {
   usedFallback: boolean
   unmatchedLeaves: Set<string>
   confirmedEvidence: ConfirmedCategoryEvidence
+  grouped: boolean
 }
 
 interface CategoryLeaf {
@@ -562,7 +565,8 @@ export class TaskService {
       let modelMap: Map<string, Classification> | null = null
       const modelFailures = new Map<string, string>()
       let categoryTree: CategoryTree | undefined
-      if (this.modelEnabled()) {
+      const useModel = this.modelEnabled()
+      if (useModel) {
         try {
           job.currentPath = '模型分类中…'
           modelMap = await this.classifyWithModel(task, allFiles, modelFailures, job.control, snippets, (done, total) => {
@@ -579,12 +583,14 @@ export class TaskService {
         } finally {
           job.currentPath = null
         }
-        job.currentPath = '正在归纳目录树…'
-        try {
-          categoryTree = await this.buildCategoryTree(task, allFiles, modelMap ?? new Map(), snippets, job.control)
-        } catch (error) {
-          if (error instanceof ScanAbortError) throw error
-        }
+      }
+      job.currentPath = '正在归纳目录树…'
+      try {
+        categoryTree = await this.buildCategoryTree(task, allFiles, modelMap ?? new Map(), snippets, job.control)
+      } catch (error) {
+        if (error instanceof ScanAbortError) throw error
+      }
+      if (useModel) {
         const treeNote = categoryTreeDegradation(categoryTree)
         if (treeNote) job.degradation = job.degradation ? `${job.degradation}；${treeNote}` : treeNote
       }
@@ -790,7 +796,7 @@ export class TaskService {
       const parsed = snippets?.get(file.absPath)
       const candidate =
         modelMap?.get(file.absPath) ?? this.adapter.classify(file, parsed?.snippet ?? '', parsed?.note ?? null)
-      const classification: Classification = categoryTree && candidate.subdir !== UNCLASSIFIED_GROUP && needsCategoryReview(file, candidate)
+      const classification: Classification = categoryTree?.grouped && candidate.subdir !== UNCLASSIFIED_GROUP && needsCategoryReview(file, candidate)
         ? { ...candidate, subdir: UNCLASSIFIED_GROUP, topic: null, confidenceTier: 'low', reason: '用途线索不足，需复核' }
         : candidate
       const scopeRoot = pickScopeRoot(file.absPath, scopeRoots)
@@ -806,16 +812,12 @@ export class TaskService {
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
       const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(canonicalLeaf(candidate.subdir))
       let finalDir = placement?.targetDir ?? join(scopeRoot, broadLeaf ? UNCLASSIFIED_GROUP : leaf)
-      let finalTier: ConfidenceTier = broadLeaf ? 'low' : highKeywords ? 'high' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
+      let finalTier: ConfidenceTier = broadLeaf ? 'low' : highKeywords ? 'high' : placement?.reusedLeaf ? 'medium' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
         : (placement || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
       let topic = placement?.topic ?? (broadLeaf ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))
       let reason = broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
       if (placement) {
-        const source = placement.fallback === 'history' ? '复用本目录已确认的大类'
-          : placement.fallback === 'default' ? '未能确定可用大类，需复核' : '本地模型归纳的目录层级'
-        const compacted = placement.compacted ? '，相近的小类已合并' : ''
-        const fallback = isConcreteTopic(placement.topic) ? '' : '，未分大类'
-        reason = `${reason}；${source}${compacted}${fallback}，待用户确认`
+        reason = categoryPlacementReason(reason, placement)
       } else if (categoryTree?.unplaced.has(placementKey)) {
         finalTier = 'low'
         reason = `${reason}；两级目录未通过路径校验，待用户指定目标`
@@ -827,14 +829,7 @@ export class TaskService {
         assertWritableTarget(finalDir, scopeRoots, task.exclusions, this.policy)
       } catch (error) {
         if (!isDomainError(error)) throw error
-        finalDir = resolveTargetPath(scopeRoot, {
-          subdir: '未归类',
-          topic: null,
-          keywords: [],
-          snippet: '',
-          confidenceTier: 'low',
-          reason: '',
-        })
+        finalDir = join(scopeRoot, UNCLASSIFIED_GROUP)
         finalTier = 'low'
         topic = null
         reason = `${reason}；目标目录校验失败（${error.code}），已降级为未归类`
@@ -2213,13 +2208,11 @@ export class TaskService {
     snippets: Map<string, SnippetResult>,
     control: ScanControl,
   ): Promise<CategoryTree> {
-    const tree: CategoryTree = { placements: new Map(), unplaced: new Set(), usedFallback: false, unmatchedLeaves: new Set(), confirmedEvidence: new Map() }
     const config = this.storedModelConfig()
-    if (!this.modelEnabled(config)) return tree
-    const apiKey = this.effectiveApiKey(config)
-    if (apiKey === null) return tree
-    const supervisor = this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey })
-    if (!supervisor.groupCategories) return tree
+    const apiKey = this.modelEnabled(config) ? this.effectiveApiKey(config) : null
+    const groupCategories = apiKey === null ? undefined : this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey }).groupCategories
+    const tree: CategoryTree = { placements: new Map(), unplaced: new Set(), usedFallback: false, unmatchedLeaves: new Set(), confirmedEvidence: new Map(), grouped: this.modelEnabled(config) }
+    const leafMemory: ConfirmedLeafCache = new Map()
 
     const scopes = task.rangeRoots.map((scope) => scope.path)
     const byCategory = new Map<string, CategorySummary & { roots: Map<string, number> }>()
@@ -2271,9 +2264,9 @@ export class TaskService {
       const summaries = page.map(({ subdir, count }) => ({ subdir, count }))
       const groupings: CategoryGrouping[] = []
       let receivedAlignment = false
-      if (canRequestTopics) {
+      if (canRequestTopics && groupCategories) {
         try {
-          groupings.push(...await supervisor.groupCategories(summaries, [...topics.values()].slice(-24)))
+          groupings.push(...await groupCategories(summaries, [...topics.values()].slice(-24)))
           receivedAlignment = true
         } catch (error) {
           if (error instanceof ScanAbortError) throw error
@@ -2301,11 +2294,11 @@ export class TaskService {
           }
         }
       }
-      if (missing.length > 0) {
+      if (missing.length > 0 && groupCategories) {
         await control.checkpoint()
         const knownTopics = [...new Set([...topics.values(), ...groupings.map(({ topic }) => topic).filter(isConcreteTopic)])].slice(-24)
         try {
-          const recovered = await supervisor.groupCategories(missing.map(({ summary }) => summary), knownTopics)
+          const recovered = await groupCategories(missing.map(({ summary }) => summary), knownTopics)
           for (const grouping of recovered) {
             const source = missing[grouping.categoryIndex - 1]
             if (source) groupings.push({ ...grouping, categoryIndex: source.index })
@@ -2332,21 +2325,27 @@ export class TaskService {
         for (const [root, count] of source.roots) {
           await control.checkpoint()
           const sourceKey = foldFilesystemPath(join(root, source.subdir))
-          const previous = topic && !isConcreteTopic(topic) ? undefined : previousTopic(root, source.subdir)
+          const historical = confirmedLeafTopic(this.db, task.id, root, sourceLeaf, leafMemory) ?? previousTopic(root, source.subdir)
+          const previous = topic && !isConcreteTopic(topic) ? undefined : historical
           let placement: CategoryPlacement | undefined
           for (const parent of new Set([previous, isConcreteTopic(topic) ? topic : fallbackParent, fallbackParent])) {
             if (!parent) continue
             const useSourceLeaf = !grouping || (isConcreteTopic(parent) && (parent === previous || !subdir || subdir === parent || subdir === UNCLASSIFIED_GROUP))
             const leaf = useSourceLeaf ? sourceLeaf : subdir
             const broadLeaf = isBroadCategoryLeaf(leaf) || isBroadCategoryLeaf(sourceLeaf)
+            const memoryTopic = isConcreteTopic(parent) ? parent : parent === topic && topic === OTHER_TOPIC ? historical : undefined
+            const confirmed = !broadLeaf && leaf !== null && memoryTopic !== undefined &&
+              confirmedLeaves(this.db, task.id, root, memoryTopic, leafMemory).has(leaf.toLowerCase())
+            if (!groupCategories && !confirmed) continue
             const targetDir = await chooseCategoryDirectory(root, parent, broadLeaf ? null : leaf,
-              parent === topic && topic === OTHER_TOPIC, checkDirectory)
-            if (!targetDir) continue
-            placement = { targetDir, topic: parent, broadLeaf, fallback: parent === previous ? 'history' : parent === topic ? undefined : 'default' }
+              parent === topic && topic === OTHER_TOPIC, checkDirectory, confirmed)
+            if (!targetDir || (!groupCategories && targetDir === join(root, parent))) continue
+            placement = { targetDir, topic: parent, broadLeaf, reusedLeaf: confirmed && targetDir !== join(root, parent),
+              fallback: parent === previous ? 'history' : parent === topic ? undefined : 'default' }
             break
           }
           if (!placement) {
-            tree.unplaced.add(sourceKey)
+            if (groupCategories) tree.unplaced.add(sourceKey)
             continue
           }
           if (placement.fallback) tree.usedFallback = true
@@ -2406,7 +2405,7 @@ export class TaskService {
         for (const { sourceKeys } of family) {
           for (const key of sourceKeys) {
             const placement = placements.get(key)!
-            placements.set(key, { ...placement, targetDir, compacted: true })
+            if (!placement.reusedLeaf) placements.set(key, { ...placement, targetDir, compacted: true })
           }
         }
       }
