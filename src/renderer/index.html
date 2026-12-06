@@ -411,6 +411,8 @@
                 <button id="refresh-preview" class="btn btn-sm" type="button">刷新</button>
                 <button id="load-more" class="btn btn-sm" type="button" hidden>加载更多</button>
                 <button id="find-duplicates" class="btn btn-sm" type="button">检测重复</button>
+                <button id="select-all-pending" class="btn btn-sm" type="button" title="全选当前已加载的待确认项" disabled>全选</button>
+                <button id="clear-preview-selection" class="btn btn-sm" type="button" disabled>全不选</button>
                 <button id="confirm-selected" class="btn btn-sm btn-primary" type="button" disabled>确认所选</button>
                 <button id="exclude-selected" class="btn btn-sm" type="button" disabled>排除所选</button>
                 <button id="unconfirm-selected" class="btn btn-sm" type="button" disabled>取消确认</button>
@@ -418,6 +420,7 @@
                 <button id="execute-confirmed" class="btn btn-sm btn-primary" type="button" disabled>执行已确认项</button>
                 <button id="delete-preview-task" class="btn btn-sm btn-danger" type="button" hidden>删除本次整理</button>
               </div>
+              <p id="preview-selection-summary" class="hint" role="status"></p>
               <p class="hint" style="margin: 8px 0 4px">勾选与确认只改数据库；执行前会再次确认（BR-01、NFR-U-06）。</p>
               <p id="preview-execute-note" class="hint" style="margin: 0 0 8px; color: #b45309; font-weight: 600" role="status" hidden></p>
               <div id="preview-groups"></div>
@@ -701,7 +704,7 @@
       </form>
     </div>
 
-    <div id="confirm-modal" class="modal" hidden>
+    <div id="confirm-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
       <div class="modal-box">
         <h3 id="confirm-title">确认操作</h3>
         <div id="confirm-body"></div>

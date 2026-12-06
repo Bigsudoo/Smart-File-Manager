@@ -77,6 +77,7 @@ const state = {
   recordDetail: null,
   scanJobStatus: null,
 }
+const previewGroupSelections = new WeakMap()
 
 /* ---------------- 基础工具 ---------------- */
 
@@ -419,6 +420,27 @@ function pendingIds() {
   return state.proposals.filter((item) => item.status === 'pending').map((item) => item.id)
 }
 
+function isSelectedByDefault(item) {
+  return item.status === 'pending' && (item.confidenceTier === 'high' || item.confidenceTier === 'medium')
+}
+
+function pendingSelection() {
+  const tiers = { high: 0, medium: 0, low: 0 }
+  const ids = []
+  let pending = 0
+  let selectedLow = 0
+  for (const item of state.proposals) {
+    if (item.status !== 'pending') continue
+    pending += 1
+    tiers[item.confidenceTier] += 1
+    if (state.selected.has(item.id)) {
+      ids.push(item.id)
+      if (item.confidenceTier === 'low') selectedLow += 1
+    }
+  }
+  return { pending, tiers, ids, selectedLow }
+}
+
 function confirmedIds() {
   return state.proposals.filter((item) => item.status === 'confirmed').map((item) => item.id)
 }
@@ -434,10 +456,14 @@ function selectedConfirmed() {
 }
 
 function updatePreviewToolbar() {
-  $('confirm-selected').disabled = selectedPending().length === 0 || state.busy
+  const { pending, tiers, ids, selectedLow } = pendingSelection()
+  $('preview-selection-summary').textContent = `已选 ${ids.length} / 待确认 ${pending}，其中需复核 ${tiers.low - selectedLow} 未选（当前已加载）`
+  $('select-all-pending').disabled = ids.length === pending || state.busy
+  $('clear-preview-selection').disabled = state.selected.size === 0 || state.busy
+  $('confirm-selected').disabled = ids.length === 0 || state.busy
   $('exclude-selected').disabled = state.selected.size === 0 || state.busy
   $('unconfirm-selected').disabled = selectedConfirmed().length === 0 || state.busy
-  $('retarget-selected').disabled = selectedPending().length === 0 || state.busy
+  $('retarget-selected').disabled = ids.length === 0 || state.busy
   const confirmed = state.counts?.confirmed ?? 0
   // BR-02：切换预览筛选时也要显示未决冲突的阻塞原因。
   const unresolved = state.conflicts.filter((item) => !item.resolved).length
@@ -477,7 +503,11 @@ async function loadMoreProposals() {
       cursor: state.proposalCursor,
     })
     const existing = new Set(state.proposals.map((item) => item.id))
-    for (const item of page.items) if (!existing.has(item.id)) state.proposals.push(item)
+    for (const item of page.items) {
+      if (existing.has(item.id)) continue
+      state.proposals.push(item)
+      if (isSelectedByDefault(item)) state.selected.add(item.id)
+    }
     state.proposalCursor = page.nextCursor
     renderPreview()
     setStatus(`已加载 ${state.proposals.length} 条建议`)
@@ -759,6 +789,22 @@ function collectPreviewGroups(proposals) {
   return groups
 }
 
+function syncPreviewSelection(container) {
+  for (const check of container.querySelectorAll('.proposal > input[type="checkbox"]')) {
+    check.checked = state.selected.has(check.parentElement.dataset.id)
+  }
+  for (const check of container.querySelectorAll('.group-title > input[type="checkbox"]')) {
+    previewGroupSelections.get(check)?.()
+  }
+}
+
+function setPreviewSelection(all) {
+  if (state.busy) return
+  state.selected = new Set(all ? pendingIds() : [])
+  syncPreviewSelection($('preview-groups'))
+  updatePreviewToolbar()
+}
+
 function renderPreviewGroup(entry, onSelectionChange = () => {}) {
   const { key, path, label, items, pendingItems, children, count } = entry
   const group = el('div', 'preview-group')
@@ -777,6 +823,7 @@ function renderPreviewGroup(entry, onSelectionChange = () => {}) {
     groupCheck.checked = pendingItems.length > 0 && selectedCount === pendingItems.length
     groupCheck.indeterminate = selectedCount > 0 && selectedCount < pendingItems.length
   }
+  previewGroupSelections.set(groupCheck, updateGroupCheck)
   const syncSelection = () => {
     updateGroupCheck()
     onSelectionChange()
@@ -807,7 +854,7 @@ function renderPreviewGroup(entry, onSelectionChange = () => {}) {
       else state.selected.delete(item.id)
     }
     syncSelection()
-    renderBody()
+    syncPreviewSelection(body)
     updatePreviewToolbar()
   })
   toggle.addEventListener('click', () => {
@@ -929,9 +976,7 @@ async function loadPreview(taskId) {
 
   if (!state.selectionReady) {
     state.collapsedGroups.clear()
-    state.selected = new Set(
-      page.items.filter((item) => item.status === 'pending' && item.confidenceTier === 'high').map((item) => item.id),
-    )
+    state.selected = new Set(page.items.filter(isSelectedByDefault).map((item) => item.id))
     state.selectionReady = true
   } else {
     const pending = new Set(pendingIds())
@@ -958,8 +1003,25 @@ async function patchProposals(operations) {
 }
 
 async function confirmSelected() {
-  const ids = selectedPending()
-  if (ids.length) await patchProposals([{ op: 'confirm', proposalIds: ids }])
+  if (state.busy) return
+  const { pending, tiers, ids, selectedLow } = pendingSelection()
+  if (!ids.length) return
+  const remainingLow = tiers.low - selectedLow
+  const lowNote = remainingLow === 0 ? '' : selectedLow === 0 ? '（未勾选）' : `（${remainingLow} 条未勾选）`
+  const lines = [
+    `共 ${pending} 条：依据充分 ${tiers.high}、依据一般 ${tiers.medium}、需复核 ${tiers.low}${lowNote}（当前已加载）`,
+    `本次确认所选 ${ids.length} 条。`,
+  ]
+  if (selectedLow > 0) lines.push(`其中 ${selectedLow} 条需复核，请核对后再确认。`)
+  state.busy = true
+  updatePreviewToolbar()
+  try {
+    const ok = await askConfirm({ title: '确认所选建议？', lines, okText: '确认所选' })
+    if (ok) await patchProposals([{ op: 'confirm', proposalIds: ids }])
+  } finally {
+    state.busy = false
+    updatePreviewToolbar()
+  }
 }
 
 async function excludeSelected() {
@@ -1962,6 +2024,8 @@ $('resume-scan').addEventListener('click', resumeScan)
 $('cancel-scan').addEventListener('click', cancelScan)
 $('refresh').addEventListener('click', checkHealth)
 $('type-row').addEventListener('change', updateScanButton)
+$('select-all-pending').addEventListener('click', () => setPreviewSelection(true))
+$('clear-preview-selection').addEventListener('click', () => setPreviewSelection(false))
 $('confirm-selected').addEventListener('click', confirmSelected)
 $('exclude-selected').addEventListener('click', excludeSelected)
 $('unconfirm-selected').addEventListener('click', unconfirmSelected)
