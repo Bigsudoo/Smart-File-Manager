@@ -247,7 +247,7 @@ describe('正文参与分类', () => {
         'word/document.xml': '<w:document><w:body>' + body + '</w:body></w:document>',
         'word/media/fixture.png': Buffer.alloc(3 * 1024 * 1024),
       })
-      await writeFile(join(root, '1.docx'), makeDocument('<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>作业评分规则</w:t></w:r></w:p>'))
+      await writeFile(join(root, '1.docx'), makeDocument('<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>PPT 实操课件</w:t></w:r></w:p>'))
       await writeFile(join(root, '2.docx'), makeDocument('<w:p><w:r><w:drawing/></w:r></w:p>'))
       await touch(root, '附件/3.docx', '不是有效的 DOCX')
       await writeFile(join(root, '4.doc'), Buffer.alloc(2_000_001))
@@ -258,7 +258,7 @@ describe('正文参与分类', () => {
       const results = new Map(service.listProposals(task.id).items.map((item) => [basename(item.fileName), item]))
       assert.equal(results.size, 5)
       assert.deepEqual(namedCalls, ['5.docx'])
-      assert.equal(results.get('1.docx')?.topic, '作业')
+      assert.equal(results.get('1.docx')?.topic, '课件')
       assert.match(results.get('1.docx')?.reason ?? '', /Word 标题/)
       for (const name of ['2.docx', '3.docx', '4.doc']) {
         assert.equal(results.get(name)?.confidenceTier, 'low')
@@ -289,7 +289,7 @@ describe('正文参与分类', () => {
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const { items } = service.listProposals(task.id, { limit: 1000 })
     assert.equal(items.length, filenames.length)
-    assert.ok(items.every((item) => item.topic === '作业' && item.snippet === '本次作业要求完成路由配置'))
+    assert.ok(items.every((item) => item.topic === null && item.keywords.includes('作业') && item.snippet === '本次作业要求完成路由配置'))
   })
 
   it('PDF 文字层可使文件名无关键词的文档归入书籍', {
@@ -304,7 +304,7 @@ describe('正文参与分类', () => {
     assert.match(proposal!.snippet, /ISBN 9781234567890/)
   })
 
-  it('文件名无关键词但正文含关键词时按正文归类，并写入片段', async () => {
+  it('文件名无关键词且正文只命中一项时保留片段并等待复核', async () => {
     const root = join(dir, 'root')
     const { mkdir } = await import('node:fs/promises')
     await mkdir(root, { recursive: true })
@@ -316,8 +316,9 @@ describe('正文参与分类', () => {
     const proposals = service.listProposals(task.id).items
     const text = proposals.find((item) => item.fileName === '未命名文件.txt')
     assert.ok(text)
-    assert.match(text.targetPath, /作业/)
-    assert.match(text.reason, /正文包含「作业」/)
+    assert.equal(text.targetPath, join(root, '未归类', '未命名文件.txt'))
+    assert.match(text.reason, /正文仅命中关键词「作业」.*复核/)
+    assert.equal(text.confidenceTier, 'medium')
     assert.ok(text.snippet.includes('路由配置'), '正文片段应写入建议，供预览核对')
 
     const pdf = proposals.find((item) => item.fileName === '随便.pdf')

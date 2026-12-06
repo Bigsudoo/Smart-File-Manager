@@ -337,7 +337,7 @@ describe('本机模型归纳目录树', () => {
   })
 
   it('模型未归纳出大类时保留课件叶子并归入其他资料', async () => {
-    const name = '写景顺序.txt'
+    const name = '课件讲义-写景顺序.txt'
     await touch(scanRoot, name, '课件内容按观察顺序分三节讲解。')
     const service = createService(async () => [])
     const task = await service.createTask({ rangeRoots: [scanRoot] })
@@ -347,6 +347,23 @@ describe('本机模型归纳目录树', () => {
     assert.equal(proposal?.topic, '其他资料')
     assert.equal(proposal?.confidenceTier, 'low')
     assert.match(proposal?.reason ?? '', /未分大类.*待用户确认/)
+  })
+
+  it('公告正文单独提到作业时交给模型复核，文件名明确的作业仍走规则', async () => {
+    const notice = '通知公告-内部通道封闭.md'
+    const homework = '课程作业-路由配置.txt'
+    await touch(scanRoot, notice, '西侧通道因吊装作业临时封闭，请访客绕行北门。')
+    await touch(scanRoot, homework, '请按规定时间提交配置图。')
+    const modelInputs: ModelFilePayload[] = []
+    const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: subdir === '作业' ? '教学相关' : '规章制度', subdir,
+    })), modelInputs, () => '通行告示')
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    assert.deepEqual(modelInputs.map(({ fileName }) => fileName), [notice])
+    const targets = new Map(service.listProposals(task.id).items.map(({ fileName, targetPath }) => [fileName, targetPath]))
+    assert.equal(targets.get(notice), join(scanRoot, '规章制度', '通行告示', notice))
+    assert.equal(targets.get(homework), join(scanRoot, '教学相关', '作业', homework))
   })
 
   it('兜底落位拒绝空的、保留名和实际被排除的叶子路径', async () => {

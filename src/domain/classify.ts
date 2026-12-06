@@ -137,11 +137,16 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
         ? 'high'
         : 'medium'
     const source = inSnippet ? (inName ? '文件名与正文' : '正文') : '文件名'
-    const supportsPurpose = !rule.weakEvidence || (inName && title.endsWith(rule.subdir))
+    const supportsPurpose = inName && (!rule.weakEvidence || title.endsWith(rule.subdir))
     matched.push({ rule, tier, source, supportsPurpose })
   }
 
-  const first = matched.find((entry) => entry.supportsPurpose)
+  const matchedSubdirs = [...new Set(matched.map((entry) => entry.rule.subdir))]
+  const matchedKeywords = matched.map((entry) => entry.rule.keyword)
+  const bodyMatches = matched.filter(({ source }) => source !== '文件名')
+  const bodyKeywords = [...new Set(bodyMatches.map(({ rule }) => rule.keyword))]
+  const strongBody = isDocument && matchedSubdirs.length === 1 && bodyKeywords.length >= 2
+  const first = matched.find((entry) => entry.supportsPurpose) ?? (strongBody ? bodyMatches[0] : undefined)
   if (!first && isDocument &&
     /\bisbn\s*[-:]?\s*(?:\d[-\s]*){10,13}/iu.test(snippet) &&
     /出版社|出版发行|著者|作者|publisher|copyright/iu.test(snippet)) {
@@ -157,11 +162,11 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
     }
   }
 
-  const matchedSubdirs = [...new Set(matched.map((entry) => entry.rule.subdir))]
-  const matchedKeywords = matched.map((entry) => entry.rule.keyword)
   if (!first) {
+    const oneBodyKeyword = bodyKeywords.length === 1 && matched.every(({ source }) => source === '正文')
     const reason = lacksDocumentEvidence(file, snippet)
       ? [snippetNote, '只有编号或通用文件名，缺少分类证据，需复核'].filter(Boolean).join('；')
+      : oneBodyKeyword ? `正文仅命中关键词「${bodyKeywords[0]}」，文件用途需复核`
       : matchedKeywords.length > 0
       ? `命中线索「${matchedKeywords.join('、')}」，尚不能确认文件用途，需复核`
       : snippet ? '文件名与正文未提供明确用途，需复核'
@@ -172,7 +177,7 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
         topic: null,
         keywords: matchedKeywords,
         snippet,
-        confidenceTier: 'low',
+        confidenceTier: oneBodyKeyword ? 'medium' : 'low',
         reason,
       },
       matchedSubdirs,
@@ -182,13 +187,14 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
     }
   }
 
+  const keywords = strongBody ? bodyKeywords : [first.rule.keyword]
   const classification: Classification = {
     subdir: first.rule.subdir,
     topic: first.rule.subdir,
-    keywords: [first.rule.keyword],
+    keywords,
     snippet,
-    confidenceTier: matchedSubdirs.length > 1 && first.tier === 'high' ? 'medium' : first.tier,
-    reason: `${first.source}包含「${first.rule.keyword}」，按用途归入「${first.rule.subdir}」${
+    confidenceTier: strongBody ? 'high' : matchedSubdirs.length > 1 && first.tier === 'high' ? 'medium' : first.tier,
+    reason: `${strongBody ? '正文' : first.source}包含「${keywords.join('、')}」，按用途归入「${first.rule.subdir}」${
       snippet === '' && snippetNote !== null ? `；${snippetNote}` : ''
     }`,
   }

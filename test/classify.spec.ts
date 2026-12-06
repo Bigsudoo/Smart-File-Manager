@@ -2,7 +2,7 @@
  * 规则匹配分析与歧义闸门（零 IO、纯函数）。
  *
  * 依据：D-01 置信档、BR-24 默认勾选、ADR-005 模型只做语义。
- * 口径：未命中必送模型；规则冲突必送；置信不足且无正文证据时才送。
+ * 口径：单一正文关键词、未命中和规则冲突都进入模型复核。
  */
 
 import { describe, it } from 'node:test'
@@ -21,6 +21,29 @@ function file(name: string, fileType: FileType = 'document'): ScannedFile {
 }
 
 describe('歧义判定：analyzeRuleMatches', () => {
+  it('仅正文一项关键词不得定类，重复出现仍按一次命中处理', () => {
+    const notice = file('通知公告-内部通道封闭.md')
+    for (const snippet of ['此处因吊装作业封闭。', '吊装作业结束后撤除作业围挡。']) {
+      const result = analyzeRuleMatches(notice, snippet)
+      assert.equal(result.classification.subdir, '未归类')
+      assert.equal(result.classification.confidenceTier, 'medium')
+      assert.deepEqual(result.matchedKeywords, ['作业'])
+      assert.deepEqual(result.ambiguityReasons, ['weak-purpose'])
+    }
+  })
+
+  it('两个正文关键词支持同一类别时保留高档，不受单词误命中限制', () => {
+    const document = file('课堂展示材料.txt')
+    const analysis = analyzeRuleMatches(document, '将 PPT 与配套课件放入共享目录。')
+    assert.equal(analysis.classification.subdir, '课件')
+    assert.equal(analysis.classification.confidenceTier, 'high')
+    assert.equal(analysis.isAmbiguous, false)
+    assert.deepEqual(analysis.classification.keywords, ['课件', 'ppt'])
+    const conflict = analyzeRuleMatches(document, '将 PPT 与配套课件和作业放入共享目录。')
+    assert.equal(conflict.isAmbiguous, true)
+    assert.equal(conflict.classification.subdir, '未归类')
+  })
+
   it('唯一命中且置信 high：不歧义（不送模型）', () => {
     const analysis = analyzeRuleMatches(file('实验报告.docx'), '本次实验完成度较高')
     assert.equal(analysis.classification.subdir, '实验报告')
