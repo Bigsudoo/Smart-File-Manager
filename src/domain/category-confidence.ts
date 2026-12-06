@@ -27,8 +27,11 @@ export function categoryPlacementReason(reason: string, placement: {
   fallback?: 'history' | 'default'
   compacted?: boolean
   reusedLeaf?: boolean
+  topicSource?: 'batch' | 'dominant'
 }): string {
-  const source = placement.fallback === 'history' ? '复用本目录已确认的大类'
+  const source = placement.topicSource === 'dominant' ? '沿用本目录历史大类'
+    : placement.topicSource === 'batch' ? '沿用本批次同用途的大类'
+    : placement.fallback === 'history' ? '复用本目录已确认的大类'
     : placement.fallback === 'default' ? '未能确定可用大类，需复核' : '本地模型归纳的目录层级'
   const compacted = placement.compacted ? '，相近的小类已合并' : ''
   const fallback = isConcreteTopic(placement.topic) ? '' : '，未分大类'

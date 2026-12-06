@@ -1,15 +1,19 @@
 import { basename, dirname, isAbsolute } from 'node:path'
-import { CATEGORY_TOPICS, isConcreteTopic, isUsableCategoryLeaf } from './category-topics.ts'
+import { canonicalLeaf, isConcreteTopic, isUsableCategoryLeaf } from './category-topics.ts'
 import type { Database } from './db.ts'
 import { normalizeCategoryName } from './model.ts'
 import { foldPath } from './paths.ts'
 
 type LeavesByTopic = Map<string, Set<string>>
-export type ConfirmedLeafCache = Map<string, LeavesByTopic>
+interface ConfirmedLeafHistory {
+  byTopic: LeavesByTopic
+  topicCountsByLeaf: Map<string, Map<string, number>>
+}
+export type ConfirmedLeafCache = Map<string, ConfirmedLeafHistory>
 
-function readConfirmedLeaves(db: Database, taskId: string, root: string): LeavesByTopic {
+function readConfirmedLeaves(db: Database, taskId: string, root: string): ConfirmedLeafHistory {
   const rows = db.prepare(`
-    SELECT DISTINCT e.to_path
+    SELECT e.id, e.to_path
     FROM execution_items e JOIN proposals p ON p.id = e.proposal_id
     WHERE e.result = 'success' AND p.status = 'confirmed' AND e.task_id <> ?
       AND e.task_id IN (SELECT task_id FROM scope_items WHERE path = ? COLLATE NOCASE)
@@ -21,6 +25,7 @@ function readConfirmedLeaves(db: Database, taskId: string, root: string): Leaves
   `).iterate(taskId, root) as Iterable<{ to_path: string }>
 
   const byTopic: LeavesByTopic = new Map()
+  const topicCountsByLeaf: ConfirmedLeafHistory['topicCountsByLeaf'] = new Map()
   const rootKey = foldPath(root)
   for (const { to_path: target } of rows) {
     if (!isAbsolute(target)) continue
@@ -32,21 +37,35 @@ function readConfirmedLeaves(db: Database, taskId: string, root: string): Leaves
     const leaves = byTopic.get(topic) ?? new Set<string>()
     leaves.add(leaf.toLowerCase())
     byTopic.set(topic, leaves)
+    const leafKey = canonicalLeaf(leaf).toLowerCase()
+    const topicCounts = topicCountsByLeaf.get(leafKey) ?? new Map<string, number>()
+    topicCounts.set(topic, (topicCounts.get(topic) ?? 0) + 1)
+    topicCountsByLeaf.set(leafKey, topicCounts)
   }
-  return byTopic
+  return { byTopic, topicCountsByLeaf }
+}
+
+function confirmedHistory(db: Database, taskId: string, root: string, cache?: ConfirmedLeafCache): ConfirmedLeafHistory {
+  const key = foldPath(root)
+  const history = cache?.get(key) ?? readConfirmedLeaves(db, taskId, root)
+  cache?.set(key, history)
+  return history
 }
 
 /** 一次扫描内按授权根缓存所有大类，命中查询和空查询都只读库一次。 */
 export function confirmedLeaves(db: Database, taskId: string, root: string, topic: string, cache?: ConfirmedLeafCache): Set<string> {
   if (!isConcreteTopic(topic)) return new Set()
-  const key = foldPath(root)
-  const byTopic = cache?.get(key) ?? readConfirmedLeaves(db, taskId, root)
-  cache?.set(key, byTopic)
-  return byTopic.get(topic) ?? new Set()
+  return confirmedHistory(db, taskId, root, cache).byTopic.get(topic) ?? new Set()
 }
 
-export function confirmedLeafTopic(db: Database, taskId: string, root: string, leaf: string, cache: ConfirmedLeafCache): string | undefined {
-  if (!isUsableCategoryLeaf(leaf)) return undefined
-  const matches = CATEGORY_TOPICS.filter((topic) => confirmedLeaves(db, taskId, root, topic, cache).has(leaf.toLowerCase()))
-  return matches.length === 1 ? matches[0] : undefined
+export function hasConfirmedTopicFor(db: Database, taskId: string, root: string, leaf: string, cache?: ConfirmedLeafCache): boolean {
+  return confirmedHistory(db, taskId, root, cache).topicCountsByLeaf.has(canonicalLeaf(leaf).toLowerCase())
+}
+
+export function dominantTopicFor(db: Database, taskId: string, root: string, leaf: string, cache?: ConfirmedLeafCache): string | undefined {
+  const counts = confirmedHistory(db, taskId, root, cache).topicCountsByLeaf.get(canonicalLeaf(leaf).toLowerCase())
+  if (!counts) return undefined
+  const total = [...counts.values()].reduce((sum, count) => sum + count, 0)
+  if (total < 3) return undefined
+  return [...counts].find(([, count]) => count * 5 >= total * 4)?.[0]
 }

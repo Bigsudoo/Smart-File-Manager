@@ -1,0 +1,88 @@
+import { join } from 'node:path'
+import { lstat } from 'node:fs/promises'
+import { confirmedLeaves, dominantTopicFor, hasConfirmedTopicFor, type ConfirmedLeafCache } from './category-memory.ts'
+import { CATEGORY_TOPICS, chooseCategoryDirectory, FOLDED_PRESET_SUBDIRS, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, OTHER_TOPIC } from './category-topics.ts'
+import { UNCLASSIFIED_GROUP } from './classify.ts'
+import type { Database } from './db.ts'
+import { foldPath } from './paths.ts'
+
+export interface CategoryPlacement {
+  targetDir: string
+  topic: string
+  broadLeaf?: boolean
+  compacted?: boolean
+  reusedLeaf?: boolean
+  fallback?: 'history' | 'default'
+  topicSource?: 'batch' | 'dominant'
+}
+
+export interface CategoryPlacementInput {
+  root: string
+  sourceLeaf: string
+  groupedLeaf: string | null
+  topic: string | undefined
+}
+
+async function hasNestedCategoryDirectory(
+  root: string, leaf: string, checkDirectory: (path: string) => Promise<boolean>,
+): Promise<boolean> {
+  const checks = CATEGORY_TOPICS.filter(isConcreteTopic).map(async (topic) => {
+    const path = join(root, topic, leaf)
+    return await checkDirectory(path) && await lstat(path).then((entry) => entry.isDirectory(), () => false)
+  })
+  return (await Promise.all(checks)).some(Boolean)
+}
+
+export async function placeCategory(
+  { root, sourceLeaf, groupedLeaf, topic }: CategoryPlacementInput,
+  context: {
+    db: Database
+    taskId: string
+    cache: ConfirmedLeafCache
+    modelGrouping: boolean
+    batchTopics?: ReadonlySet<string>
+    checkDirectory: (path: string) => Promise<boolean>
+    nestedDirectoryChecks: Map<string, Promise<boolean>>
+  },
+): Promise<CategoryPlacement | undefined> {
+  const { db, taskId, cache, batchTopics, checkDirectory, modelGrouping, nestedDirectoryChecks } = context
+  const explicit = isConcreteTopic(topic) ? topic : undefined
+  const leaf = !topic || (explicit && (!groupedLeaf || groupedLeaf === explicit || groupedLeaf === UNCLASSIFIED_GROUP))
+    ? sourceLeaf : groupedLeaf
+  const fallback = isUsableCategoryLeaf(leaf) ? OTHER_TOPIC : UNCLASSIFIED_GROUP
+  const broadLeaf = isBroadCategoryLeaf(leaf) || isBroadCategoryLeaf(sourceLeaf)
+  const usableLeaf = !broadLeaf && isUsableCategoryLeaf(leaf) ? leaf : null
+  const mayInfer = !explicit && topic !== UNCLASSIFIED_GROUP && usableLeaf !== null
+  const batchTopic = mayInfer && batchTopics?.size === 1 ? [...batchTopics][0] : undefined
+  const dominant = mayInfer && usableLeaf !== null && !batchTopic
+    ? dominantTopicFor(db, taskId, root, usableLeaf, cache) : undefined
+  const concrete = explicit ?? batchTopic ?? dominant
+  const topicSource = batchTopic ? 'batch' : dominant ? 'dominant' : undefined
+  let blockPresetRoot = false
+  if ((topic === OTHER_TOPIC || !modelGrouping) && usableLeaf !== null && FOLDED_PRESET_SUBDIRS.has(usableLeaf.toLowerCase())) {
+    blockPresetRoot = Boolean(batchTopics?.size) || hasConfirmedTopicFor(db, taskId, root, usableLeaf, cache)
+    if (!blockPresetRoot) {
+      const key = foldPath(join(root, usableLeaf))
+      const existing = nestedDirectoryChecks.get(key) ?? hasNestedCategoryDirectory(root, usableLeaf, checkDirectory)
+      nestedDirectoryChecks.set(key, existing)
+      blockPresetRoot = await existing
+    }
+  }
+  if (!modelGrouping && !concrete && !blockPresetRoot) return
+
+  for (const parent of new Set([concrete, fallback])) {
+    if (!parent) continue
+    const inferred = parent === concrete ? topicSource : undefined
+    const confirmed = usableLeaf !== null && isConcreteTopic(parent) &&
+      confirmedLeaves(db, taskId, root, parent, cache).has(usableLeaf.toLowerCase())
+    const targetDir = await chooseCategoryDirectory(root, parent, usableLeaf,
+      topic === OTHER_TOPIC && parent === fallback && !blockPresetRoot, checkDirectory)
+    if (!targetDir) continue
+    const placedLeaf = targetDir !== join(root, parent)
+    if ((!modelGrouping || inferred) && !placedLeaf) continue
+    return {
+      targetDir, topic: parent, broadLeaf, reusedLeaf: confirmed && placedLeaf, topicSource: inferred,
+      fallback: inferred ? undefined : confirmed ? 'history' : parent === topic ? undefined : 'default',
+    }
+  }
+}

@@ -2,11 +2,11 @@
 
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { readFile, readdir, symlink } from 'node:fs/promises'
+import { mkdir, readFile, readdir, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { deriveCategoryRoots } from '../src/domain/category-roots.ts'
-import { confirmedLeaves } from '../src/domain/category-memory.ts'
+import { confirmedLeaves, dominantTopicFor } from '../src/domain/category-memory.ts'
 import { canonicalLeaf, FOLDED_PRESET_SUBDIRS, isBroadCategoryLeaf } from '../src/domain/category-topics.ts'
 import { CLASSIFICATION_SUBDIRS } from '../src/domain/classify.ts'
 import { openDatabase, type Database } from '../src/domain/db.ts'
@@ -70,8 +70,8 @@ describe('扫描复用已确认叶子', () => {
     })), [], getLeaf)
   }
 
-  async function seedHistory(service: TaskService, edit?: (taskId: string, ids: string[]) => void) {
-    for (const name of ['初次交付.txt', '初次核对.txt']) await touch(scanRoot, name, content)
+  async function seedHistory(service: TaskService, edit?: (taskId: string, ids: string[]) => void, prefix = '初次') {
+    for (const name of [`${prefix}交付.txt`, `${prefix}核对.txt`]) await touch(scanRoot, name, content)
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const ids = service.listProposals(task.id).items.map(({ id }) => id)
@@ -103,7 +103,7 @@ describe('扫描复用已确认叶子', () => {
     assert.equal(proposal.confidenceTier, 'medium')
     assert.match(proposal.reason, reused)
     assert.doesNotMatch(proposal.reason, /模型建议的新目录/)
-    assert.equal(spy.mock.calls.filter(({ arguments: [sql] }) => sql.includes('SELECT DISTINCT e.to_path')).length, 1)
+    assert.equal(spy.mock.calls.filter(({ arguments: [sql] }) => sql.includes('SELECT e.id, e.to_path')).length, 1)
     assert.deepEqual(confirmedLeaves(db, proposal.taskId, scanRoot, '文书档案'), new Set())
   })
 
@@ -161,15 +161,15 @@ describe('扫描复用已确认叶子', () => {
     assert.doesNotMatch(proposal.reason, reused)
   })
 
-  it('已确认的非预设叶子可在其他资料分组时提顶层，并继续遵守目标排除', async () => {
+  it('非预设叶子历史样本不足时使用其他资料，并继续遵守目标排除', async () => {
     let selectedTopic = topic
     const service = memoryService(() => selectedTopic)
     await seedHistory(service)
     selectedTopic = '其他资料'
     const proposal = await scanFollowup(service)
-    assert.equal(proposal.targetPath, join(scanRoot, leaf, proposal.fileName))
+    assert.equal(proposal.targetPath, join(scanRoot, '其他资料', leaf, proposal.fileName))
     assert.equal(proposal.confidenceTier, 'medium')
-    assert.match(proposal.reason, reused)
+    assert.doesNotMatch(proposal.reason, reused)
     const blocked = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [join(scanRoot, leaf)] } })
     assert.equal((await scanAndWait(service, blocked.id)).status, 'completed')
     const [blockedProposal] = service.listProposals(blocked.id).items
@@ -180,11 +180,143 @@ describe('扫描复用已确认叶子', () => {
   it('仅本地规则也能复用符合条件的历史叶子', async () => {
     const service = memoryService(() => '文书档案', () => '合同')
     await seedHistory(service)
+    await seedHistory(service, undefined, '补充')
     service.patchModelConfig({ mode: 'rules' })
     const proposal = await scanFollowup(service, scanRoot, '采购合同.txt')
     assert.equal(proposal.targetPath, join(scanRoot, '文书档案', '合同', proposal.fileName))
     assert.equal(proposal.confidenceTier, 'medium')
-    assert.match(proposal.reason, reused)
+    assert.match(proposal.reason, /沿用本目录历史大类/)
+  })
+})
+
+describe('按历史和同批次补齐具体大类', () => {
+  const documentTopic = '文书档案'
+  const otherTopic = '其他资料'
+  const body = '双方约定了本次交付日期与核对办法。'
+
+  function contracts(topicFor: (subdir: string) => string, leafFor = (_name: string) => '合同'): TaskService {
+    return createService(async (categories) => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: topicFor(subdir), subdir,
+    })), [], leafFor)
+  }
+
+  async function scan(service: TaskService, root = scanRoot) {
+    const task = await service.createTask({ rangeRoots: [root] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    return { task, items: service.listProposals(task.id).items }
+  }
+
+  async function executeHistory(service: TaskService, count: number, label = '历史样本') {
+    for (let index = 0; index < count; index += 1) await touch(scanRoot, `${label}-${index}.txt`, body)
+    const { task, items } = await scan(service)
+    assert.equal(items.length, count)
+    assert.equal(service.patchProposals(task.id, [{ op: 'confirm', proposalIds: items.map(({ id }) => id) }]).applied, count)
+    const execution = await service.execute(task.id)
+    assert.equal(execution.counts.success, count)
+    return { task, execution }
+  }
+
+  async function scanNew(service: TaskService, root = scanRoot) {
+    const name = '新到文件.txt'
+    await touch(root, name, body)
+    const { task, items } = await scan(service, root)
+    const proposal = items.find(({ fileName }) => fileName === name)
+    assert.ok(proposal)
+    return { task, proposal }
+  }
+
+  it('同根四次成功执行提供主导大类并给中档', async () => {
+    let topic = documentTopic
+    const service = contracts(() => topic)
+    await executeHistory(service, 4)
+    topic = otherTopic
+    const { task, proposal } = await scanNew(service)
+    assert.equal(dominantTopicFor(db, task.id, scanRoot, '合同'), documentTopic)
+    assert.equal(proposal.targetPath, join(scanRoot, documentTopic, '合同', proposal.fileName))
+    assert.equal(proposal.confidenceTier, 'medium')
+    assert.match(proposal.reason, /沿用本目录历史大类/)
+  })
+
+  it('两次历史可阻止同名提顶层，样本不足时落入其他资料', async () => {
+    let topic = documentTopic
+    const service = contracts(() => topic)
+    await executeHistory(service, 2)
+    topic = otherTopic
+    const { task, proposal } = await scanNew(service)
+    assert.equal(dominantTopicFor(db, task.id, scanRoot, '合同'), undefined)
+    assert.equal(proposal.targetPath, join(scanRoot, otherTopic, '合同', proposal.fileName))
+    assert.doesNotMatch(proposal.reason, /沿用本目录历史大类/)
+  })
+
+  it('同批七份具体大类与一份别名缺大类全部实际落入同一目录', async () => {
+    const service = contracts((subdir) => subdir === '加工合同' ? otherTopic : documentTopic,
+      (name) => name === '补类样本.txt' ? '加工合同' : '合同协议')
+    await touch(scanRoot, '补类样本.txt', body)
+    for (let index = 0; index < 7; index += 1) await touch(scanRoot, `同类样本-${index}.txt`, body)
+    const { task, items } = await scan(service)
+    assert.equal(items.length, 8)
+    for (const { fileName, targetPath } of items) assert.equal(targetPath, join(scanRoot, documentTopic, '合同', fileName))
+    assert.match(items.find(({ fileName }) => fileName === '补类样本.txt')!.reason, /沿用本批次同用途的大类/)
+    assert.equal(service.patchProposals(task.id, [{ op: 'confirm', proposalIds: items.map(({ id }) => id) }]).applied, 8)
+    assert.equal((await service.execute(task.id)).counts.success, 8)
+    assert.equal((await readdir(join(scanRoot, documentTopic, '合同'))).length, 8)
+    assert.equal(existsSync(join(scanRoot, '合同')), false)
+  })
+
+  it('四次记录全部撤销后不再提供主导大类', async () => {
+    let topic = documentTopic
+    const service = contracts(() => topic)
+    const { task, execution } = await executeHistory(service, 4)
+    assert.equal((await service.revert(task.id, { executionId: execution.executionId })).result, 'completed')
+    topic = otherTopic
+    const result = await scanNew(service)
+    assert.equal(dominantTopicFor(db, result.task.id, scanRoot, '合同'), undefined)
+    assert.doesNotMatch(result.proposal.reason, /沿用本目录历史大类/)
+  })
+
+  it('A 根的主导大类不影响 B 根', async () => {
+    let topic = documentTopic
+    const service = contracts(() => topic)
+    await executeHistory(service, 4)
+    topic = otherTopic
+    const otherRoot = join(workDir, '第二授权根')
+    const { task, proposal } = await scanNew(service, otherRoot)
+    assert.equal(dominantTopicFor(db, task.id, otherRoot, '合同'), undefined)
+    assert.equal(proposal.targetPath, join(otherRoot, '合同', proposal.fileName))
+  })
+
+  it('主导占比达到八成才生效，具体模型大类继续优先', async () => {
+    let topic = documentTopic
+    const service = contracts(() => topic)
+    await executeHistory(service, 3)
+    topic = '申请与证明'
+    await executeHistory(service, 1, '其他大类')
+    assert.equal(dominantTopicFor(db, 'next', scanRoot, '合同'), undefined)
+    topic = documentTopic
+    await executeHistory(service, 1, '主导样本')
+    assert.equal(dominantTopicFor(db, 'next', scanRoot, '合同'), documentTopic)
+    topic = '申请与证明'
+    const { proposal } = await scanNew(service)
+    assert.equal(proposal.targetPath, join(scanRoot, topic, '合同', proposal.fileName))
+    assert.doesNotMatch(proposal.reason, /沿用本目录历史大类/)
+  })
+
+  it('同批具体大类有冲突时按其他资料处理，禁止同名顶层目录', async () => {
+    const leaves = new Map([['材料甲.txt', '合同协议'], ['材料乙.txt', '加工合同'], ['材料丙.txt', '租赁合同']])
+    for (const name of leaves.keys()) await touch(scanRoot, name, body)
+    const service = contracts((subdir) => subdir === '合同协议' ? documentTopic : subdir === '加工合同' ? '申请与证明' : otherTopic,
+      (name) => leaves.get(name)!)
+    const { items } = await scan(service)
+    assert.deepEqual(new Set(items.map(({ topic }) => topic)), new Set([documentTopic, '申请与证明', otherTopic]))
+    assert.equal(items.find(({ topic }) => topic === otherTopic)?.targetPath, join(scanRoot, otherTopic, '合同', '材料丙.txt'))
+  })
+
+  it('现存的同名两级目录阻止顶层落位，但不作为主导样本', async () => {
+    await mkdir(join(scanRoot, documentTopic, '合同'), { recursive: true })
+    const service = contracts(() => otherTopic)
+    const { proposal } = await scanNew(service)
+    assert.equal(proposal.targetPath, join(scanRoot, otherTopic, '合同', proposal.fileName))
+    assert.doesNotMatch(proposal.reason, /沿用本目录历史大类/)
   })
 })
 
@@ -862,7 +994,7 @@ describe('本机模型归纳目录树', () => {
     ].sort())
   })
 
-  it('大类请求超时时复用同一授权目录内执行过的分类，单一用途也保留两级', async () => {
+  it('已撤销的执行记录不会覆盖本轮大类或跳过遗漏用途的补试', async () => {
     const report = '实验报告.txt'
     const contract = '采购合同.txt'
     await touch(scanRoot, report, '测量结果和结论。')
@@ -890,30 +1022,32 @@ describe('本机模型归纳目录树', () => {
     const current = await service.createTask({ rangeRoots: [scanRoot] })
     const job = await scanAndWait(service, current.id)
     assert.equal(job.status, 'completed')
-    assert.match(job.degradation ?? '', /复用历史分类/)
+    assert.match(job.degradation ?? '', /进入兜底目录/)
     const proposals = service.listProposals(current.id).items
-    assert.deepEqual(proposals.map(({ targetPath }) => targetPath).sort(), approved.map(({ targetPath }) => targetPath).sort())
-    assert.ok(proposals.every(({ reason }) => reason.includes('复用本目录已确认的大类')))
+    assert.deepEqual(proposals.map(({ targetPath }) => targetPath).sort(), [
+      join(scanRoot, '其他资料', '合同', contract), join(scanRoot, '其他资料', '实验报告', report),
+    ].sort())
+    assert.ok(proposals.every(({ reason }) => !reason.includes('沿用本目录历史大类')))
 
     response = 'partial'
     const partial = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, partial.id)).status, 'completed')
     assert.deepEqual(service.listProposals(partial.id).items.map(({ targetPath }) => targetPath).sort(),
       approved.map(({ targetPath }) => targetPath).sort())
-    assert.equal(groupingCalls, 3, '遗漏类别有可用历史时无需再次调用模型')
+    assert.equal(groupingCalls, 4, '已撤销的执行不能跳过补试')
 
     response = 'different'
     const different = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, different.id)).status, 'completed')
     assert.deepEqual(service.listProposals(different.id).items.map(({ targetPath }) => targetPath).sort(),
-      approved.map(({ targetPath }) => targetPath).sort(), '新主题建议不覆盖已确认的大类')
+      [join(scanRoot, '规章制度', '合同', contract), join(scanRoot, '规章制度', '实验报告', report)].sort())
 
     const onlyReport = await service.createTask({ rangeRoots: [scanRoot], exclusions: { keywords: ['采购合同'] } })
     assert.equal((await scanAndWait(service, onlyReport.id)).status, 'completed')
     assert.deepEqual(service.listProposals(onlyReport.id).items.map(({ targetPath }) => targetPath), [
-      join(scanRoot, '教学相关', '实验报告', report),
+      join(scanRoot, '规章制度', '实验报告', report),
     ])
-    assert.equal(groupingCalls, 5)
+    assert.equal(groupingCalls, 6)
 
     db.prepare('UPDATE execution_items SET to_path = ? WHERE task_id = ? AND to_path = ?')
       .run(join(scanRoot, '学习资料', '实验报告', report), old.id, join(scanRoot, '教学相关', '实验报告', report))
@@ -922,7 +1056,7 @@ describe('本机模型归纳目录树', () => {
     assert.equal((await scanAndWait(service, afterLegacy.id)).status, 'completed')
     assert.deepEqual(service.listProposals(afterLegacy.id).items.map(({ targetPath }) => targetPath).sort(), [
       join(scanRoot, '其他资料', '实验报告', report),
-      join(scanRoot, '文书档案', '合同', contract),
+      join(scanRoot, '其他资料', '合同', contract),
     ].sort())
   })
 
