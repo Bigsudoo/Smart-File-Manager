@@ -21,7 +21,7 @@ import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
 import { confirmedHighKeywords, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
 import { deriveCategoryRoots, pickScopeRoot, readExecutedTopics } from './category-roots.ts'
-import { FOLDED_PRESET_SUBDIRS, guardModelTopic, isConcreteTopic, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
+import { categoryDirectoryCandidates, guardModelTopic, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
@@ -800,7 +800,7 @@ export class TaskService {
 
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
       let finalDir = placement?.targetDir ?? targetDir
-      let finalTier: ConfidenceTier = highKeywords ? 'high' : placement?.topic === UNCLASSIFIED_GROUP ? 'low'
+      let finalTier: ConfidenceTier = highKeywords ? 'high' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
         : (placement || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
       let topic = placement?.topic ?? classification.topic
       let reason = classification.reason
@@ -1882,7 +1882,8 @@ export class TaskService {
     const result: Array<{ file: ScannedFile; analysis: RuleMatchAnalysis }> = []
     for (const file of files) {
       const parsed = snippets?.get(file.absPath)
-      if (lacksDocumentEvidence(file, parsed?.snippet ?? '')) continue
+      if (lacksDocumentEvidence(file, parsed?.snippet ?? '') || file.size === 0 ||
+          (parsed?.note === null && !parsed.snippet && isTextLike(file.absPath))) continue
       const analysis = analyzeRuleMatches(file, parsed?.snippet ?? '', parsed?.note ?? null)
       if (analysis.isAmbiguous) result.push({ file, analysis })
     }
@@ -2384,23 +2385,19 @@ export class TaskService {
         const topic = grouping ? guardModelTopic(grouping.topic) : undefined
         const subdir = normalizeCategoryName(grouping?.subdir)
         const source = page[index]!
+        const fallbackParent = isUsableCategoryLeaf(grouping ? subdir : source.subdir) ? OTHER_TOPIC : UNCLASSIFIED_GROUP
         for (const [root, count] of source.roots) {
           await control.checkpoint()
           const sourceKey = foldFilesystemPath(join(root, source.subdir))
-          const flat = topic === OTHER_TOPIC || topic === UNCLASSIFIED_GROUP
-          const previous = flat ? undefined : previousTopic(root, source.subdir)
+          const previous = topic && !isConcreteTopic(topic) ? undefined : previousTopic(root, source.subdir)
           let placement: CategoryPlacement | undefined
-          for (const parent of new Set([previous, topic, UNCLASSIFIED_GROUP])) {
+          for (const parent of new Set([previous, isConcreteTopic(topic) ? topic : fallbackParent, fallbackParent])) {
             if (!parent) continue
             const concrete = isConcreteTopic(parent)
             const useSourceLeaf = !grouping || (concrete && (parent === previous || !subdir || subdir === parent || subdir === UNCLASSIFIED_GROUP))
             const leaf = useSourceLeaf ? source.subdir : subdir
-            const usableLeaf = leaf && leaf.toLowerCase() !== parent.toLowerCase() && leaf !== UNCLASSIFIED_GROUP && leaf !== OTHER_TOPIC
-            const candidates = [join(root, parent)]
-            if (usableLeaf) candidates.unshift(join(root, parent, leaf))
-            if (!concrete && usableLeaf && FOLDED_PRESET_SUBDIRS.has(leaf.toLowerCase())) candidates.unshift(join(root, leaf))
             let targetDir: string | undefined
-            for (const candidate of candidates) {
+            for (const candidate of categoryDirectoryCandidates(root, parent, leaf, parent === topic && topic === OTHER_TOPIC)) {
               if (!await checkDirectory(candidate)) continue
               targetDir = candidate
               break
