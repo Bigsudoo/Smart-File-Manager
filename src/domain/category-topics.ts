@@ -4,6 +4,38 @@ import type { ScannedFile } from './types.ts'
 
 export const OTHER_TOPIC = '其他资料'
 export const FOLDED_PRESET_SUBDIRS = new Set([...CLASSIFICATION_SUBDIRS].map((subdir) => subdir.toLowerCase()))
+
+const CATEGORY_LEAF_ALIASES = new Map<string, string>([
+  ['合同协议', '合同'],
+  ['加工合同', '合同'],
+  ['租赁合同', '合同'],
+  ['借用协议', '合同'],
+  ['使用协议', '合同'],
+  ['代售协议', '合同'],
+  ['定制协议', '合同'],
+  ['拍摄协议', '合同'],
+  ['配送协议', '合同'],
+  ['运输协议', '合同'],
+  ['巡检协议', '合同'],
+  ['借展确认', '合同'],
+  ['票据报销', '票据'],
+  ['报销单', '票据'],
+  ['交通票据', '票据'],
+  ['费用记录', '票据'],
+  ['支出记录', '票据'],
+  ['教学课件', '课件'],
+  ['教学文档', '课件'],
+  ['教学材料', '课件'],
+  ['会议记录', '会议纪要'],
+  ['会议议程', '会议纪要'],
+  ['实验记录', '实验报告'],
+])
+
+/** FR-06：将已校验的小类名称按固定别名归一。 */
+export function canonicalLeaf(leaf: string | null): string | null {
+  return leaf === null ? null : CATEGORY_LEAF_ALIASES.get(leaf) ?? leaf
+}
+
 export const CATEGORY_TOPICS = [
   '规章制度', '教学相关', '学术科研', '系统与技术', '申请与证明', '文书档案', OTHER_TOPIC, UNCLASSIFIED_GROUP,
 ] as const

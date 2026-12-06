@@ -15,6 +15,13 @@ export type ConfirmedCategoryEvidence = Map<string, ConfirmedKeywords>
 
 export const NEW_CATEGORY_CONFIRMATION = '模型建议的新目录，待用户确认'
 
+export function modelCategoryReason(reason: string, isNew: boolean, aliasResolved: boolean): string {
+  const suffix = `；${NEW_CATEGORY_CONFIRMATION}`
+  if (aliasResolved && reason.endsWith(suffix)) return reason.slice(0, -suffix.length)
+  if (isNew && !reason.endsWith(NEW_CATEGORY_CONFIRMATION)) return `${reason}${suffix}`
+  return reason
+}
+
 /** 证据必须能在展示给用户的文件名或片段中找到。 */
 export function verifiedCategoryKeywords(fileName: string, snippet: string, keywords: readonly string[]): string[] {
   const text = evidenceText(fileName, snippet)

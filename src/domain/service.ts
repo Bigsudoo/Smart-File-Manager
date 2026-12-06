@@ -19,9 +19,9 @@ import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
-import { confirmedHighKeywords, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
+import { confirmedHighKeywords, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
 import { deriveCategoryRoots, pickScopeRoot, readExecutedTopics } from './category-roots.ts'
-import { chooseCategoryDirectory, guardModelTopic, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
+import { canonicalLeaf, chooseCategoryDirectory, guardModelTopic, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
@@ -2017,7 +2017,7 @@ export class TaskService {
     const additionalCategories = new Map<string, string>()
     const directoryChecks = new Map<string, Promise<boolean>>()
     const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
-      const category = normalizeCategoryName(classification.subdir)
+      const category = canonicalLeaf(normalizeCategoryName(classification.subdir))
       if (!category) return null
       const root = pickScopeRoot(file.absPath, scopes)
       const target = join(root, category)
@@ -2036,14 +2036,13 @@ export class TaskService {
       const accepted: Classification = {
         ...classification,
         subdir,
-        topic: isNew ? subdir : classification.topic,
+        topic: isNew || classification.topic === classification.subdir ? subdir : classification.topic,
         keywords: verifiedCategoryKeywords(basename(file.absPath), classification.snippet, classification.keywords),
         modelHighCandidate: classification.confidenceTier === 'high' && !weakPurpose.has(file.absPath),
         confidenceTier: subdir === UNCLASSIFIED_GROUP || pdfWithoutText ? 'low'
           : (isNew || weakPurpose.has(file.absPath)) && classification.confidenceTier === 'high'
             ? 'medium' : classification.confidenceTier,
-        reason: isNew && !classification.reason.endsWith(NEW_CATEGORY_CONFIRMATION)
-          ? `${classification.reason}；${NEW_CATEGORY_CONFIRMATION}` : classification.reason,
+        reason: modelCategoryReason(classification.reason, isNew, category !== classification.subdir),
       }
       result.set(file.absPath, accepted)
       return accepted
@@ -2328,7 +2327,7 @@ export class TaskService {
         await control.checkpoint()
         const grouping = byIndex.get(index + 1)
         const topic = grouping ? guardModelTopic(grouping.topic) : undefined
-        const subdir = normalizeCategoryName(grouping?.subdir)
+        const subdir = canonicalLeaf(normalizeCategoryName(grouping?.subdir))
         const source = page[index]!
         const fallbackParent = isUsableCategoryLeaf(grouping ? subdir : source.subdir) ? OTHER_TOPIC : UNCLASSIFIED_GROUP
         for (const [root, count] of source.roots) {
