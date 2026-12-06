@@ -794,22 +794,21 @@ export class TaskService {
         ? { ...candidate, subdir: UNCLASSIFIED_GROUP, topic: null, confidenceTier: 'low', reason: '用途线索不足，需复核' }
         : candidate
       const scopeRoot = pickScopeRoot(file.absPath, scopeRoots)
-      const targetDir = resolveTargetPath(scopeRoot, classification)
-      const placementKey = foldFilesystemPath(targetDir)
+      const leaf = canonicalLeaf(classification.subdir)
+      const placementKey = foldFilesystemPath(resolveTargetPath(scopeRoot, classification))
       const placement = categoryTree?.placements.get(placementKey)
-      const fileName = basename(file.absPath)
       const highKeywords = categoryTree && placement?.fallback === 'history' &&
-          foldFilesystemPath(placement.targetDir) === foldFilesystemPath(join(scopeRoot, placement.topic, classification.subdir))
+          foldFilesystemPath(placement.targetDir) === foldFilesystemPath(join(scopeRoot, placement.topic, leaf))
         ? confirmedHighKeywords(this.db, categoryTree.confirmedEvidence,
-          { taskId, root: scopeRoot, targetDir: placement.targetDir, file, classification })
+          { taskId, root: scopeRoot, targetDir: placement.targetDir, file, classification: { ...classification, subdir: leaf } })
         : undefined
 
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
-      const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(candidate.subdir)
-      let finalDir = placement?.targetDir ?? (broadLeaf ? join(scopeRoot, UNCLASSIFIED_GROUP) : targetDir)
+      const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(canonicalLeaf(candidate.subdir))
+      let finalDir = placement?.targetDir ?? join(scopeRoot, broadLeaf ? UNCLASSIFIED_GROUP : leaf)
       let finalTier: ConfidenceTier = broadLeaf ? 'low' : highKeywords ? 'high' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
         : (placement || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
-      let topic = placement?.topic ?? (broadLeaf ? UNCLASSIFIED_GROUP : classification.topic)
+      let topic = placement?.topic ?? (broadLeaf ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))
       let reason = broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
       if (placement) {
         const source = placement.fallback === 'history' ? '复用本目录已确认的大类'
@@ -845,7 +844,7 @@ export class TaskService {
       if (finalTier === 'high' && highKeywords) {
         reason = `${reason.replace(`；${NEW_CATEGORY_CONFIRMATION}`, '')}；关键词已核验：${highKeywords.join('、')}`
       }
-      const finalTarget = join(finalDir, fileName)
+      const finalTarget = join(finalDir, basename(file.absPath))
 
       insertProposal.run(
         randomUUID(),
@@ -2017,10 +2016,10 @@ export class TaskService {
     const additionalCategories = new Map<string, string>()
     const directoryChecks = new Map<string, Promise<boolean>>()
     const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
-      const category = canonicalLeaf(normalizeCategoryName(classification.subdir))
+      const category = normalizeCategoryName(classification.subdir)
       if (!category) return null
       const root = pickScopeRoot(file.absPath, scopes)
-      const target = join(root, category)
+      const target = join(root, canonicalLeaf(category))
       const key = foldFilesystemPath(target)
       let check = directoryChecks.get(key)
       if (!check) {
@@ -2030,19 +2029,20 @@ export class TaskService {
       if (!await check) return null
       const categoryKey = process.platform === 'win32' ? category.toLowerCase() : category
       const subdir = additionalCategories.get(categoryKey) ?? category
-      const isNew = !CLASSIFICATION_SUBDIRS.has(subdir)
-      if (isNew) additionalCategories.set(categoryKey, subdir)
+      const leaf = canonicalLeaf(subdir)
+      const isNew = !CLASSIFICATION_SUBDIRS.has(leaf)
+      if (!CLASSIFICATION_SUBDIRS.has(subdir)) additionalCategories.set(categoryKey, subdir)
       const pdfWithoutText = classification.snippet === '' && extname(file.absPath).toLowerCase() === '.pdf'
       const accepted: Classification = {
         ...classification,
         subdir,
-        topic: isNew || classification.topic === classification.subdir ? subdir : classification.topic,
+        topic: isNew ? subdir : classification.topic,
         keywords: verifiedCategoryKeywords(basename(file.absPath), classification.snippet, classification.keywords),
         modelHighCandidate: classification.confidenceTier === 'high' && !weakPurpose.has(file.absPath),
         confidenceTier: subdir === UNCLASSIFIED_GROUP || pdfWithoutText ? 'low'
           : (isNew || weakPurpose.has(file.absPath)) && classification.confidenceTier === 'high'
             ? 'medium' : classification.confidenceTier,
-        reason: modelCategoryReason(classification.reason, isNew, category !== classification.subdir),
+        reason: modelCategoryReason(classification.reason, isNew, leaf !== subdir),
       }
       result.set(file.absPath, accepted)
       return accepted
@@ -2252,7 +2252,7 @@ export class TaskService {
         known = readExecutedTopics(this.db, task.id, root)
         history.set(root, known)
       }
-      return known.get(foldFilesystemPath(join(root, subdir)))
+      return known.get(foldFilesystemPath(join(root, canonicalLeaf(subdir)))) ?? known.get(foldFilesystemPath(join(root, subdir)))
     }
     const checkDirectory = (target: string): Promise<boolean> => {
       const key = foldFilesystemPath(target)
@@ -2291,7 +2291,7 @@ export class TaskService {
           if (grouped.has(index + 1)) continue
           for (const root of page[index]!.roots.keys()) {
             const previous = previousTopic(root, summary.subdir)
-            if (!previous || !await checkDirectory(join(root, previous, summary.subdir))) {
+            if (!previous || !await checkDirectory(join(root, previous, canonicalLeaf(summary.subdir)))) {
               missing.push({ summary, index: index + 1 })
               break
             }
@@ -2329,7 +2329,8 @@ export class TaskService {
         const topic = grouping ? guardModelTopic(grouping.topic) : undefined
         const subdir = canonicalLeaf(normalizeCategoryName(grouping?.subdir))
         const source = page[index]!
-        const fallbackParent = isUsableCategoryLeaf(grouping ? subdir : source.subdir) ? OTHER_TOPIC : UNCLASSIFIED_GROUP
+        const sourceLeaf = canonicalLeaf(source.subdir)
+        const fallbackParent = isUsableCategoryLeaf(grouping ? subdir : sourceLeaf) ? OTHER_TOPIC : UNCLASSIFIED_GROUP
         for (const [root, count] of source.roots) {
           await control.checkpoint()
           const sourceKey = foldFilesystemPath(join(root, source.subdir))
@@ -2338,8 +2339,8 @@ export class TaskService {
           for (const parent of new Set([previous, isConcreteTopic(topic) ? topic : fallbackParent, fallbackParent])) {
             if (!parent) continue
             const useSourceLeaf = !grouping || (isConcreteTopic(parent) && (parent === previous || !subdir || subdir === parent || subdir === UNCLASSIFIED_GROUP))
-            const leaf = useSourceLeaf ? source.subdir : subdir
-            const broadLeaf = isBroadCategoryLeaf(leaf) || isBroadCategoryLeaf(source.subdir)
+            const leaf = useSourceLeaf ? sourceLeaf : subdir
+            const broadLeaf = isBroadCategoryLeaf(leaf) || isBroadCategoryLeaf(sourceLeaf)
             const targetDir = await chooseCategoryDirectory(root, parent, broadLeaf ? null : leaf,
               parent === topic && topic === OTHER_TOPIC, checkDirectory)
             if (!targetDir) continue

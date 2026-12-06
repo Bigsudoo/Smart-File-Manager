@@ -145,7 +145,7 @@ describe('本机模型归纳目录树', () => {
     }
   })
 
-  it('五组模型小类别名先归一，同组按规范名汇总并生成同一目录建议', async () => {
+  it('五组模型小类按原名称归纳大类，落位前归一到同一规范目录', async () => {
     const groups = [
       { leaf: '合同', topic: '文书档案', aliases: ['合同协议', '加工合同', '租赁合同', '借用协议', '使用协议', '代售协议', '定制协议', '拍摄协议', '配送协议', '运输协议', '巡检协议', '借展确认'] },
       { leaf: '票据', topic: '申请与证明', aliases: ['票据报销', '报销单', '交通票据', '费用记录', '支出记录'] },
@@ -158,9 +158,9 @@ describe('本机模型归纳目录树', () => {
     for (const { leaf, topic, aliases } of groups) {
       assert.ok(CLASSIFICATION_SUBDIRS.has(leaf))
       const inputs = [...Array.from({ length: leaf === '课件' ? 8 : 1 }, () => leaf), ...aliases]
-      counts.set(leaf, inputs.length)
       for (const input of inputs) {
         assert.equal(canonicalLeaf(input), leaf)
+        counts.set(input, (counts.get(input) ?? 0) + 1)
         const name = `待整理资料-${files.size + 1}.txt`
         files.set(name, { input, leaf, topic })
         await touch(scanRoot, name, '双方已经核对文件中所列的用途与交付日期。')
@@ -170,7 +170,7 @@ describe('本机模型归纳目录树', () => {
     const summaries = new Map<string, number>()
     const service = createService(async (categories) => categories.map(({ subdir, count }, index) => {
       summaries.set(subdir, count)
-      return { categoryIndex: index + 1, topic: groups.find(({ leaf }) => leaf === subdir)!.topic, subdir }
+      return { categoryIndex: index + 1, topic: groups.find(({ leaf }) => leaf === canonicalLeaf(subdir))!.topic, subdir }
     }), [], (name) => files.get(name)!.input)
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')

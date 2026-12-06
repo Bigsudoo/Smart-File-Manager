@@ -32,6 +32,8 @@ const CATEGORY_LEAF_ALIASES = new Map<string, string>([
 ])
 
 /** FR-06：将已校验的小类名称按固定别名归一。 */
+export function canonicalLeaf(leaf: string): string
+export function canonicalLeaf(leaf: string | null): string | null
 export function canonicalLeaf(leaf: string | null): string | null {
   return leaf === null ? null : CATEGORY_LEAF_ALIASES.get(leaf) ?? leaf
 }
