@@ -1,8 +1,9 @@
 import { parse } from 'node:path'
-import { lacksDocumentEvidence, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
+import { CLASSIFICATION_SUBDIRS, lacksDocumentEvidence, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
 import type { ScannedFile } from './types.ts'
 
 export const OTHER_TOPIC = '其他资料'
+export const FOLDED_PRESET_SUBDIRS = new Set([...CLASSIFICATION_SUBDIRS].map((subdir) => subdir.toLowerCase()))
 export const CATEGORY_TOPICS = [
   '规章制度', '教学相关', '学术科研', '系统与技术', '申请与证明', '文书档案', OTHER_TOPIC, UNCLASSIFIED_GROUP,
 ] as const

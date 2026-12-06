@@ -56,6 +56,99 @@ function createService(
 }
 
 describe('本机模型归纳目录树', () => {
+  it('具体大类优先采用两级目录，组合目标被排除时回落到大类', async () => {
+    const name = '设备采购合同.txt'
+    await touch(scanRoot, name, '双方确认设备数量、交付日期和验收流程。')
+    const service = createService(async () => [{ categoryIndex: 1, topic: '文书档案', subdir: '合同' }])
+    const categoryDir = join(scanRoot, '文书档案')
+    const nested = join(categoryDir, '合同')
+
+    const first = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, first.id)).status, 'completed')
+    assert.equal(service.listProposals(first.id).items[0]?.targetPath, join(nested, name))
+
+    const second = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [nested] } })
+    assert.equal((await scanAndWait(service, second.id)).status, 'completed')
+    const [proposal] = service.listProposals(second.id).items
+    assert.equal(proposal?.targetPath, join(categoryDir, name))
+    assert.equal(proposal?.topic, '文书档案')
+  })
+
+  it('白名单外大类下的预设合同单独落到顶层', async () => {
+    const name = '办公用品采购合同.txt'
+    await touch(scanRoot, name, '采购双方约定交货日期和验收流程。')
+    const service = createService(async () => [{ categoryIndex: 1, topic: '临时主题', subdir: '合同' }])
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal?.targetPath, join(scanRoot, '合同', name))
+    assert.equal(proposal?.topic, '其他资料')
+    assert.match(proposal?.reason ?? '', /未分大类.*待用户确认/)
+  })
+
+  it('白名单外大类下的自造用途保留在兜底目录内', async () => {
+    const name = '周四整理.txt'
+    await touch(scanRoot, name, '张岚已清点入库物品，周四移交备用钥匙。')
+    const service = createService(async () => [{ categoryIndex: 1, topic: '临时主题', subdir: '工作记录' }], [], () => '工作记录')
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal?.targetPath, join(scanRoot, '其他资料', '工作记录', name))
+    assert.equal(proposal?.topic, '其他资料')
+    assert.match(proposal?.reason ?? '', /未分大类.*待用户确认/)
+  })
+
+  it('未归类和同名叶子直接使用其他资料目录', async () => {
+    const names = ['采购合同.txt', '电子发票.txt']
+    for (const name of names) await touch(scanRoot, name, '双方已核对资料。')
+    const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: '其他资料', subdir: subdir === '合同' ? '未归类' : '其他资料',
+    })))
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const proposals = service.listProposals(task.id).items
+    assert.deepEqual(proposals.map(({ targetPath }) => targetPath).sort(), names.map((name) => join(scanRoot, '其他资料', name)).sort())
+    assert.ok(proposals.every(({ topic }) => topic === '其他资料'))
+  })
+
+  it('预设叶子的顶层目录被排除时回落到其他资料下', async () => {
+    const name = '办公用品采购合同.txt'
+    await touch(scanRoot, name, '采购双方约定交货日期和验收流程。')
+    const service = createService(async () => [{ categoryIndex: 1, topic: '其他资料', subdir: '合同' }])
+    const task = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [join(scanRoot, '合同')] } })
+    const job = await scanAndWait(service, task.id)
+    assert.equal(job.status, 'completed')
+    assert.equal(job.stats.failed, 0)
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal?.targetPath, join(scanRoot, '其他资料', '合同', name))
+    assert.equal(proposal?.topic, '其他资料')
+  })
+
+  it('已执行的顶层预设合同在第二次扫描时整支跳过', async () => {
+    const firstName = '办公用品采购合同.txt'
+    const nextName = '设备采购合同.txt'
+    await touch(scanRoot, firstName, '采购双方已核对供货明细。')
+    const service = createService(async () => [{ categoryIndex: 1, topic: '其他资料', subdir: '合同' }])
+    const first = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, first.id)).status, 'completed')
+    const [proposal] = service.listProposals(first.id).items
+    assert.ok(proposal)
+    assert.equal(service.patchProposals(first.id, [{ op: 'confirm', proposalIds: [proposal.id] }]).applied, 1)
+    assert.equal((await service.execute(first.id)).counts.success, 1)
+
+    const categoryDir = join(scanRoot, '合同')
+    assert.deepEqual(deriveCategoryRoots(db, [scanRoot]), [categoryDir])
+    await touch(categoryDir, join('内层', nextName), '此文件在历史分类目录内。')
+    await touch(scanRoot, nextName, '双方正在核对本次交货安排。')
+    const second = await service.createTask({ rangeRoots: [scanRoot] })
+    const job = await scanAndWait(service, second.id)
+    assert.equal(job.status, 'completed')
+    assert.match(job.degradation ?? '', /已跳过 1 个已分类目录/)
+    assert.deepEqual(service.listProposals(second.id).items.map(({ fromPath, targetPath }) => [fromPath, targetPath]), [
+      [join(scanRoot, nextName), join(categoryDir, nextName)],
+    ])
+  })
+
   it('已执行的小类复用时，只有在本文件核验两个独立关键词才保留 high', async () => {
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
       categoryIndex: index + 1, topic: '系统与技术', subdir,
@@ -256,18 +349,26 @@ describe('本机模型归纳目录树', () => {
     assert.match(proposal?.reason ?? '', /未分大类.*待用户确认/)
   })
 
-  it('兜底落位拒绝空的、保留名和被排除的叶子', async () => {
+  it('兜底落位拒绝空的、保留名和实际被排除的叶子路径', async () => {
     const leaves = new Map([['会议纪要', ''], ['合同', '未归类'], ['票据', '其他资料'], ['考试资料', '禁用用途']])
     const documents = ['会议纪要.txt', '采购合同.txt', '电子发票.txt', '期末试卷.txt']
     for (const name of documents) await touch(scanRoot, name, '此处记录已核查的具体事项。')
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
       categoryIndex: index + 1, topic: '未归类', subdir: leaves.get(subdir)!,
     })))
-    const task = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [join(scanRoot, '禁用用途')] } })
-    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
-    const proposals = service.listProposals(task.id).items
-    assert.deepEqual(proposals.map(({ targetPath }) => targetPath).sort(), documents.map((name) => join(scanRoot, '未归类', name)).sort())
-    assert.ok(proposals.every(({ topic, confidenceTier }) => topic === '未归类' && confidenceTier === 'low'))
+    const nested = join(scanRoot, '未归类', '禁用用途')
+    for (const nestedExcluded of [false, true]) {
+      const dirs = [join(scanRoot, '禁用用途')]
+      if (nestedExcluded) dirs.push(nested)
+      const task = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs } })
+      assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+      const proposals = service.listProposals(task.id).items
+      const targets = documents.map((name) => join(
+        name === '期末试卷.txt' && !nestedExcluded ? nested : join(scanRoot, '未归类'), name,
+      ))
+      assert.deepEqual(proposals.map(({ targetPath }) => targetPath).sort(), targets.sort())
+      assert.ok(proposals.every(({ topic, confidenceTier }) => topic === '未归类' && confidenceTier === 'low'))
+    }
   })
 
   it('用途本身与具体大类同名时只生成一层同名目录', async () => {
@@ -508,21 +609,36 @@ describe('本机模型归纳目录树', () => {
       join(scanRoot, '系统与技术', '上线步骤', '部署说明.txt'))
   })
 
-  it('所有可用大类都被排除时保持需复核，不把文件送入受限路径', async () => {
+  it('所有大类被排除时允许顶层预设，所有候选均非法时提示指定目标', async () => {
     await touch(scanRoot, '实验报告.txt', '测量结果和结论。')
     await touch(scanRoot, '采购合同.txt', '采购与交付约定。')
+    let usePresetLeaf = true
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
-      categoryIndex: index + 1, subdir, topic: '学术科研',
+      categoryIndex: index + 1, subdir: usePresetLeaf ? subdir : '自造用途', topic: '学术科研',
     })))
-    const task = await service.createTask({
+    const input = {
       rangeRoots: [scanRoot],
       exclusions: { dirs: ['学术科研', '其他资料', '未归类'].map((name) => join(scanRoot, name)) },
-    })
+    }
+    const presetTask = await service.createTask(input)
+    const presetJob = await scanAndWait(service, presetTask.id)
+    assert.equal(presetJob.status, 'completed')
+    assert.match(presetJob.degradation ?? '', /进入兜底目录/)
+    const presetProposals = service.listProposals(presetTask.id).items
+    assert.deepEqual(presetProposals.map(({ targetPath }) => targetPath).sort(), [
+      join(scanRoot, '实验报告', '实验报告.txt'),
+      join(scanRoot, '合同', '采购合同.txt'),
+    ].sort())
+    assert.ok(presetProposals.every(({ topic, confidenceTier }) => topic === '未归类' && confidenceTier === 'low'))
+
+    usePresetLeaf = false
+    const task = await service.createTask(input)
     const job = await scanAndWait(service, task.id)
     assert.equal(job.status, 'completed')
     assert.match(job.degradation ?? '', /两级目录未通过校验/)
     const proposals = service.listProposals(task.id).items
     assert.equal(proposals.length, 2)
     assert.ok(proposals.every(({ confidenceTier, reason }) => confidenceTier === 'low' && reason.includes('待用户指定目标')))
+    assert.ok(proposals.every(({ targetPath }) => presetProposals.some((proposal) => proposal.targetPath === targetPath)))
   })
 })

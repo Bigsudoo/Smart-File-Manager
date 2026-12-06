@@ -21,7 +21,7 @@ import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
 import { confirmedHighKeywords, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
 import { deriveCategoryRoots, pickScopeRoot, readExecutedTopics } from './category-roots.ts'
-import { guardModelTopic, isConcreteTopic, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
+import { FOLDED_PRESET_SUBDIRS, guardModelTopic, isConcreteTopic, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
@@ -2392,16 +2392,20 @@ export class TaskService {
           let placement: CategoryPlacement | undefined
           for (const parent of new Set([previous, topic, UNCLASSIFIED_GROUP])) {
             if (!parent) continue
-            const leaf = parent === previous || !subdir || subdir === parent || subdir === UNCLASSIFIED_GROUP ? source.subdir : subdir
             const concrete = isConcreteTopic(parent)
-            const parentDir = join(root, parent)
-            let targetDir = concrete && parent !== leaf ? join(parentDir, leaf) : parentDir
-            if (!await checkDirectory(targetDir)) continue
-            const fallbackLeaf = grouping ? subdir : source.subdir
-            if (!concrete && fallbackLeaf && fallbackLeaf !== UNCLASSIFIED_GROUP && fallbackLeaf !== OTHER_TOPIC) {
-              const leafDir = join(root, fallbackLeaf)
-              if (await checkDirectory(leafDir)) targetDir = leafDir
+            const useSourceLeaf = !grouping || (concrete && (parent === previous || !subdir || subdir === parent || subdir === UNCLASSIFIED_GROUP))
+            const leaf = useSourceLeaf ? source.subdir : subdir
+            const usableLeaf = leaf && leaf.toLowerCase() !== parent.toLowerCase() && leaf !== UNCLASSIFIED_GROUP && leaf !== OTHER_TOPIC
+            const candidates = [join(root, parent)]
+            if (usableLeaf) candidates.unshift(join(root, parent, leaf))
+            if (!concrete && usableLeaf && FOLDED_PRESET_SUBDIRS.has(leaf.toLowerCase())) candidates.unshift(join(root, leaf))
+            let targetDir: string | undefined
+            for (const candidate of candidates) {
+              if (!await checkDirectory(candidate)) continue
+              targetDir = candidate
+              break
             }
+            if (!targetDir) continue
             placement = { targetDir, topic: parent, fallback: parent === previous ? 'history' : parent === topic ? undefined : 'default' }
             break
           }
