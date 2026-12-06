@@ -6,6 +6,7 @@ import { readFile, readdir, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { deriveCategoryRoots } from '../src/domain/category-roots.ts'
+import { isBroadCategoryLeaf } from '../src/domain/category-topics.ts'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { ModelRequestError, type ModelFilePayload, type OpenAIClient } from '../src/domain/model.ts'
 import { TaskService } from '../src/domain/service.ts'
@@ -89,13 +90,70 @@ describe('本机模型归纳目录树', () => {
   it('白名单外大类下的自造用途保留在兜底目录内', async () => {
     const name = '周四整理.txt'
     await touch(scanRoot, name, '张岚已清点入库物品，周四移交备用钥匙。')
-    const service = createService(async () => [{ categoryIndex: 1, topic: '临时主题', subdir: '工作记录' }], [], () => '工作记录')
+    const service = createService(async () => [{ categoryIndex: 1, topic: '临时主题', subdir: '物品盘点' }], [], () => '物品盘点')
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const [proposal] = service.listProposals(task.id).items
-    assert.equal(proposal?.targetPath, join(scanRoot, '其他资料', '工作记录', name))
+    assert.equal(proposal?.targetPath, join(scanRoot, '其他资料', '物品盘点', name))
     assert.equal(proposal?.topic, '其他资料')
     assert.match(proposal?.reason ?? '', /未分大类.*待用户确认/)
+  })
+
+  it('泛词与短叶子强制低档，执行只建立父目录并忽略字母大小写', async () => {
+    assert.equal(isBroadCategoryLeaf('Project DOCUMENT'), true)
+    assert.equal(isBroadCategoryLeaf('Project document'), true)
+    const cases = [
+      { name: '周四整理.txt', leaf: '工作记录', topic: '其他资料' },
+      { name: '甲方交接.txt', leaf: 'Project DOCUMENT', topic: '文书档案' },
+      { name: '乙方交接.txt', leaf: 'Project document', topic: '文书档案' },
+      { name: '周五明细.txt', leaf: '汇总', topic: '文书档案' },
+    ]
+    for (const { name } of cases) await touch(scanRoot, name, '现场核对箱数，收货人到齐后一起签收。')
+    const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: cases.find(({ leaf }) => leaf === subdir)!.topic, subdir,
+    })), [], (name) => cases.find((item) => item.name === name)!.leaf)
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const proposals = service.listProposals(task.id).items
+    for (const { name, topic } of cases) {
+      const proposal = proposals.find(({ fileName }) => fileName === name)
+      assert.equal(proposal?.targetPath, join(scanRoot, topic, name))
+      assert.equal(proposal?.confidenceTier, 'low')
+      assert.match(proposal?.reason ?? '', /用途名过于宽泛，需复核/)
+    }
+    assert.equal(service.patchProposals(task.id, [{ op: 'confirm', proposalIds: proposals.map(({ id }) => id) }]).applied, cases.length)
+    assert.equal((await service.execute(task.id)).counts.success, cases.length)
+    for (const topic of new Set(cases.map((item) => item.topic))) {
+      assert.ok((await readdir(join(scanRoot, topic), { withFileTypes: true })).every((entry) => entry.isFile()))
+    }
+  })
+
+  it('预设会议纪要、教学管理与两字作业均可保留叶子', async () => {
+    const samples = [['会议纪要-周会.txt', '会议纪要'], ['教学大纲.txt', '教学管理'], ['课程作业-甲.txt', '作业']]
+    for (const [name] of samples) await touch(scanRoot, name!, '请根据此处列明的安排办理。')
+    const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: '其他资料', subdir,
+    })))
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const proposals = service.listProposals(task.id).items
+    for (const [name, leaf] of samples) {
+      const proposal = proposals.find(({ fileName }) => fileName === name)
+      assert.equal(proposal?.targetPath, join(scanRoot, leaf!, name!))
+      assert.doesNotMatch(proposal?.reason ?? '', /用途名过于宽泛/)
+    }
+  })
+
+  it('目录合并不会生成两字泛词前缀', async () => {
+    const leaves = ['采样读数', '采样换算', '采样器材']
+    for (const leaf of leaves) await touch(scanRoot, `${leaf}.txt`, '记录了本次读数与换算过程。')
+    const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: '学术科研', subdir,
+    })), [], (name) => name.replace(/\.txt$/, ''))
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    assert.deepEqual(service.listProposals(task.id).items.map(({ targetPath }) => targetPath).sort(),
+      leaves.map((leaf) => join(scanRoot, '学术科研', leaf, `${leaf}.txt`)).sort())
   })
 
   it('未归类和兜底同名叶子直接使用未归类目录', async () => {
@@ -446,10 +504,11 @@ describe('本机模型归纳目录树', () => {
     for (const name of [...experiments, '课件']) await touch(scanRoot, `${name}.txt`, '示例文件内容。')
     let experimentalTopic = '教学相关'
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
-      categoryIndex: index + 1, topic: subdir === '课件' ? '教学相关' : experimentalTopic, subdir,
+      categoryIndex: index + 1, topic: subdir === '课件' ? '教学相关' : experimentalTopic,
+      subdir: subdir === '课件' ? subdir : subdir === '实验报告' ? '实测方案' : `实测方案${subdir}`,
     })), [], (fileName) => fileName.replace(/(?:-\d+)?\.txt$/, ''))
 
-    const compactedDir = join(scanRoot, '教学相关', '实验')
+    const compactedDir = join(scanRoot, '教学相关', '实测方案')
     const before = await snapshotTree(scanRoot)
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
@@ -469,20 +528,20 @@ describe('本机模型归纳目录树', () => {
     const matchingParent = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, matchingParent.id)).status, 'completed')
     const matchingReport = service.listProposals(matchingParent.id).items.find(({ fileName }) => fileName === '实验报告.txt')
-    assert.equal(matchingReport?.targetPath, join(scanRoot, '学术科研', '实验', '实验报告.txt'))
+    assert.equal(matchingReport?.targetPath, join(scanRoot, '学术科研', '实测方案', '实验报告.txt'))
     experimentalTopic = '教学相关'
 
     const excluded = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [compactedDir] } })
     assert.equal((await scanAndWait(service, excluded.id)).status, 'completed')
-    const originalReport = service.listProposals(excluded.id).items.find(({ fileName }) => fileName === '实验报告.txt')
-    assert.equal(originalReport?.targetPath, join(scanRoot, '教学相关', '实验报告', '实验报告.txt'))
+    const originalLesson = service.listProposals(excluded.id).items.find(({ fileName }) => fileName === '实验任务书.txt')
+    assert.equal(originalLesson?.targetPath, join(scanRoot, '教学相关', '实测方案实验任务书', '实验任务书.txt'))
 
     await touch(scanRoot, '第二次实验报告.txt', '示例文件内容。')
     await touch(scanRoot, '第三次实验报告.txt', '示例文件内容。')
     const larger = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, larger.id)).status, 'completed')
-    const largerReport = service.listProposals(larger.id).items.find(({ fileName }) => fileName === '实验报告.txt')
-    assert.equal(largerReport?.targetPath, join(scanRoot, '教学相关', '实验报告', '实验报告.txt'))
+    const largerLesson = service.listProposals(larger.id).items.find(({ fileName }) => fileName === '实验任务书.txt')
+    assert.equal(largerLesson?.targetPath, join(scanRoot, '教学相关', '实测方案实验任务书', '实验任务书.txt'))
   })
 
   it('只补试同一批遗漏的用途，保留已通过校验的主题', async () => {

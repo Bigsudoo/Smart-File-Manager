@@ -21,7 +21,7 @@ import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
 import { confirmedHighKeywords, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
 import { deriveCategoryRoots, pickScopeRoot, readExecutedTopics } from './category-roots.ts'
-import { categoryDirectoryCandidates, guardModelTopic, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
+import { chooseCategoryDirectory, guardModelTopic, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
@@ -264,6 +264,7 @@ export interface HealthSnapshot {
 interface CategoryPlacement {
   targetDir: string
   topic: string
+  broadLeaf?: boolean
   compacted?: boolean
   fallback?: 'history' | 'default'
 }
@@ -799,11 +800,12 @@ export class TaskService {
         : undefined
 
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
-      let finalDir = placement?.targetDir ?? targetDir
-      let finalTier: ConfidenceTier = highKeywords ? 'high' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
+      const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(candidate.subdir)
+      let finalDir = placement?.targetDir ?? (broadLeaf ? join(scopeRoot, UNCLASSIFIED_GROUP) : targetDir)
+      let finalTier: ConfidenceTier = broadLeaf ? 'low' : highKeywords ? 'high' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
         : (placement || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
-      let topic = placement?.topic ?? classification.topic
-      let reason = classification.reason
+      let topic = placement?.topic ?? (broadLeaf ? UNCLASSIFIED_GROUP : classification.topic)
+      let reason = broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
       if (placement) {
         const source = placement.fallback === 'history' ? '复用本目录已确认的大类'
           : placement.fallback === 'default' ? '未能确定可用大类，需复核' : '本地模型归纳的目录层级'
@@ -2393,17 +2395,13 @@ export class TaskService {
           let placement: CategoryPlacement | undefined
           for (const parent of new Set([previous, isConcreteTopic(topic) ? topic : fallbackParent, fallbackParent])) {
             if (!parent) continue
-            const concrete = isConcreteTopic(parent)
-            const useSourceLeaf = !grouping || (concrete && (parent === previous || !subdir || subdir === parent || subdir === UNCLASSIFIED_GROUP))
+            const useSourceLeaf = !grouping || (isConcreteTopic(parent) && (parent === previous || !subdir || subdir === parent || subdir === UNCLASSIFIED_GROUP))
             const leaf = useSourceLeaf ? source.subdir : subdir
-            let targetDir: string | undefined
-            for (const candidate of categoryDirectoryCandidates(root, parent, leaf, parent === topic && topic === OTHER_TOPIC)) {
-              if (!await checkDirectory(candidate)) continue
-              targetDir = candidate
-              break
-            }
+            const broadLeaf = isBroadCategoryLeaf(leaf) || isBroadCategoryLeaf(source.subdir)
+            const targetDir = await chooseCategoryDirectory(root, parent, broadLeaf ? null : leaf,
+              parent === topic && topic === OTHER_TOPIC, checkDirectory)
             if (!targetDir) continue
-            placement = { targetDir, topic: parent, fallback: parent === previous ? 'history' : parent === topic ? undefined : 'default' }
+            placement = { targetDir, topic: parent, broadLeaf, fallback: parent === previous ? 'history' : parent === topic ? undefined : 'default' }
             break
           }
           if (!placement) {
@@ -2452,6 +2450,7 @@ export class TaskService {
 
         const sharedLeaf = family.find(({ name }) => family.every((entry) => entry.name.startsWith(name)))
         const name = sharedLeaf?.name ?? prefix
+        if (isBroadCategoryLeaf(name)) continue
         const parentName = basename(parent)
         const leaf = foldFilesystemPath(parentName) === foldFilesystemPath(name) ? `${prefix}资料` : name
         const targetDir = join(parent, leaf)

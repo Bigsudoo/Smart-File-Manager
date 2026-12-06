@@ -115,7 +115,7 @@ describe('歧义闸门：只送歧义子集', () => {
     for (let index = 0; index < count; index += 1) await touch(scanRoot, `附件-${index}.txt`, text)
     let disagree = false
     const rec = recorder((files) => files.map((file, index) => ({
-      fileIndex: index + 1, subdir: disagree && index % 2 === 1 ? '笔记' : '公示与通知', topic: null, keywords: [],
+      fileIndex: index + 1, subdir: disagree && index % 2 === 1 ? '笔记' : '通行告示', topic: null, keywords: [],
       confidenceTier: 'high' as const, reason: file.fileName,
     })).reverse())
     const service = new TaskService(db, fakePolicy(), undefined, undefined, undefined, (config) => ({
@@ -131,7 +131,7 @@ describe('歧义闸门：只送歧义子集', () => {
     const seeded = suggestions.filter((item) => !item.reason.includes('语义分组'))
     assert.equal(seeded.length, 2)
     assert.ok(seeded.every((item) => item.reason.includes(item.fileName)), '模型乱序回传仍按编号对齐')
-    assert.ok(suggestions.every((item) => item.topic === '公示与通知' && item.confidenceTier === 'medium' && item.status === 'pending'))
+    assert.ok(suggestions.every((item) => item.topic === '通行告示' && item.confidenceTier === 'medium' && item.status === 'pending'))
 
     disagree = true
     rec.calls.length = 0
@@ -150,31 +150,31 @@ describe('歧义闸门：只送歧义子集', () => {
       attempts += 1
       if (attempts <= 2) throw new ModelRequestError('模型请求超时', 'timeout')
       return files.map(({ fileName }) => ({
-        fileName, subdir: '公示与通知', topic: null, keywords: [], confidenceTier: 'high', reason: '公示内容',
+        fileName, subdir: '通行告示', topic: null, keywords: [], confidenceTier: 'high', reason: '公示内容',
       }))
     })
     const service = await newService(rec.factory)
     const taskId = await scanNewTask(service)
     assert.equal(rec.calls.flat().length, 105)
     assert.ok(rec.calls.every((batch) => batch.length <= 20))
-    const customs = service.listProposals(taskId).items.filter((proposal) => proposal.topic === '公示与通知')
+    const customs = service.listProposals(taskId).items.filter((proposal) => proposal.topic === '通行告示')
     assert.equal(customs.length, 65)
     assert.ok(customs.every((proposal) => proposal.confidenceTier === 'medium' && proposal.status === 'pending'))
-    assert.equal(existsSync(join(scanRoot, '公示与通知')), false)
+    assert.equal(existsSync(join(scanRoot, '通行告示')), false)
   })
 
   it('模型新目录须确认，执行阶段发现目录联接时拒绝移动', async () => {
     const rec = recorder((files) => files.map(({ fileName }) => ({
-      fileName, subdir: '公示与通知', topic: null, keywords: [], confidenceTier: 'high', reason: '通知',
+      fileName, subdir: '通行告示', topic: null, keywords: [], confidenceTier: 'high', reason: '通知',
     })))
     const service = await newService(rec.factory)
     const taskId = await scanNewTask(service)
     const apple = proposalOf(service, taskId, '苹果.txt')
-    assert.equal(apple.targetPath, join(scanRoot, '公示与通知', '苹果.txt'))
+    assert.equal(apple.targetPath, join(scanRoot, '通行告示', '苹果.txt'))
     assert.equal(apple.status, 'pending')
     assert.equal(apple.confidenceTier, 'medium')
     assert.equal(service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [apple.id] }]).applied, 1)
-    await symlink(workDir, join(scanRoot, '公示与通知'), process.platform === 'win32' ? 'junction' : 'dir')
+    await symlink(workDir, join(scanRoot, '通行告示'), process.platform === 'win32' ? 'junction' : 'dir')
     const report = await service.execute(taskId)
     assert.equal(report.items[0]?.errorCode, 'E_PATH_OUT_OF_SCOPE')
     assert.equal(existsSync(join(workDir, '苹果.txt')), false)

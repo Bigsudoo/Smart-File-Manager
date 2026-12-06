@@ -28,7 +28,17 @@ export function isUsableCategoryLeaf(leaf: string | null): leaf is string {
   return Boolean(leaf) && leaf !== UNCLASSIFIED_GROUP && leaf !== OTHER_TOPIC
 }
 
-export function categoryDirectoryCandidates(root: string, parent: string, leaf: string | null, allowPresetRoot: boolean): string[] {
+const PLACEHOLDER_LEAF = /^(?:附件|材料|文档|文件|合成文档|空白文档|未命名|扫描件|影印件|无意义|乱码|untitled|document|file|scan)$/iu
+const BROAD_LEAF_ENDING = /(?:安排|记录|通知|文档|材料|事项|情况|测试|回收|管理|相关|碰头|\b(?:arrangements?|records?|notices?|documents?|materials?|tests?|management))$/iu
+
+export function isBroadCategoryLeaf(leaf: string | null): boolean {
+  if (!isUsableCategoryLeaf(leaf)) return false
+  const name = leaf.normalize('NFKC').trim()
+  if (FOLDED_PRESET_SUBDIRS.has(name.toLowerCase())) return false
+  return [...name].length <= 2 || PLACEHOLDER_LEAF.test(name) || BROAD_LEAF_ENDING.test(name)
+}
+
+function categoryDirectoryCandidates(root: string, parent: string, leaf: string | null, allowPresetRoot: boolean): string[] {
   const parentDir = join(root, parent)
   if (parent === UNCLASSIFIED_GROUP || !isUsableCategoryLeaf(leaf) || leaf.toLowerCase() === parent.toLowerCase()) return [parentDir]
   const nested = join(parentDir, leaf)
@@ -36,10 +46,19 @@ export function categoryDirectoryCandidates(root: string, parent: string, leaf: 
   return [nested, parentDir]
 }
 
+export async function chooseCategoryDirectory(
+  root: string, parent: string, leaf: string | null, allowPresetRoot: boolean,
+  checkDirectory: (path: string) => Promise<boolean>,
+): Promise<string | undefined> {
+  for (const candidate of categoryDirectoryCandidates(root, parent, leaf, allowPresetRoot)) {
+    if (await checkDirectory(candidate)) return candidate
+  }
+}
+
 export function needsCategoryReview(file: ScannedFile, classification: Classification): boolean {
   const leaf = classification.subdir.normalize('NFKC').replace(/[\s_.\p{Nd}\p{Pd}\p{Ps}\p{Pe}]+/gu, '')
   const snippet = /\p{L}/u.test(classification.snippet) ? classification.snippet : ''
   const numberedDocument = file.fileType === 'document' && !snippet && /^\p{Nd}+$/u.test(parse(file.absPath).name.trim())
   return file.size === 0 || numberedDocument || lacksDocumentEvidence(file, snippet) || !/\p{L}/u.test(leaf) ||
-    /^(?:附件|材料|文档|文件|合成文档|空白文档|未命名|扫描件|影印件|无意义|乱码|untitled|document|file|scan)$/iu.test(leaf)
+    PLACEHOLDER_LEAF.test(leaf)
 }
