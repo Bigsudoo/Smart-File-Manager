@@ -1,7 +1,7 @@
 import { basename, dirname } from 'node:path'
-import { isConcreteTopic } from './category-topics.ts'
+import { canonicalLeaf, isBroadCategoryLeaf, isCategoryTopic, isConcreteTopic, LEAF_EVIDENCE, LEAF_TOPICS, OTHER_TOPIC } from './category-topics.ts'
 import type { CategoryPlacement } from './category-placement.ts'
-import { analyzeRuleMatches, type Classification } from './classify.ts'
+import { analyzeRuleMatches, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
 import type { Database } from './db.ts'
 import { foldPath } from './paths.ts'
 import type { ScannedFile } from './types.ts'
@@ -47,6 +47,83 @@ export function verifiedCategoryKeywords(fileName: string, snippet: string, keyw
 
 function evidenceText(fileName: string, snippet: string): string {
   return `${fileName.replace(/\.[^.]+$/, '')}\n${snippet}`.normalize('NFKC').toLowerCase()
+}
+
+/** FR-06：小类适用性的证据文本只来自文件名与模型自述理由。 */
+export function modelCategoryEvidenceText(fileName: string, reason: string): string {
+  const title = fileName.replace(/\.[^.]+$/u, '')
+  const explanation = reason.replace(/^模型建议(?:（仅依据文件名和相对路径）)?(?:[:：]|$)/u, '')
+  return `${title}\n${explanation}`.normalize('NFKC').toLowerCase()
+}
+
+type ModelLeafReview = { kind: 'supported'; evidenceWord: string; aliasTier?: 'medium' }
+  | { kind: 'placement'; topic: string; leaf: string | null; confidenceTier: 'medium' | 'low'; note: string }
+
+function findLeafFragment(leaf: string, evidence: string): string | undefined {
+  const words = new Set(evidence.match(/[\p{Script=Latin}\p{N}]+/gu))
+  for (const term of leaf.normalize('NFKC').toLowerCase().match(/\p{Script=Han}+|[\p{Script=Latin}\p{N}]+/gu) ?? []) {
+    if (!/^\p{Script=Han}/u.test(term)) {
+      if (words.has(term)) return term
+      continue
+    }
+    const characters = Array.from(term)
+    for (let length = 2; length <= characters.length; length += 1) {
+      for (let start = 0; start + length <= characters.length; start += 1) {
+        const fragment = characters.slice(start, start + length).join('')
+        if (evidence.includes(fragment)) return fragment
+      }
+    }
+  }
+}
+
+function findLeafEvidence(leaf: string, originalLeaf: string, evidence: string): string | undefined {
+  const terms = LEAF_EVIDENCE.get(leaf)
+  if (!terms) {
+    return findLeafFragment(originalLeaf, evidence) ??
+      (originalLeaf !== leaf ? findLeafFragment(leaf, evidence) : undefined)
+  }
+  const words = new Set(evidence.match(/[\p{Script=Latin}\p{N}]+/gu))
+  return terms.find((term) => {
+    const normalized = term.normalize('NFKC').toLowerCase()
+    return /\p{Script=Han}/u.test(normalized) ? evidence.includes(normalized) : words.has(normalized)
+  })
+}
+
+/**
+ * FR-06：v1 在正文找完整类目名，误伤 62 条，未归类从 4 增至 70。
+ * v2 接受内容关键词，「车费」能概括内容，却不能说明文件是考试资料。
+ * v3 在文件名与理由找类目片段，无法识别「试验」与「实验」「说明」与「文档」。
+ * 判据 C 触发 34 条，其他资料由 11 增至 49。中文用途需要核对与类目强相关的表达。
+ *
+ * 场馆往返.txt 的理由「交通费用记录」没有考试、试卷等证据，考试资料降档。
+ * 一层大厅周五起.md 的理由「暂停窗口办理通知」命中「通知」，保留通知公告。
+ * 专项汇总.pdf 的理由「恒温箱重复性」命中「重复性」，保留实验报告。
+ * 容器启动顺序.md 的文件名和理由命中「容器启动」，保留技术文档。
+ */
+export function reviewModelLeaf(fileName: string, category: string, reason: string): ModelLeafReview | undefined {
+  // 模型显式返回「未归类」表示它没有给出分类。
+  if (!category || category === UNCLASSIFIED_GROUP) return
+  if (isCategoryTopic(category)) {
+    const title = modelCategoryEvidenceText(fileName, '')
+    const matches = [...LEAF_TOPICS].filter(([leaf, topic]) => topic === category && title.includes(leaf))
+    return {
+      kind: 'placement', topic: category, leaf: matches.length === 1 ? matches[0]![0] : null,
+      confidenceTier: 'medium', note: '模型把小类填成了大类名，已按大类处理',
+    }
+  }
+
+  const leaf = canonicalLeaf(category)
+  const isApplicationAlias = category !== leaf && leaf === '申请材料'
+  const sourceLeaf = isApplicationAlias ? leaf : category
+  const evidenceWord = findLeafEvidence(leaf, sourceLeaf, modelCategoryEvidenceText(fileName, reason))
+  if (evidenceWord) {
+    const aliasTier = isApplicationAlias ? 'medium' : undefined
+    return { kind: 'supported', evidenceWord, aliasTier }
+  }
+  return {
+    kind: 'placement', topic: OTHER_TOPIC, leaf: isBroadCategoryLeaf(leaf) ? null : sourceLeaf,
+    confidenceTier: 'low', note: '小类名缺少可核验证据，已放入其他资料待复核',
+  }
 }
 
 function readConfirmedKeywords(db: Database, taskId: string, root: string): ConfirmedKeywords {

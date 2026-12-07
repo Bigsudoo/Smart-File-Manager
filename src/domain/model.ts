@@ -52,7 +52,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v10'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v13'
 
 const COMPACT_CLASSIFICATION_SCHEMA = {
   type: 'object',
