@@ -7,7 +7,6 @@ export const OTHER_TOPIC = '其他资料'
 export const FOLDED_PRESET_SUBDIRS = new Set([...CLASSIFICATION_SUBDIRS].map((subdir) => subdir.toLowerCase()))
 
 const CATEGORY_LEAF_ALIASES = new Map<string, string>([
-  ['申请', '申请材料'],
   ['合同协议', '合同'],
   ['加工合同', '合同'],
   ['租赁合同', '合同'],
@@ -56,7 +55,6 @@ export const LEAF_TOPICS: ReadonlyMap<string, CategoryTopic> = new Map([
   ['实验报告', '学术科研'],
   ['文献', '学术科研'],
   ['票据', '申请与证明'],
-  ['申请材料', '申请与证明'],
   ['考试资料', '教学相关'],
   ['教材与参考资料', '教学相关'],
   ['教学管理', '教学相关'],
