@@ -8,6 +8,7 @@
 
 import { CLASSIFICATION_SUBDIRS, UNCLASSIFIED_GROUP } from './classify.ts'
 import { canonicalLeaf, CATEGORY_TOPICS, guardModelTopic, isBroadCategoryLeaf, isConcreteTopic } from './category-topics.ts'
+import { scanTiming } from './scan-timing.ts'
 import type { ConfidenceTier } from './types.ts'
 
 export interface SecretStore {
@@ -222,6 +223,8 @@ export class OpenAIClient {
     const base = this.config.baseUrl.replace(/\/+$/, '')
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const endTiming = scanTiming()?.timeRequest('modelList', this.config.model, 0)
+    let status: number | undefined
     try {
       const response = await this.fetchImpl(`${base}/models`, {
         method: 'GET',
@@ -229,6 +232,7 @@ export class OpenAIClient {
         headers: this.config.apiKey ? { authorization: `Bearer ${this.config.apiKey}` } : {},
         signal: controller.signal,
       })
+      status = response.status
       if (!response.ok) {
         throw new ModelRequestError(`模型服务返回 HTTP ${response.status}`, 'http', response.status)
       }
@@ -250,6 +254,7 @@ export class OpenAIClient {
       }
       throw new ModelRequestError(error instanceof Error ? error.message : String(error), 'network')
     } finally {
+      endTiming?.(status)
       clearTimeout(timer)
     }
   }
@@ -302,7 +307,7 @@ export class OpenAIClient {
         },
       },
     }
-    const content = await this.requestStructured(messages, 2000, timeoutMs, 'classification', schema)
+    const content = await this.requestStructured(messages, 2000, timeoutMs, 'classification', schema, files.length)
     return parseSuggestions(content)
   }
 
@@ -370,7 +375,7 @@ export class OpenAIClient {
       ].join('\n') },
       { role: 'user', content: prompt },
     ]
-    const content = await this.requestStructured(messages, 1400, timeoutMs, 'category_grouping', schema)
+    const content = await this.requestStructured(messages, 1400, timeoutMs, 'category_grouping', schema, categories.length)
     return parseCategoryGroupings(content, categories.map(({ subdir }) => subdir))
   }
 
@@ -380,6 +385,8 @@ export class OpenAIClient {
     }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const endTiming = scanTiming()?.timeRequest('embedding', model, input.length)
+    let status: number | undefined
     try {
       const base = this.config.baseUrl.replace(/\/+$/, '')
       const response = await this.fetchImpl(`${base}/embeddings`, {
@@ -389,6 +396,7 @@ export class OpenAIClient {
         body: JSON.stringify({ model, input }),
         signal: controller.signal,
       })
+      status = response.status
       if (!response.ok) throw new ModelRequestError(`本机向量服务返回 HTTP ${response.status}`, 'http', response.status)
       const body = await response.json() as { data?: Array<{ index?: unknown; embedding?: unknown }> }
       if (!Array.isArray(body?.data) || body.data.length !== input.length) throw new ModelRequestError('向量数量不匹配', 'output')
@@ -405,6 +413,7 @@ export class OpenAIClient {
       }
       return result
     } finally {
+      endTiming?.(status)
       clearTimeout(timer)
     }
   }
@@ -413,18 +422,20 @@ export class OpenAIClient {
     messages: Array<{ role: string; content: string }>,
     maxTokens: number,
     timeoutMs: number,
-    name: string,
+    name: 'classification' | 'category_grouping',
     schema: Record<string, unknown>,
+    items: number,
   ): Promise<string> {
     const deadline = performance.now() + timeoutMs
+    const timing = { kind: name === 'classification' ? 'classification' : 'grouping', items } as const
     try {
-      return await this.request(messages, maxTokens, timeoutMs, { name, schema })
+      return await this.request(messages, maxTokens, timeoutMs, { name, schema }, timing)
     } catch (error) {
       // 部分本机兼容接口只实现基础 Chat API，应用仍校验输出结构。
       if (!(error instanceof ModelRequestError) || (error.status !== 400 && error.status !== 422)) throw error
       const remaining = Math.floor(deadline - performance.now())
       if (remaining <= 0) throw new ModelRequestError('模型请求超时', 'timeout')
-      return this.request(messages, maxTokens, remaining)
+      return this.request(messages, maxTokens, remaining, undefined, timing)
     }
   }
 
@@ -433,10 +444,14 @@ export class OpenAIClient {
     maxTokens: number,
     timeoutMs: number,
     format?: { name: string; schema: Record<string, unknown> },
+    timing?: { kind: 'classification' | 'grouping'; items: number },
   ): Promise<string> {
     const base = this.config.baseUrl.replace(/\/+$/, '')
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const endTiming = timing && scanTiming()?.timeRequest(timing.kind, this.config.model, timing.items)
+    let status: number | undefined
+    let metadata: unknown
     try {
       const response = await this.fetchImpl(`${base}/chat/completions`, {
         method: 'POST',
@@ -451,6 +466,7 @@ export class OpenAIClient {
         }),
         signal: controller.signal,
       })
+      status = response.status
       if (!response.ok) {
         throw new ModelRequestError(`模型服务返回 HTTP ${response.status}`, 'http', response.status)
       }
@@ -460,6 +476,7 @@ export class OpenAIClient {
       })) as {
         choices?: Array<{ message?: { content?: string } }>
       } | null
+      metadata = body
       const content = body?.choices?.[0]?.message?.content
       if (typeof content !== 'string') throw new ModelRequestError('模型响应缺少 content', 'output')
       return content
@@ -470,6 +487,7 @@ export class OpenAIClient {
       }
       throw new ModelRequestError(error instanceof Error ? error.message : String(error), 'network')
     } finally {
+      endTiming?.(status, metadata)
       clearTimeout(timer)
     }
   }

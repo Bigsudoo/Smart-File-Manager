@@ -1,6 +1,7 @@
 /** 主进程服务装配：数据库 + 保护策略 + 任务服务（含 safeStorage 密钥存储）。 */
 
 import { safeStorage } from 'electron'
+import { dirname, join } from 'node:path'
 import type { Database } from '../domain/db.ts'
 import { openDatabase } from '../domain/db.ts'
 import type { SecretStore } from '../domain/model.ts'
@@ -27,7 +28,7 @@ export function createAppContext(dbPath: string): AppContext {
   const db = openDatabase(dbPath)
   const policy = buildProtectedPolicy()
   const service = new TaskService(db, policy, undefined, undefined, createSecretStore(), ({ baseUrl, model, apiKey }) =>
-    new ModelSupervisor(() => ({ config: { baseUrl, model }, apiKey })),
+    new ModelSupervisor(() => ({ config: { baseUrl, model }, apiKey })), join(dirname(dbPath), 'scan-timing.log'),
   )
   return { db, policy, service }
 }

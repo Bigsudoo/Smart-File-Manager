@@ -13,6 +13,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createReadStream } from 'node:fs'
 import { copyFile, mkdir, open, rename, stat, unlink } from 'node:fs/promises'
+import { scanTiming } from './scan-timing.ts'
 import { dirname } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { DomainError } from './errors.ts'
@@ -132,6 +133,7 @@ export class NodeFileOps implements FileOps {
   }
 
   async hashFile(path: string): Promise<string> {
+    scanTiming()?.hashed()
     try {
       return await hashWorker.hash(path)
     } catch {

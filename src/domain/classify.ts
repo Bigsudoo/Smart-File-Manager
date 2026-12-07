@@ -9,6 +9,7 @@
  */
 
 import type { ConfidenceTier, FileType, ScannedFile } from './types.ts'
+import { scanTiming } from './scan-timing.ts'
 
 export interface Classification {
   /** 建议的目标子目录名。 */
@@ -114,6 +115,15 @@ export function lacksDocumentEvidence(file: ScannedFile, snippet: string): boole
 }
 
 function judge(file: ScannedFile, snippet: string, snippetNote: string | null): RuleMatchAnalysis {
+  const end = scanTiming()?.timeRule()
+  try {
+    return matchRules(file, snippet, snippetNote)
+  } finally {
+    end?.()
+  }
+}
+
+function matchRules(file: ScannedFile, snippet: string, snippetNote: string | null): RuleMatchAnalysis {
   const baseName = file.absPath.split(/[\\/]/).pop() ?? file.absPath
   const loweredName = baseName.toLowerCase()
   const title = loweredName.replace(/\.[^.]+$/, '').replace(/\s*[（(]\d+[）)]\s*$/u, '').trim()

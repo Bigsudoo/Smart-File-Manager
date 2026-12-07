@@ -63,7 +63,9 @@ import { pickEmbeddingModel, planSemanticClassification, type SemanticExample, t
 import { ScanAbortError, ScanControl, walkRoot } from './scan.ts'
 import { planTypeFallbacks, prepareScanRecords } from './scan-proposals.ts'
 import { NodeFileOps, type FileOps } from './file-ops.ts'
-import { extractPdfOcr, extractPdfText, extractSnippet, OFFICE_MAX_BYTES, PDF_MAX_BYTES, type SnippetResult } from './content.ts'
+import type { SnippetResult } from './content.ts'
+import { collectScanSnippets } from './scan-content.ts'
+import { runTimedScan, scanTiming, timingEnabled } from './scan-timing.ts'
 import { isTextLike } from '../shared/text-extract.mjs'
 import { Journal } from './journal.ts'
 import { MoveTransaction } from './executor.ts'
@@ -293,6 +295,7 @@ export class TaskService {
   private readonly ops: FileOps
   private readonly journal: Journal
   private readonly secrets: SecretStore
+  private readonly scanTimingPath: string
   private readonly modelSupervisor: (config: {
     baseUrl: string
     model: string
@@ -310,6 +313,7 @@ export class TaskService {
     ops?: FileOps,
     secrets?: SecretStore,
     modelClientFactory?: (config: { baseUrl: string; model: string; apiKey: string }) => ClassificationClient,
+    scanTimingPath = join(process.cwd(), 'userdata', 'scan-timing.log'),
   ) {
     this.db = db
     this.taskState = new TaskState(db)
@@ -318,6 +322,7 @@ export class TaskService {
     this.ops = ops ?? new NodeFileOps()
     this.journal = new Journal(db)
     this.secrets = secrets ?? UNAVAILABLE_SECRET_STORE
+    this.scanTimingPath = scanTimingPath
     // 保留构造参数作为注入点，并把旧客户端替身也接入同一模型边界。
     this.modelSupervisor = (connection) => {
       const injected = modelClientFactory?.(connection)
@@ -440,7 +445,14 @@ export class TaskService {
     }
     this.scans.set(taskId, job)
     this.taskState.setStatus(taskId, 'scanning', new Date().toISOString())
-    void this.runScan(job)
+    if (timingEnabled()) {
+      const config = this.storedModelConfig()
+      const endpoint = config.mode === 'local' ? config.baseUrl : process.env.OLLAMA_HOST
+      const url = endpoint && (endpoint.includes('://') ? endpoint : `http://${endpoint}`)
+      void runTimedScan(taskId, this.scanTimingPath, () => this.runScan(job), url && isLocalUrl(url) ? url : undefined)
+    } else {
+      void this.runScan(job)
+    }
     return this.snapshotScan(job)
   }
 
@@ -513,6 +525,8 @@ export class TaskService {
 
   private async runScan(job: ScanJobState): Promise<void> {
     const { taskId } = job
+    const timing = scanTiming()
+    timing?.setStage('enumeration')
     try {
       const task = this.requireTask(taskId)
       const allFiles: ScannedFile[] = []
@@ -548,10 +562,13 @@ export class TaskService {
 
       job.stats.succeeded = allFiles.length
       job.stats.skipped = skipped + categoryDirs
+      timing?.setStage('placement')
       const scopes = task.rangeRoots.map((scope) => scope.path)
       const { semanticFiles, typeFallbacks } = await planTypeFallbacks(allFiles, scopes, job.control,
         (target) => this.assertDestinationDirectory(task, scopes, target))
-      const snippets = await this.collectScanSnippets(task, semanticFiles, job)
+      timing?.enumerated(allFiles.length, typeFallbacks.size)
+      timing?.setStage('text')
+      const snippets = await collectScanSnippets(semanticFiles, job, (path) => this.scanReadPath(task, scopes, path))
 
       job.phase = 'classifying'
       job.total = allFiles.length
@@ -564,6 +581,7 @@ export class TaskService {
       let categoryTree: CategoryTree | undefined
       const useModel = semanticFiles.length > 0 && this.modelEnabled()
       if (useModel) {
+        timing?.setStage('classification')
         try {
           job.currentPath = '模型分类中…'
           modelMap = await this.classifyWithModel(task, semanticFiles, modelFailures, job.control, snippets, (done, total) => {
@@ -581,6 +599,7 @@ export class TaskService {
           job.currentPath = null
         }
       }
+      timing?.setStage('placement')
       job.currentPath = '正在归纳目录树…'
       try {
         if (semanticFiles.length) categoryTree = await this.buildCategoryTree(task, semanticFiles, modelMap ?? new Map(), snippets, job.control)
@@ -683,75 +702,6 @@ export class TaskService {
         existing = parent
       }
     }
-  }
-
-  private async collectScanSnippets(task: Task, files: ScannedFile[], job: ScanJobState): Promise<Map<string, SnippetResult>> {
-    const snippets = new Map<string, SnippetResult>()
-    const scopes = task.rangeRoots.map((scope) => scope.path)
-    const regular: ScannedFile[] = []
-    const pdfs: ScannedFile[] = []
-    for (const file of files) {
-      if (file.fileType !== 'document' && file.fileType !== 'other') continue
-      if (!analyzeRuleMatches(file).isAmbiguous) {
-        snippets.set(file.absPath, { snippet: '', note: '文件名用途明确，本次跳过正文提取' })
-        continue
-      }
-      const extension = extname(file.absPath).toLowerCase()
-      if (extension === '.pdf') {
-        pdfs.push(file)
-        continue
-      }
-      const office = ['.doc', '.docx', '.xls', '.xlsx', '.pptx'].includes(extension)
-      if (!office && !isTextLike(file.absPath)) continue
-      if (office && extension !== '.docx' && file.size > OFFICE_MAX_BYTES) {
-        snippets.set(file.absPath, { snippet: '', note: 'Office 正文未解析（超过 2 MB 读取上限）' })
-      } else {
-        regular.push(file)
-      }
-    }
-    const parseBatch = 8
-    job.phase = 'parsing'
-    job.total = regular.length + pdfs.length
-    job.processed = 0
-    job.currentPath = null
-
-    for (let offset = 0; offset < regular.length; offset += parseBatch) {
-      await job.control.checkpoint()
-      const batch = regular.slice(offset, offset + parseBatch)
-      await Promise.all(batch.map(async (file) => {
-        const path = await this.scanReadPath(task, scopes, file.absPath)
-        snippets.set(file.absPath, path ? await extractSnippet(path) : { snippet: '', note: '正文未解析（文件路径或权限已变化）' })
-      }))
-      job.processed += batch.length
-    }
-
-    for (const file of pdfs) {
-      await job.control.checkpoint()
-      let result: SnippetResult
-      if (file.size > PDF_MAX_BYTES) {
-        result = { snippet: '', note: 'PDF 正文未解析（超过 64 MiB 读取上限）' }
-      } else {
-        const path = await this.scanReadPath(task, scopes, file.absPath)
-        if (!path) {
-          result = { snippet: '', note: 'PDF 正文未解析（文件路径或权限已变化）' }
-        } else {
-          const text = await extractPdfText(path, 3_000)
-          result = text
-          if (text.needsOcr) {
-            const ocrPath = await this.scanReadPath(task, scopes, path)
-            if (ocrPath) {
-              const ocr = await extractPdfOcr(ocrPath, 5_000)
-              result = { ...ocr, note: [text.note, ocr.note].filter(Boolean).join('；') || null }
-            } else {
-              result = { snippet: '', note: '扫描件需复核（文件路径或权限已变化）' }
-            }
-          }
-        }
-      }
-      snippets.set(file.absPath, result)
-      job.processed += 1
-    }
-    return snippets
   }
 
   private persistBatch(
@@ -2272,6 +2222,7 @@ export class TaskService {
       const groupings: CategoryGrouping[] = []
       let receivedAlignment = false
       if (canRequestTopics && groupCategories) {
+        const endGrouping = scanTiming()?.timeGrouping()
         try {
           groupings.push(...await groupCategories(summaries, [...topics.values()].slice(-24)))
           receivedAlignment = true
@@ -2282,6 +2233,8 @@ export class TaskService {
           if (kind === 'network' || kind === 'config') {
             canRequestTopics = false
           }
+        } finally {
+          endGrouping?.()
         }
       }
       await control.checkpoint()
@@ -2292,6 +2245,7 @@ export class TaskService {
       if (missing.length > 0 && groupCategories) {
         await control.checkpoint()
         const knownTopics = [...new Set([...topics.values(), ...groupings.map(({ topic }) => topic).filter(isConcreteTopic)])].slice(-24)
+        const endGrouping = scanTiming()?.timeGrouping()
         try {
           const recovered = await groupCategories(missing.map(({ summary }) => summary), knownTopics)
           for (const grouping of recovered) {
@@ -2304,6 +2258,8 @@ export class TaskService {
           if (kind === 'network' || kind === 'config') {
             canRequestTopics = false
           }
+        } finally {
+          endGrouping?.()
         }
         await control.checkpoint()
       }
