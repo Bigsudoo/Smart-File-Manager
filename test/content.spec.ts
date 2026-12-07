@@ -238,7 +238,7 @@ describe('正文参与分类', () => {
         async classify(files) {
           namedCalls.push(...files.map(({ fileName }) => fileName))
           return files.map((_, index) => ({
-            fileIndex: index + 1, subdir: '园区通知', topic: null, keywords: [], confidenceTier: 'medium', reason: '园区通知',
+            fileIndex: index + 1, subdir: '园区通知', topic: null, keywords: [], confidenceTier: 'medium', reason: '测试通知',
           }))
         },
       }))

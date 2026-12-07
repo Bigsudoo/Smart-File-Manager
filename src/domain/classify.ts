@@ -77,14 +77,6 @@ export const CLASSIFICATION_SUBDIRS: ReadonlySet<string> = new Set([
   UNCLASSIFIED,
 ])
 
-/** FR-06：与预设用途对应的明确名称也可以作为模型小类的文本证据。 */
-export function categoryRuleTerms(leaf: string): string[] {
-  return RULES.flatMap(({ subdir, keyword, weakEvidence }) => {
-    if (typeof keyword !== 'string') return subdir === leaf || keyword.includes(leaf) ? keyword : []
-    return subdir === leaf && !weakEvidence ? [keyword] : []
-  })
-}
-
 /** 歧义原因：交给模型复核的理由，必须可解释（BR-07、D-01）。 */
 export type AmbiguityReason = 'unmatched' | 'weak-purpose' | 'medium-confidence' | 'rule-conflict'
 

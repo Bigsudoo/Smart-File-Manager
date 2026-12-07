@@ -49,7 +49,7 @@ function recorder(
           topic: '笔记',
           keywords: ['模型'],
           confidenceTier: 'medium' as const,
-          reason: `模型判断：${file.fileName}，用途为笔记`,
+          reason: `模型判断：${file.fileName}`,
         }))
       },
     }),
@@ -95,7 +95,7 @@ afterEach(async () => {
 describe('歧义闸门：只送歧义子集', () => {
   it('只有用途弱线索的文件继续请求本机模型，模型高置信也保留人工复核', async () => {
     const rec = recorder((files) => files.map(({ fileName }) => ({
-      fileName, subdir: '课件', topic: '课件', keywords: [], confidenceTier: 'high', reason: '课件版式示例',
+      fileName, subdir: '课件', topic: '课件', keywords: [], confidenceTier: 'high', reason: '版式示例',
     })))
     await touch(scanRoot, '课堂实验任务书.txt', '填写小组成员姓名与安排')
     await touch(scanRoot, '第四节 问题讨论.pdf', '无可解析的 PDF 文字层')
@@ -110,7 +110,7 @@ describe('歧义闸门：只送歧义子集', () => {
   })
 
   it('本地向量分组只请模型判断两份代表，其余保留人工确认', async () => {
-    const text = '通行告示：园区周末将暂停供水，请居民在维护窗口前准备。恢复时间和咨询联系方式由社区统一公布。'
+    const text = '园区周末将暂停供水，请居民在维护窗口前准备。恢复时间和咨询联系方式由社区统一公布。'
     const count = 34
     for (let index = 0; index < count; index += 1) await touch(scanRoot, `附件-${index}.txt`, text)
     let disagree = false
@@ -150,7 +150,7 @@ describe('歧义闸门：只送歧义子集', () => {
       attempts += 1
       if (attempts <= 2) throw new ModelRequestError('模型请求超时', 'timeout')
       return files.map(({ fileName }) => ({
-        fileName, subdir: '通行告示', topic: null, keywords: [], confidenceTier: 'high', reason: '通行告示',
+        fileName, subdir: '通行告示', topic: null, keywords: [], confidenceTier: 'high', reason: '公示内容',
       }))
     })
     const service = await newService(rec.factory)
@@ -165,7 +165,7 @@ describe('歧义闸门：只送歧义子集', () => {
 
   it('模型新目录须确认，执行阶段发现目录联接时拒绝移动', async () => {
     const rec = recorder((files) => files.map(({ fileName }) => ({
-      fileName, subdir: '通行告示', topic: null, keywords: [], confidenceTier: 'high', reason: '通行告示',
+      fileName, subdir: '通行告示', topic: null, keywords: [], confidenceTier: 'high', reason: '通知',
     })))
     const service = await newService(rec.factory)
     const taskId = await scanNewTask(service)
@@ -295,7 +295,7 @@ describe('E06：模型失败不阻塞扫描', () => {
         topic: '笔记',
         keywords: ['水果'],
         confidenceTier: 'medium' as const,
-        reason: '按文件名判断为笔记',
+        reason: '按文件名判断',
       },
     ])
     const service = await newService(rec.factory)
