@@ -101,7 +101,7 @@ function replyWithSuggestions(recorded: Recorded, response: ServerResponse, subd
     topic: subdir,
     keywords: ['HTTP测试'],
     confidenceTier: 'medium',
-    reason: `真实 HTTP 返回：${file.fileName}`,
+    reason: `真实 HTTP 返回：${file.fileName}归为${subdir}`,
   }))
   response.writeHead(200, { 'content-type': 'application/json' })
   response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) } }] }))

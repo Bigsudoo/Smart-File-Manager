@@ -1,7 +1,7 @@
 import { basename, dirname } from 'node:path'
-import { isConcreteTopic } from './category-topics.ts'
+import { canonicalLeaf, isBroadCategoryLeaf, isCategoryTopic, isConcreteTopic, LEAF_TOPICS, OTHER_TOPIC } from './category-topics.ts'
 import type { CategoryPlacement } from './category-placement.ts'
-import { analyzeRuleMatches, type Classification } from './classify.ts'
+import { analyzeRuleMatches, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
 import type { Database } from './db.ts'
 import { foldPath } from './paths.ts'
 import type { ScannedFile } from './types.ts'
@@ -47,6 +47,71 @@ export function verifiedCategoryKeywords(fileName: string, snippet: string, keyw
 
 function evidenceText(fileName: string, snippet: string): string {
   return `${fileName.replace(/\.[^.]+$/, '')}\n${snippet}`.normalize('NFKC').toLowerCase()
+}
+
+/** FR-06：小类适用性的证据文本只来自文件名与模型自述理由。 */
+export function modelCategoryEvidenceText(fileName: string, reason: string): string {
+  const title = fileName.replace(/\.[^.]+$/u, '')
+  const explanation = reason.replace(/^模型建议(?:（仅依据文件名和相对路径）)?(?:[:：]|$)/u, '')
+  return `${title}\n${explanation}`.normalize('NFKC').toLowerCase()
+}
+
+type ModelLeafReview = { kind: 'supported'; fragment: string; aliasTier?: 'medium' }
+  | { kind: 'placement'; topic: string; leaf: string | null; confidenceTier: 'medium' | 'low'; note: string }
+
+function findLeafFragment(leaf: string, evidence: string): string | undefined {
+  const words = new Set(evidence.match(/[\p{Script=Latin}\p{N}]+/gu))
+  for (const term of leaf.normalize('NFKC').toLowerCase().match(/\p{Script=Han}+|[\p{Script=Latin}\p{N}]+/gu) ?? []) {
+    if (!/^\p{Script=Han}/u.test(term)) {
+      if (words.has(term)) return term
+      continue
+    }
+    const characters = Array.from(term)
+    for (let length = 2; length <= characters.length; length += 1) {
+      for (let start = 0; start + length <= characters.length; start += 1) {
+        const fragment = characters.slice(start, start + length).join('')
+        if (evidence.includes(fragment)) return fragment
+      }
+    }
+  }
+}
+
+/**
+ * FR-06：v1 逐字寻找类目名，正文往往不直接写类目，误伤 62 条，未归类从 4 条增到 70 条。
+ * v2 把关键词和正文也当作分类证据，「车费」能概括内容，却不能说明它属于考试资料。
+ * 两版都把内容词的出现误当成类别成立。这里只核对文件名和模型自述理由。
+ *
+ * 「考试资料」→ 考试/试资/资料；「场馆往返 交通费用记录」均不命中。
+ * 「通知公告」→ 通知/知公/公告；「一层大厅周五起 暂停窗口办理通知」命中「通知」。
+ * 「物品管理」→ 物品/品管/管理；「三楼靠窗小室 物品管理与交接」命中「物品」。
+ */
+export function reviewModelLeaf(fileName: string, category: string, reason: string): ModelLeafReview | undefined {
+  // 模型显式返回「未归类」表示它没有给出分类。
+  if (!category || category === UNCLASSIFIED_GROUP) return
+  if (isCategoryTopic(category)) {
+    const title = modelCategoryEvidenceText(fileName, '')
+    const matches = [...LEAF_TOPICS].filter(([leaf, topic]) => topic === category && title.includes(leaf))
+    return {
+      kind: 'placement', topic: category, leaf: matches.length === 1 ? matches[0]![0] : null,
+      confidenceTier: 'medium', note: '模型把小类填成了大类名，已按大类处理',
+    }
+  }
+
+  const leaf = canonicalLeaf(category)
+  const isApplicationAlias = category !== leaf && leaf === '申请材料'
+  const sourceLeaf = isApplicationAlias ? leaf : category
+  const evidence = modelCategoryEvidenceText(fileName, reason)
+  // 既有别名与规范名描述同一用途，核对两种已登记的名称。
+  const fragment = findLeafFragment(sourceLeaf, evidence) ??
+    (sourceLeaf !== leaf ? findLeafFragment(leaf, evidence) : undefined)
+  if (fragment) {
+    const aliasTier = isApplicationAlias ? 'medium' : undefined
+    return { kind: 'supported', fragment, aliasTier }
+  }
+  return {
+    kind: 'placement', topic: OTHER_TOPIC, leaf: isBroadCategoryLeaf(leaf) ? null : sourceLeaf,
+    confidenceTier: 'low', note: '小类名缺少可核验证据，已放入其他资料待复核',
+  }
 }
 
 function readConfirmedKeywords(db: Database, taskId: string, root: string): ConfirmedKeywords {

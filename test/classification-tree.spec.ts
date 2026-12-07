@@ -37,20 +37,18 @@ function createService(
   leafCalls: ModelFilePayload[] = [],
   subdirForFile: (fileName: string) => string = (fileName) => fileName === '资料未定.txt' ? '未归类' : '发布步骤',
   evidence: string[] = [],
+  reasonForLeaf: (subdir: string) => string = (subdir) => `文档用途为${subdir}`,
 ): TaskService {
   const service = new TaskService(db, fakePolicy(), undefined, undefined, undefined, () => ({
     async test() { return { ok: true, latencyMs: 1, error: null } },
     async listModels() { return ['fake-model'] },
     async classify(files) {
       leafCalls.push(...files)
-      return files.map((file, index) => ({
-        fileIndex: index + 1,
-        subdir: subdirForFile(file.fileName),
-        topic: null,
-        keywords: evidence,
-        confidenceTier: 'high',
-        reason: '根据正文判断用途',
-      }))
+      return files.map((file, index) => {
+        const subdir = subdirForFile(file.fileName)
+        return { fileIndex: index + 1, subdir, topic: null, keywords: evidence,
+          confidenceTier: 'high', reason: reasonForLeaf(subdir) }
+      })
     },
     groupCategories,
   }))
@@ -431,6 +429,53 @@ describe('按历史和同批次补齐具体大类', () => {
 })
 
 describe('使用小类映射确定大类（FR-06）', () => {
+  it('场馆往返即使正文包含候选类别名和可核验关键词，缺少标题与理由证据仍降档', async () => {
+    const name = '场馆往返.txt'
+    await touch(scanRoot, name, '场馆往返车费与签到表，附件另有考试资料。')
+    const calls: ModelFilePayload[] = []
+    const service = createService(async () => [], calls, () => '考试资料', ['场馆往返', '车费', '考试资料'],
+      () => '交通费用记录')
+    for (let scan = 0; scan < 2; scan += 1) {
+      const task = await service.createTask({ rangeRoots: [scanRoot] })
+      assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+      const [proposal] = service.listProposals(task.id).items
+      assert.ok(proposal)
+      assert.equal(proposal.targetPath, join(scanRoot, '其他资料', '考试资料', name))
+      assert.equal(proposal.topic, '其他资料')
+      assert.equal(proposal.confidenceTier, 'low')
+      assert.deepEqual(proposal.keywords, ['场馆往返', '车费', '考试资料'])
+      assert.match(proposal.reason, /小类名缺少可核验证据，已放入其他资料待复核/)
+    }
+    assert.equal(calls.length, 1)
+  })
+
+  it('已有路径校验仍会拦截排除项中的复核小类', async () => {
+    const name = '场馆往返.txt'
+    await touch(scanRoot, name, '场馆往返车费与签到表。')
+    const service = createService(async () => [], [], () => '考试资料', [], () => '交通费用记录')
+    const other = join(scanRoot, '其他资料')
+    const task = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [join(other, '考试资料')] } })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal?.targetPath, join(other, name))
+    assert.equal(proposal?.confidenceTier, 'low')
+    assert.equal(existsSync(other), false)
+  })
+
+  for (const [subdir, suffix] of [['申请', '（依据片段：申请）'], ['申请与证明', '模型把小类填成了大类名，已按大类处理']] as const) {
+    it(`文件名有申请材料时，模型给出的「${subdir}」落入申请与证明下的申请材料`, async () => {
+      const name = '申请材料-共享工作室使用申请.txt'
+      await touch(scanRoot, name, '登记使用人和用途。')
+      const service = createService(async () => [], [], () => subdir, [], () => '记录工作室使用申请')
+      const task = await service.createTask({ rangeRoots: [scanRoot] })
+      assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+      const [proposal] = service.listProposals(task.id).items
+      assert.equal(proposal?.targetPath, join(scanRoot, '申请与证明', '申请材料', name))
+      assert.equal(proposal?.confidenceTier, 'medium')
+      assert.ok(proposal?.reason.includes(suffix))
+    })
+  }
+
   const examples = [
     ['技术文档-xxx.txt', '系统与技术', '技术文档'],
     ['通知公告-xxx.md', '规章制度', '通知公告'],
@@ -699,7 +744,7 @@ describe('本机模型归纳目录树', () => {
     assert.equal(leafCalls.length, 1)
     const { changes } = db.prepare(`
       UPDATE model_cache SET payload = json_set(payload, '$.subdir', '会议记录', '$.topic', '会议记录',
-        '$.reason', '模型建议；模型建议的新目录，待用户确认')
+        '$.reason', '模型建议：交接会议记录；模型建议的新目录，待用户确认')
     `).run()
     assert.equal(changes, 1)
 

@@ -21,6 +21,8 @@ export interface Classification {
   confidenceTier: ConfidenceTier
   /** 新小类仍待复核时保留模型原始高档，供已确认类别的证据校验使用。 */
   modelHighCandidate?: boolean
+  /** 模型小类校验产生的专用目标，写建议前经过范围和排除项检查。 */
+  modelReviewDirectory?: string
   reason: string
 }
 
