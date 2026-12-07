@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const baselinePath = 'scripts/arch-baseline.json'
@@ -9,6 +10,8 @@ const servicePath = 'src/domain/service.ts'
 const taskStatePath = 'src/domain/task-state.ts'
 const taskStateUpdateLimit = 7
 const supervisorPath = 'src/domain/model-supervisor.ts'
+const classifyPath = 'src/domain/classify.ts'
+const ruleLimit = 120
 const baselineKeys = ['serviceLines', 'taskUpdates', 'proposalUpdates', 'proposalWrites']
 const violations = []
 
@@ -57,6 +60,22 @@ function checkBudget(locations, limit, label) {
   for (const location of locations.slice(limit)) violations.push(`${location} ${label}超过基线 ${limit}`)
 }
 
+function checkRuleBudget(text) {
+  const source = ts.createSourceFile(classifyPath, text, ts.ScriptTarget.Latest)
+  const declaration = source.statements.filter(ts.isVariableStatement)
+    .flatMap((statement) => [...statement.declarationList.declarations])
+    .find(({ name }) => ts.isIdentifier(name) && name.text === 'RULES')
+  const rules = declaration?.initializer
+  if (!rules || !ts.isArrayLiteralExpression(rules) || rules.elements.some(ts.isSpreadElement)) {
+    violations.push(`${classifyPath}:1 无法按条目检查 RULES 上限 ${ruleLimit}，请保留可直接计数的规则数组`)
+    return
+  }
+  console.log(`RULES 条目数：${rules.elements.length} / 上限 ${ruleLimit}`)
+  if (rules.elements.length > ruleLimit) {
+    violations.push(`${classifyPath}:${lineAt(text, rules.elements[ruleLimit].getStart(source))} RULES 超过 ${ruleLimit} 条，请合并同义词或拆分规则模块`)
+  }
+}
+
 const sqlIdentifier = '[\\w$]+|"[^"\\r\\n]+"|`[^`\\r\\n]+`|\\[[^\\]\\r\\n]+\\]'
 const conflictClause = '(?:OR\\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE)\\s+)?'
 const table = (name) => `(?:(?:${sqlIdentifier})\\s*\\.\\s*)?(?:"${name}"|\`${name}\`|\\[${name}\\]|${name})(?![\\w$])`
@@ -89,6 +108,7 @@ function verify() {
     const path = relative(root, file).split(sep).join('/')
     const text = readFileSync(file, 'utf8')
     const lines = text === '' ? 0 : text.split('\n').length - Number(text.endsWith('\n'))
+    if (path === classifyPath) checkRuleBudget(text)
     if (path === servicePath) serviceLines = lines
     else if (path.endsWith('.ts') && lines > 800) violations.push(`${path}:801 TypeScript 文件共 ${lines} 行，超过 800 行`)
 

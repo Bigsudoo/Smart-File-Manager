@@ -22,7 +22,7 @@ function file(name: string, fileType: FileType = 'document'): ScannedFile {
 
 describe('歧义判定：analyzeRuleMatches', () => {
   it('仅正文一项关键词不得定类，重复出现仍按一次命中处理', () => {
-    const notice = file('通知公告-内部通道封闭.md')
+    const notice = file('内部通道封闭.md')
     for (const snippet of ['此处因吊装作业封闭。', '吊装作业结束后撤除作业围挡。']) {
       const result = analyzeRuleMatches(notice, snippet)
       assert.equal(result.classification.subdir, '未归类')
@@ -127,4 +127,30 @@ describe('歧义判定：analyzeRuleMatches', () => {
     const adapter = new RuleBasedAdapter()
     assert.deepEqual(adapter.classify(target, ''), analysis.classification)
   })
+})
+
+describe('办公用途复合词', () => {
+  const cases = [
+    ['合同协议', '合同', '合同协议-展品布置.txt', '物品领用台账.md', '这是物品领用台账，合同协议编号仅供查找。'],
+    ['票据报销', '票据', '票据报销-交通费用.md', '窗口值守排班.txt', '以下是窗口值守排班，票据报销窗口另有值班人员。'],
+    ['技术文档', '技术文档', '技术文档-接口切换.txt', '馆藏交接清单.md', '这是馆藏交接清单，技术文档已另附。'],
+    ['通知公告', '通知公告', '通知公告-借阅时间调整.md', '印刷费用明细.txt', '这是印刷费用明细，通知公告共印制三十份。'],
+  ] as const
+
+  for (const [keyword, subdir, title, otherTitle, otherSnippet] of cases) {
+    it(`文件名含${keyword}时归入${subdir}`, () => {
+      const result = analyzeRuleMatches(file(title))
+      assert.deepEqual(result.matchedSubdirs, [subdir])
+      assert.equal(result.classification.subdir, subdir)
+      assert.equal(result.classification.confidenceTier, 'medium')
+      assert.equal(result.isAmbiguous, false)
+    })
+
+    it(`正文仅提及${keyword}的其他材料仍需复核`, () => {
+      const result = analyzeRuleMatches(file(otherTitle), otherSnippet)
+      assert.ok(!result.matchedSubdirs.includes(subdir))
+      assert.notEqual(result.classification.subdir, subdir)
+      assert.equal(result.isAmbiguous, true)
+    })
+  }
 })

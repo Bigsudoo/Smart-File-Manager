@@ -606,7 +606,8 @@ describe('本机模型归纳目录树', () => {
     assert.equal(canonicalLeaf('未归类'), '未归类')
     assert.equal(canonicalLeaf(null), null)
     assert.equal(canonicalLeaf('技术文档'), '技术文档')
-    assert.equal(isBroadCategoryLeaf('技术文档'), true)
+    assert.equal(isBroadCategoryLeaf('技术文档'), false)
+    assert.equal(isBroadCategoryLeaf('接口文档'), true)
     const names = ['采购合同.txt', '电子发票.txt']
     for (const name of names) await touch(scanRoot, name, '双方已核对资料。')
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
@@ -857,8 +858,8 @@ describe('本机模型归纳目录树', () => {
     assert.match(proposal?.reason ?? '', /未分大类.*待用户确认/)
   })
 
-  it('公告正文单独提到作业时交给模型复核，文件名明确的作业仍走规则', async () => {
-    const notice = '通知公告-内部通道封闭.md'
+  it('文件名未标明用途的公告仅在正文提到作业时交给模型复核，文件名明确的作业仍走规则', async () => {
+    const notice = '内部通道封闭.md'
     const homework = '课程作业-路由配置.txt'
     await touch(scanRoot, notice, '西侧通道因吊装作业临时封闭，请访客绕行北门。')
     await touch(scanRoot, homework, '请按规定时间提交配置图。')
