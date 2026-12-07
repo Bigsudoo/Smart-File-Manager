@@ -1,5 +1,5 @@
 import { join, parse } from 'node:path'
-import { CLASSIFICATION_SUBDIRS, lacksDocumentEvidence, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
+import { categoryRuleTerms, CLASSIFICATION_SUBDIRS, lacksDocumentEvidence, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
 import type { CategoryGrouping } from './model.ts'
 import type { ScannedFile } from './types.ts'
 
@@ -37,6 +37,12 @@ export function canonicalLeaf(leaf: string): string
 export function canonicalLeaf(leaf: string | null): string | null
 export function canonicalLeaf(leaf: string | null): string | null {
   return leaf === null ? null : CATEGORY_LEAF_ALIASES.get(leaf) ?? leaf
+}
+
+export function categoryEvidenceTerms(leaf: string): string[] {
+  const canonical = canonicalLeaf(leaf)
+  const aliases = [...CATEGORY_LEAF_ALIASES].filter(([, target]) => target === canonical).map(([alias]) => alias)
+  return [canonical, ...aliases, ...categoryRuleTerms(canonical)]
 }
 
 export const CATEGORY_TOPICS = [

@@ -1,7 +1,7 @@
 import { basename, dirname } from 'node:path'
-import { isConcreteTopic } from './category-topics.ts'
+import { categoryEvidenceTerms, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf } from './category-topics.ts'
 import type { CategoryPlacement } from './category-placement.ts'
-import { analyzeRuleMatches, type Classification } from './classify.ts'
+import { analyzeRuleMatches, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
 import type { Database } from './db.ts'
 import { foldPath } from './paths.ts'
 import type { ScannedFile } from './types.ts'
@@ -47,6 +47,18 @@ export function verifiedCategoryKeywords(fileName: string, snippet: string, keyw
 
 function evidenceText(fileName: string, snippet: string): string {
   return `${fileName.replace(/\.[^.]+$/, '')}\n${snippet}`.normalize('NFKC').toLowerCase()
+}
+
+/** FR-06：模型给出的可建目录小类必须先有文本证据，才能参与大类映射。 */
+export function reviewModelLeaf(file: ScannedFile, category: string, classification: Classification): Classification {
+  if (!isUsableCategoryLeaf(category) || isBroadCategoryLeaf(category)) return classification
+  const modelReason = classification.reason.replace(/^模型建议(?:（仅依据文件名和相对路径）)?(?:：|$)/u, '')
+  const text = evidenceText(basename(file.absPath), `${classification.snippet}\n${modelReason}`)
+  if (categoryEvidenceTerms(category).some((term) => text.includes(term.normalize('NFKC').toLowerCase()))) {
+    return classification
+  }
+  return { ...classification, subdir: UNCLASSIFIED_GROUP, topic: UNCLASSIFIED_GROUP, confidenceTier: 'low',
+    reason: `${classification.reason}；小类名缺少证据支撑（「${category}」），已归入「未归类」` }
 }
 
 function readConfirmedKeywords(db: Database, taskId: string, root: string): ConfirmedKeywords {

@@ -19,7 +19,7 @@ import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
-import { categoryPlacementReason, confirmedHighKeywords, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
+import { categoryPlacementReason, confirmedHighKeywords, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, reviewModelLeaf, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
 import type { ConfirmedLeafCache } from './category-memory.ts'
 import { placeCategory, resolveLocalTopic, type CategoryPlacement, type CategoryPlacementInput } from './category-placement.ts'
 import { deriveCategoryRoots, pickScopeRoot } from './category-roots.ts'
@@ -1935,9 +1935,12 @@ export class TaskService {
       .map(({ file }) => file.absPath))
     const additionalCategories = new Map<string, string>()
     const directoryChecks = new Map<string, Promise<boolean>>()
-    const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
-      const category = normalizeCategoryName(classification.subdir)
-      if (!category) return null
+    const accept = async (file: ScannedFile, candidate: Classification, derived = false): Promise<Classification | null> => {
+      const normalized = normalizeCategoryName(candidate.subdir)
+      if (!normalized) return null
+      const classification = reviewModelLeaf(file, normalized, candidate)
+      if (derived && classification !== candidate) return null
+      const category = classification === candidate ? normalized : classification.subdir
       const root = pickScopeRoot(file.absPath, scopes)
       const target = join(root, canonicalLeaf(category))
       const key = foldFilesystemPath(target)
@@ -1967,7 +1970,6 @@ export class TaskService {
       result.set(file.absPath, accepted)
       return accepted
     }
-
     const pending: Array<{ file: ScannedFile; key: string; snippet: string }> = []
     for (const { file } of ambiguous) {
       await control?.checkpoint()
@@ -1990,7 +1992,7 @@ export class TaskService {
       const accepted = await accept(entry.file, {
         subdir: category, topic: category, keywords: [], snippet: entry.snippet, confidenceTier: 'medium',
         reason: '本地语义匹配到已确认的同类型文件，请复核',
-      })
+      }, true)
       if (accepted) resolved.add(index)
     }
     const held = new Set(semantic.groups.flatMap((group) => group.slice(2)))
@@ -2115,18 +2117,16 @@ export class TaskService {
         const accepted = agreement && await accept(entry.file, {
           subdir: one.subdir, topic: one.subdir, keywords: [], snippet: entry.snippet, confidenceTier: 'medium',
           reason: '本地语义分组，两份代表文件分类一致，请复核',
-        })
+        }, true)
         if (accepted) processed += 1
         else remaining.push(entry)
       }
     }
     if (held.size > 0) onProgress?.(Math.min(cacheHits + processed, ambiguous.length), ambiguous.length)
     await runBatches(remaining)
-
     this.pruneModelCache()
     return result
   }
-
   /** FR-06：模型归纳主题和单级用途名称，目录层级由应用按范围构造。 */
   private async buildCategoryTree(
     task: Task,
