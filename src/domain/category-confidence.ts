@@ -1,5 +1,6 @@
 import { basename, dirname } from 'node:path'
 import { isConcreteTopic } from './category-topics.ts'
+import type { CategoryPlacement } from './category-placement.ts'
 import { analyzeRuleMatches, type Classification } from './classify.ts'
 import type { Database } from './db.ts'
 import { foldPath } from './paths.ts'
@@ -22,15 +23,10 @@ export function modelCategoryReason(reason: string, isNew: boolean, aliasResolve
   return reason
 }
 
-export function categoryPlacementReason(reason: string, placement: {
-  topic: string
-  fallback?: 'history' | 'default'
-  compacted?: boolean
-  reusedLeaf?: boolean
-  topicSource?: 'batch' | 'dominant'
-}): string {
+export function categoryPlacementReason(reason: string, placement: CategoryPlacement): string {
   const source = placement.topicSource === 'dominant' ? '沿用本目录历史大类'
     : placement.topicSource === 'batch' ? '沿用本批次同用途的大类'
+    : placement.topicSource === 'mapped' ? '按用途映射大类'
     : placement.fallback === 'history' ? '复用本目录已确认的大类'
     : placement.fallback === 'default' ? '未能确定可用大类，需复核' : '本地模型归纳的目录层级'
   const compacted = placement.compacted ? '，相近的小类已合并' : ''

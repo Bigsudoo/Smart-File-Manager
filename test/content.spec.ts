@@ -258,7 +258,8 @@ describe('正文参与分类', () => {
       const results = new Map(service.listProposals(task.id).items.map((item) => [basename(item.fileName), item]))
       assert.equal(results.size, 5)
       assert.deepEqual(namedCalls, ['5.docx'])
-      assert.equal(results.get('1.docx')?.topic, '课件')
+      assert.equal(results.get('1.docx')?.topic, '教学相关')
+      assert.equal(results.get('1.docx')?.targetPath, join(root, '教学相关', '课件', '1.docx'))
       assert.match(results.get('1.docx')?.reason ?? '', /Word 标题/)
       for (const name of ['2.docx', '3.docx', '4.doc']) {
         assert.equal(results.get(name)?.confidenceTier, 'low')

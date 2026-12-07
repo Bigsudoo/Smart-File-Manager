@@ -45,6 +45,21 @@ export const CATEGORY_TOPICS = [
 
 export type CategoryTopic = (typeof CATEGORY_TOPICS)[number]
 
+export const LEAF_TOPICS: ReadonlyMap<string, CategoryTopic> = new Map([
+  ['会议纪要', '文书档案'],
+  ['合同', '文书档案'],
+  ['通知公告', '规章制度'],
+  ['技术文档', '系统与技术'],
+  ['课件', '教学相关'],
+  ['作业', '教学相关'],
+  ['实验报告', '学术科研'],
+  ['文献', '学术科研'],
+  ['票据', '申请与证明'],
+  ['考试资料', '教学相关'],
+  ['教材与参考资料', '教学相关'],
+  ['教学管理', '教学相关'],
+])
+
 export function isCategoryTopic(value: unknown): value is CategoryTopic {
   return CATEGORY_TOPICS.some((topic) => value === topic)
 }

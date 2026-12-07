@@ -2,6 +2,8 @@ import { lstat, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promis
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { resolveLocalTopic } from '../src/domain/category-placement.ts'
+import { canonicalLeaf, needsCategoryReview } from '../src/domain/category-topics.ts'
 import { analyzeRuleMatches, CLASSIFICATION_SUBDIRS, UNCLASSIFIED_GROUP } from '../src/domain/classify.ts'
 import { extractSnippet } from '../src/domain/content.ts'
 import { classifyFileType } from '../src/domain/policy.ts'
@@ -81,20 +83,24 @@ function bucket({ matchedSubdirs, isAmbiguous }) {
   return isAmbiguous ? 'B' : 'D'
 }
 
-async function evaluate(sample) {
+async function evaluate(sample, history) {
   const { name, expected, path } = sample
   const info = await lstat(path)
   if (!info.isFile()) throw new Error(`样本不是普通文件：${path}`)
   const { snippet, note } = await extractSnippet(path)
-  const result = analyzeRuleMatches({
+  const file = {
     absPath: path, relPath: name, size: info.size, mtimeMs: info.mtimeMs, fileType: classifyFileType(name),
-  }, snippet, note)
+  }
+  const result = analyzeRuleMatches(file, snippet, note)
   const group = bucket(result)
   const expectedLeaf = categoryToLeaf.get(expected)
   const notCovered = !CLASSIFICATION_SUBDIRS.has(expectedLeaf)
   const actual = result.classification.subdir
   const prediction = group === 'A' ? '无命中' : actual === UNCLASSIFIED_GROUP ? '未定' : actual
-  return { name, expected, expectedLeaf, notCovered, actual, prediction, group, keywords: result.matchedKeywords }
+  const localTopic = group === 'D' && !needsCategoryReview(file, result.classification)
+    ? await resolveLocalTopic(dirname(path), canonicalLeaf(actual), history) : undefined
+  return { name, expected, expectedLeaf, notCovered, actual, prediction, group, keywords: result.matchedKeywords,
+    suggestedTopic: localTopic?.topic ?? '' }
 }
 
 function candidateTerms(name) {
@@ -134,13 +140,20 @@ function fraction(numerator, denominator) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { corpus: { type: 'string' } } })
+  const { values } = parseArgs({ options: { corpus: { type: 'string' }, 'history-db': { type: 'string' } } })
   const corpus = values.corpus ? resolve(values.corpus) : await findCorpus()
   const { samples, boundaries } = await readCorpus(corpus)
   const results = []
-  for (const sample of samples) results.push(await evaluate(sample))
+  const db = values['history-db'] ? new (await import('node:sqlite')).DatabaseSync(resolve(values['history-db']), { readOnly: true }) : undefined
+  try {
+    const history = { db, taskId: '', cache: new Map() }
+    for (const sample of samples) results.push(await evaluate(sample, history))
+  } finally {
+    db?.close()
+  }
 
   const direct = results.filter(({ group }) => group === 'D')
+  const fullyOffline = direct.filter(({ suggestedTopic }) => suggestedTopic).length
   const scorable = direct.filter(({ notCovered }) => !notCovered)
   const correct = scorable.filter(({ actual, expectedLeaf }) => actual === expectedLeaf).length
   const uncovered = results.filter(({ notCovered }) => notCovered).length
@@ -172,6 +185,11 @@ async function main() {
   console.log(`语料 ${corpus}，共 ${results.length} 条，排除 ${boundaries} 条边界样本`)
   console.table(counts)
   console.log(`覆盖率 ${fraction(direct.length, results.length)}，准确率 ${fraction(correct, scorable.length)}，notCovered ${uncovered} 条（D 桶 ${direct.length - scorable.length} 条）`)
+  console.table([
+    { 指标: '规则可定小类', 结果: fraction(direct.length, results.length) },
+    { 指标: '其中能定大类', 结果: fraction(fullyOffline, direct.length) },
+    { 指标: '完全离线可定', 结果: fraction(fullyOffline, results.length) },
+  ])
   if (direct.length !== scorable.length) console.log(`按全部 D 桶计算的正确命中占比 ${fraction(correct, direct.length)}`)
   console.log('混淆矩阵中的 notCovered 为独立计数，其余列按规则实际输出计数。')
   console.table(matrix.map((row) => Object.fromEntries(matrixHeader.map((key, index) => [key, row[index]]))))
@@ -187,6 +205,12 @@ async function main() {
       ['指标', '数量/值'], ...counts.map((row) => [row.桶, row.占比]), ['边界（排除）', boundaries],
       ['覆盖率', fraction(direct.length, results.length)], ['准确率', fraction(correct, scorable.length)],
       ['notCovered', uncovered], ['D 桶 notCovered', direct.length - scorable.length],
+      ['规则可定小类', fraction(direct.length, results.length)], ['其中能定大类', fraction(fullyOffline, direct.length)],
+      ['完全离线可定', fraction(fullyOffline, results.length)],
+    ])),
+    writeFile(join(output, `${prefix}-results.csv`), csv([
+      ['文件名', '期望类别', '桶', '规则小类', 'suggestedTopic'],
+      ...results.map(({ name, expected, group, prediction, suggestedTopic }) => [name, expected, group, prediction, suggestedTopic]),
     ])),
     writeFile(join(output, `${prefix}-confusion.csv`), csv([matrixHeader, ...matrix])),
     writeFile(join(output, `${prefix}-unmatched.csv`), csv(missRows)),

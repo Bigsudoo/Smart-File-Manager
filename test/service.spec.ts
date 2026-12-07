@@ -218,12 +218,12 @@ describe('执行（FR-09 / FR-10）', () => {
     assert.equal(typeof item.id, 'string')
     assert.equal(item.proposalId, confirmed.id)
     assert.equal(item.fromPath, join(scanRoot, '实验三-实验报告.pdf'))
-    assert.equal(item.toPath, join(scanRoot, '实验报告', '实验三-实验报告.pdf'))
+    assert.equal(item.toPath, join(scanRoot, '学术科研', '实验报告', '实验三-实验报告.pdf'))
 
     const after = await snapshotTree(scanRoot)
     assert.equal(Object.keys(after).includes(join(scanRoot, '实验三-实验报告.pdf')), false, '源文件应已移走')
     assert.equal(
-      Object.keys(after).includes(join(scanRoot, '实验报告', '实验三-实验报告.pdf')),
+      Object.keys(after).includes(join(scanRoot, '学术科研', '实验报告', '实验三-实验报告.pdf')),
       true,
       '目标位置应存在文件',
     )

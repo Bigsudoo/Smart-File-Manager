@@ -1,10 +1,12 @@
 import { join } from 'node:path'
 import { lstat } from 'node:fs/promises'
 import { confirmedLeaves, dominantTopicFor, hasConfirmedTopicFor, type ConfirmedLeafCache } from './category-memory.ts'
-import { CATEGORY_TOPICS, chooseCategoryDirectory, FOLDED_PRESET_SUBDIRS, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, OTHER_TOPIC } from './category-topics.ts'
+import { CATEGORY_TOPICS, chooseCategoryDirectory, FOLDED_PRESET_SUBDIRS, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, LEAF_TOPICS, OTHER_TOPIC } from './category-topics.ts'
 import { UNCLASSIFIED_GROUP } from './classify.ts'
 import type { Database } from './db.ts'
 import { foldPath } from './paths.ts'
+
+type LocalTopicSource = 'dominant' | 'mapped'
 
 export interface CategoryPlacement {
   targetDir: string
@@ -13,7 +15,7 @@ export interface CategoryPlacement {
   compacted?: boolean
   reusedLeaf?: boolean
   fallback?: 'history' | 'default'
-  topicSource?: 'batch' | 'dominant'
+  topicSource?: 'batch' | LocalTopicSource
 }
 
 export interface CategoryPlacementInput {
@@ -21,6 +23,21 @@ export interface CategoryPlacementInput {
   sourceLeaf: string
   groupedLeaf: string | null
   topic: string | undefined
+  topicSource?: LocalTopicSource
+}
+
+export async function resolveLocalTopic(
+  root: string, leaf: string,
+  options: { db?: Database; taskId: string; cache: ConfirmedLeafCache; checkDirectory?: (path: string) => Promise<boolean> },
+): Promise<{ topic: string; topicSource: LocalTopicSource } | undefined> {
+  if (isBroadCategoryLeaf(leaf)) return
+  const { db, taskId, cache, checkDirectory } = options
+  const dominant = db && dominantTopicFor(db, taskId, root, leaf, cache)
+  if (dominant && (!checkDirectory || await checkDirectory(join(root, dominant, leaf)))) {
+    return { topic: dominant, topicSource: 'dominant' }
+  }
+  const topic = LEAF_TOPICS.get(leaf)
+  if (topic) return { topic, topicSource: 'mapped' }
 }
 
 async function hasNestedCategoryDirectory(
@@ -34,7 +51,7 @@ async function hasNestedCategoryDirectory(
 }
 
 export async function placeCategory(
-  { root, sourceLeaf, groupedLeaf, topic }: CategoryPlacementInput,
+  { root, sourceLeaf, groupedLeaf, topic, topicSource: localSource }: CategoryPlacementInput,
   context: {
     db: Database
     taskId: string
@@ -57,7 +74,7 @@ export async function placeCategory(
   const dominant = mayInfer && usableLeaf !== null && !batchTopic
     ? dominantTopicFor(db, taskId, root, usableLeaf, cache) : undefined
   const concrete = explicit ?? batchTopic ?? dominant
-  const topicSource = batchTopic ? 'batch' : dominant ? 'dominant' : undefined
+  const topicSource = localSource ?? (batchTopic ? 'batch' : dominant ? 'dominant' : undefined)
   let blockPresetRoot = false
   if ((topic === OTHER_TOPIC || !modelGrouping) && usableLeaf !== null && FOLDED_PRESET_SUBDIRS.has(usableLeaf.toLowerCase())) {
     blockPresetRoot = Boolean(batchTopics?.size) || hasConfirmedTopicFor(db, taskId, root, usableLeaf, cache)
@@ -79,7 +96,7 @@ export async function placeCategory(
       topic === OTHER_TOPIC && parent === fallback && !blockPresetRoot, checkDirectory)
     if (!targetDir) continue
     const placedLeaf = targetDir !== join(root, parent)
-    if ((!modelGrouping || inferred) && !placedLeaf) continue
+    if ((!modelGrouping && !explicit || inferred && inferred !== 'mapped') && !placedLeaf) continue
     return {
       targetDir, topic: parent, broadLeaf, reusedLeaf: confirmed && placedLeaf, topicSource: inferred,
       fallback: inferred ? undefined : confirmed ? 'history' : parent === topic ? undefined : 'default',

@@ -108,7 +108,7 @@ describe('设置的实际效果', () => {
     try {
       const task = await service.createTask({ rangeRoots: [root] })
       await scanAndWait(service, task.id)
-      await touch(join(root, '实验报告'), '实验三-实验报告.pdf', 'existing')
+      await touch(join(root, '学术科研', '实验报告'), '实验三-实验报告.pdf', 'existing')
       service.patchSettings({ conflictPolicy: 'rename' })
 
       const detected = await service.detectConflicts(task.id)
@@ -131,7 +131,7 @@ describe('设置的实际效果', () => {
     try {
       const task = await service.createTask({ rangeRoots: [root] })
       await scanAndWait(service, task.id)
-      await touch(join(root, '实验报告'), '实验三-实验报告.pdf', 'existing')
+      await touch(join(root, '学术科研', '实验报告'), '实验三-实验报告.pdf', 'existing')
       await service.detectConflicts(task.id)
 
       service.patchSettings({ renameTemplate: '{name}-副本{n}{ext}' })

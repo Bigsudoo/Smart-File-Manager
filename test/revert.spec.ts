@@ -117,8 +117,8 @@ describe('撤销成功路径', () => {
 describe('BR-09：内容变化与占用', () => {
   it('执行后内容被修改：标 notRecoverable，文件不被覆盖', async () => {
     const { taskId, executionId } = await executeAll()
-    const target = join(scanRoot, '实验报告', '实验一-实验报告.pdf')
-    await touch(scanRoot, '实验报告/实验一-实验报告.pdf', 'USER-EDITED')
+    const target = join(scanRoot, '学术科研', '实验报告', '实验一-实验报告.pdf')
+    await touch(scanRoot, '学术科研/实验报告/实验一-实验报告.pdf', 'USER-EDITED')
 
     const report = await service.revert(taskId, { executionId })
     const item = report.items[0]!
@@ -167,7 +167,7 @@ describe('批次与窗口约束', () => {
 
   it('recoverableOnly 模式：不可恢复项标 skipped 而不是 notRecoverable', async () => {
     const { taskId, executionId } = await executeAll()
-    await touch(scanRoot, '实验报告/实验一-实验报告.pdf', 'EDITED')
+    await touch(scanRoot, '学术科研/实验报告/实验一-实验报告.pdf', 'EDITED')
 
     const report = await service.revert(taskId, { executionId, mode: 'recoverableOnly' })
     const skipped = report.items.find((item) => item.result === 'skipped')
