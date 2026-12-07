@@ -20,6 +20,7 @@
     "verify:arch": "node scripts/verify-arch.mjs",
     "test": "npm run verify:arch && node --experimental-strip-types test/all.ts",
     "bench": "node --experimental-strip-types scripts/bench.mjs",
+    "eval:rules": "node --experimental-strip-types scripts/eval-rules.mjs",
     "crash-test": "node --experimental-strip-types scripts/crash-test.mjs",
     "typecheck": "tsc --noEmit"
   },
