@@ -61,6 +61,7 @@ import {
 import { ModelSupervisor, modelRequestFailure, type ClassificationClient } from './model-supervisor.ts'
 import { pickEmbeddingModel, planSemanticClassification, type SemanticExample, type SemanticPlan } from './semantic.ts'
 import { ScanAbortError, ScanControl, walkRoot } from './scan.ts'
+import { planTypeFallbacks, prepareScanRecords } from './scan-proposals.ts'
 import { NodeFileOps, type FileOps } from './file-ops.ts'
 import { extractPdfOcr, extractPdfText, extractSnippet, OFFICE_MAX_BYTES, PDF_MAX_BYTES, type SnippetResult } from './content.ts'
 import { isTextLike } from '../shared/text-extract.mjs'
@@ -546,7 +547,10 @@ export class TaskService {
 
       job.stats.succeeded = allFiles.length
       job.stats.skipped = skipped + categoryDirs
-      const snippets = await this.collectScanSnippets(task, allFiles, job)
+      const scopes = task.rangeRoots.map((scope) => scope.path)
+      const { semanticFiles, typeFallbacks } = await planTypeFallbacks(allFiles, scopes, job.control,
+        (target) => this.assertDestinationDirectory(task, scopes, target))
+      const snippets = await this.collectScanSnippets(task, semanticFiles, job)
 
       job.phase = 'classifying'
       job.total = allFiles.length
@@ -557,11 +561,11 @@ export class TaskService {
       let modelMap: Map<string, Classification> | null = null
       const modelFailures = new Map<string, string>()
       let categoryTree: CategoryTree | undefined
-      const useModel = this.modelEnabled()
+      const useModel = semanticFiles.length > 0 && this.modelEnabled()
       if (useModel) {
         try {
           job.currentPath = '模型分类中…'
-          modelMap = await this.classifyWithModel(task, allFiles, modelFailures, job.control, snippets, (done, total) => {
+          modelMap = await this.classifyWithModel(task, semanticFiles, modelFailures, job.control, snippets, (done, total) => {
             job.total = total
             job.processed = done
             job.currentPath = `模型分类 ${done}/${total}`
@@ -578,7 +582,7 @@ export class TaskService {
       }
       job.currentPath = '正在归纳目录树…'
       try {
-        categoryTree = await this.buildCategoryTree(task, allFiles, modelMap ?? new Map(), snippets, job.control)
+        if (semanticFiles.length) categoryTree = await this.buildCategoryTree(task, semanticFiles, modelMap ?? new Map(), snippets, job.control)
       } catch (error) {
         if (error instanceof ScanAbortError) throw error
       }
@@ -599,7 +603,7 @@ export class TaskService {
         await job.control.checkpoint()
         const batch = allFiles.slice(offset, offset + INSERT_BATCH)
         withTransaction(this.db, () => {
-          proposalsCreated += this.persistBatch(taskId, batch, modelMap ?? undefined, snippets, modelFailures, categoryTree)
+          proposalsCreated += this.persistBatch(taskId, batch, typeFallbacks, modelMap ?? undefined, snippets, modelFailures, categoryTree)
         })
         job.processed = Math.min(offset + batch.length, allFiles.length)
       }
@@ -752,38 +756,23 @@ export class TaskService {
   private persistBatch(
     taskId: string,
     batch: ScannedFile[],
+    typeFallbacks: Awaited<ReturnType<typeof planTypeFallbacks>>['typeFallbacks'],
     modelMap?: Map<string, Classification>,
     snippets?: Map<string, SnippetResult>,
     modelFailures?: Map<string, string>,
     categoryTree?: CategoryTree,
   ): number {
-    const insertFile = this.db.prepare(
-      `INSERT INTO files (id, task_id, abs_path, rel_path, size, mtime_ms, content_hash, file_type, parse_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    const insertProposal = this.db.prepare(
-      `INSERT INTO proposals
-       (id, task_id, file_id, action, target_path, keywords, snippet, confidence_tier, status, reason, topic, conflict_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-
+    const { writeFile, writeProposal } = prepareScanRecords(this.db, taskId)
     const task = this.requireTask(taskId)
     const scopeRoots = task.rangeRoots.map((scope) => scope.path)
-    let created = 0
 
     for (const file of batch) {
-      const fileId = randomUUID()
-      insertFile.run(
-        fileId,
-        taskId,
-        file.absPath,
-        file.relPath,
-        file.size,
-        Math.round(file.mtimeMs),
-        null,
-        file.fileType,
-        'parsed',
-      )
+      const fileId = writeFile(file)
+      const typeFallback = typeFallbacks.get(file.absPath)
+      if (typeFallback) {
+        writeProposal(fileId, typeFallback)
+        continue
+      }
 
       const parsed = snippets?.get(file.absPath)
       const candidate =
@@ -831,26 +820,14 @@ export class TaskService {
       if (finalTier === 'high' && highKeywords) {
         reason = `${reason.replace(`；${NEW_CATEGORY_CONFIRMATION}`, '')}；关键词已核验：${highKeywords.join('、')}`
       }
-      const finalTarget = join(finalDir, basename(file.absPath))
-
-      insertProposal.run(
-        randomUUID(),
-        taskId,
-        fileId,
-        'move',
-        finalTarget,
-        JSON.stringify((finalTier === 'high' && highKeywords) || classification.keywords),
-        classification.snippet,
-        finalTier,
-        'pending',
-        reason,
-        topic,
-        null,
-      )
-      created += 1
+      writeProposal(fileId, {
+        targetPath: join(finalDir, basename(file.absPath)),
+        keywords: (finalTier === 'high' && highKeywords) || classification.keywords,
+        snippet: classification.snippet, confidenceTier: finalTier, status: 'pending', reason, topic,
+      })
     }
 
-    return created
+    return batch.length
   }
 
   /** FR-07：读取建议（目录树视图与主题聚合视图返回同一批数据）。 */

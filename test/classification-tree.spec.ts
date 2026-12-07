@@ -58,6 +58,98 @@ function createService(
   return service
 }
 
+describe('按规则优先补充媒体类型落位（FR-06）', () => {
+  for (const [fileName, leaf] of [
+    ['a.png', '图片'], ['IMG_4821.jpg', '图片'], ['资料包.zip', '压缩包'], ['旅行.mp4', '视频'],
+  ] as const) {
+    it(`${fileName} 无唯一用途时进入${leaf}桶并标为中档`, async () => {
+      await touch(scanRoot, fileName, 'x')
+      const service = new TaskService(db, fakePolicy())
+      const task = await service.createTask({ rangeRoots: [scanRoot], includeTypes: ['image', 'archive', 'video'] })
+      assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+      const [proposal] = service.listProposals(task.id).items
+      assert.equal(proposal?.targetPath, join(scanRoot, '其他资料', leaf, fileName))
+      assert.equal(proposal?.topic, '其他资料')
+      assert.equal(proposal?.confidenceTier, 'medium')
+      assert.deepEqual(proposal?.keywords, [])
+      assert.equal(proposal?.snippet, '')
+    })
+  }
+
+  it('课件.zip 有唯一文件名规则时仍进入原有课件目录', async () => {
+    await touch(scanRoot, '课件.zip', 'x')
+    const service = new TaskService(db, fakePolicy())
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal?.targetPath, join(scanRoot, '课件', '课件.zip'))
+    assert.match(proposal?.reason ?? '', /文件名包含「课件」/)
+  })
+
+  it('不同用途的多个规则候选回落到类型目录', async () => {
+    const fileName = '课件作业.zip'
+    await touch(scanRoot, fileName, 'x')
+    const service = new TaskService(db, fakePolicy())
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal?.targetPath, join(scanRoot, '其他资料', '压缩包', fileName))
+    assert.equal(proposal?.reason, '按文件类型归档（压缩包），未依据内容判断')
+  })
+
+  it('三种兜底媒体既不请求模型，也不会进入未归类', async () => {
+    for (const name of ['IMG_4821.jpg', '资料包.zip', '旅行.mp4']) await touch(scanRoot, name, 'x')
+    const leafCalls: ModelFilePayload[] = []
+    let groupingCalls = 0
+    const service = createService(async () => { groupingCalls += 1; return [] }, leafCalls)
+    const task = await service.createTask({ rangeRoots: [scanRoot], includeTypes: ['image', 'archive', 'video'] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    assert.equal(leafCalls.length, 0)
+    assert.equal(groupingCalls, 0)
+    const proposals = service.listProposals(task.id).items
+    assert.equal(proposals.length, 3)
+    for (const { targetPath, reason, confidenceTier } of proposals) {
+      assert.ok(!targetPath.includes('未归类'))
+      assert.match(reason, /按文件类型归档/)
+      assert.equal(confidenceTier, 'medium')
+    }
+  })
+
+  it('同批模型给文档命名为照片或图像时，图片仍走自己的类型桶', async () => {
+    await touch(scanRoot, 'IMG_4821.jpg', 'x')
+    await touch(scanRoot, '甲.txt', 'x')
+    await touch(scanRoot, '乙.txt', 'x')
+    const leafCalls: ModelFilePayload[] = []
+    const grouped: string[] = []
+    const service = createService(async (categories) => {
+      grouped.push(...categories.map(({ subdir }) => subdir))
+      return categories.map(({ subdir }, index) => ({ categoryIndex: index + 1, topic: '其他资料', subdir }))
+    }, leafCalls, (name) => name === '甲.txt' ? '照片' : '图像')
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    assert.deepEqual(leafCalls.map(({ fileName }) => fileName).sort(), ['乙.txt', '甲.txt'].sort())
+    assert.deepEqual(grouped.sort(), ['照片', '图像'].sort())
+    const image = service.listProposals(task.id).items.find(({ fileName }) => fileName === 'IMG_4821.jpg')
+    assert.equal(image?.targetPath, join(scanRoot, '其他资料', '图片', 'IMG_4821.jpg'))
+    assert.equal(image?.confidenceTier, 'medium')
+  })
+
+  it('目标排除仍优先，且默认扫描范围不包含视频（BR-06）', async () => {
+    const imagePath = await touch(scanRoot, 'IMG_4821.jpg', 'x')
+    await touch(scanRoot, '旅行.mp4', 'x')
+    const service = new TaskService(db, fakePolicy())
+    const task = await service.createTask({
+      rangeRoots: [scanRoot], exclusions: { dirs: [join(scanRoot, '其他资料', '图片')] },
+    })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const proposals = service.listProposals(task.id).items
+    assert.equal(proposals.length, 1)
+    assert.equal(proposals[0]?.targetPath, imagePath)
+    assert.equal(proposals[0]?.status, 'excluded')
+    assert.match(proposals[0]?.reason ?? '', /E_PATH_EXCLUDED/)
+  })
+})
+
 describe('扫描复用已确认叶子', () => {
   const leaf = '发布步骤'
   const topic = '系统与技术'

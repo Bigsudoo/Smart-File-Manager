@@ -224,6 +224,18 @@ export function analyzeRuleMatches(
   return judge(file, snippet, snippetNote)
 }
 
+const TYPE_FALLBACK_LEAVES: Partial<Record<FileType, string>> = {
+  image: '图片',
+  archive: '压缩包',
+  video: '视频',
+}
+
+/** 媒体文件没有正文输入，文件名规则给出唯一候选时仍走常规分类。 */
+export function typeFallbackLeaf(file: ScannedFile): string | undefined {
+  const leaf = TYPE_FALLBACK_LEAVES[file.fileType]
+  return leaf && analyzeRuleMatches(file).matchedSubdirs.length !== 1 ? leaf : undefined
+}
+
 /** 本地规则分类器；证据不足时由服务层请求本机模型。 */
 export class RuleBasedAdapter implements ModelAdapter {
   readonly name = 'rule-based-v3'
