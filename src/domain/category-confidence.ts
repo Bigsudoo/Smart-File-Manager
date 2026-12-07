@@ -1,5 +1,5 @@
 import { basename, dirname } from 'node:path'
-import { canonicalLeaf, isBroadCategoryLeaf, isCategoryTopic, isConcreteTopic, LEAF_TOPICS, OTHER_TOPIC } from './category-topics.ts'
+import { isConcreteTopic } from './category-topics.ts'
 import type { CategoryPlacement } from './category-placement.ts'
 import { analyzeRuleMatches, type Classification } from './classify.ts'
 import type { Database } from './db.ts'
@@ -47,37 +47,6 @@ export function verifiedCategoryKeywords(fileName: string, snippet: string, keyw
 
 function evidenceText(fileName: string, snippet: string): string {
   return `${fileName.replace(/\.[^.]+$/, '')}\n${snippet}`.normalize('NFKC').toLowerCase()
-}
-
-interface ModelLeafReview {
-  topic: string
-  leaf: string | null
-  confidenceTier: 'medium' | 'low'
-  note: string
-}
-
-/** FR-06：核验模型小类的适用性，对可用的预设和新小类使用同一证据标准。 */
-export function reviewModelLeaf(
-  fileName: string, category: string, classification: Classification, verifiedKeywords: readonly string[],
-): ModelLeafReview | undefined {
-  const fileText = evidenceText(fileName, '')
-  if (isCategoryTopic(category)) {
-    const matches = [...LEAF_TOPICS].filter(([name, topic]) => topic === category && fileText.includes(name))
-    const leaf = matches.length === 1 ? matches[0]![0] : null
-    return { topic: category, leaf, confidenceTier: 'medium', note: '模型把小类填成了大类名，已按大类处理' }
-  }
-  // 泛词按原有规则处理，只有可作小类的名称才进入证据校验。
-  if (verifiedKeywords.length > 0 || isBroadCategoryLeaf(category)) return
-
-  const reason = classification.reason.replace(/^模型建议(?:（仅依据文件名和相对路径）)?(?:：|$)/u, '')
-  const evidence = evidenceText(fileName, [classification.snippet, reason, ...classification.keywords].join('\n'))
-  const leaf = canonicalLeaf(category)
-  const supported = [category, leaf].some((name) => {
-    const letters = Array.from(name.normalize('NFKC').toLowerCase())
-    return letters.slice(1).some((letter, index) => evidence.includes(letters[index]! + letter))
-  })
-  if (supported) return
-  return { topic: OTHER_TOPIC, leaf: category, confidenceTier: 'low', note: '小类名缺少可核验证据，已放入其他资料待复核' }
 }
 
 function readConfirmedKeywords(db: Database, taskId: string, root: string): ConfirmedKeywords {
