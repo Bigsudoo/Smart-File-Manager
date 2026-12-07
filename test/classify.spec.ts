@@ -34,12 +34,12 @@ describe('歧义判定：analyzeRuleMatches', () => {
 
   it('两个正文关键词支持同一类别时保留高档，不受单词误命中限制', () => {
     const document = file('课堂展示材料.txt')
-    const analysis = analyzeRuleMatches(document, '将 PPT 与配套课件放入共享目录。')
-    assert.equal(analysis.classification.subdir, '课件')
+    const analysis = analyzeRuleMatches(document, '将论文与参考文献放入共享目录。')
+    assert.equal(analysis.classification.subdir, '文献')
     assert.equal(analysis.classification.confidenceTier, 'high')
     assert.equal(analysis.isAmbiguous, false)
-    assert.deepEqual(analysis.classification.keywords, ['课件', 'ppt'])
-    const conflict = analyzeRuleMatches(document, '将 PPT 与配套课件和作业放入共享目录。')
+    assert.deepEqual(analysis.classification.keywords, ['论文', '文献'])
+    const conflict = analyzeRuleMatches(document, '将论文、参考文献和作业放入共享目录。')
     assert.equal(conflict.isAmbiguous, true)
     assert.equal(conflict.classification.subdir, '未归类')
   })
@@ -148,9 +148,46 @@ describe('办公用途复合词', () => {
 
     it(`正文仅提及${keyword}的其他材料仍需复核`, () => {
       const result = analyzeRuleMatches(file(otherTitle), otherSnippet)
-      assert.ok(!result.matchedSubdirs.includes(subdir))
       assert.notEqual(result.classification.subdir, subdir)
       assert.equal(result.isAmbiguous, true)
     })
   }
+})
+
+describe('文件名同义词组（FR-06）', () => {
+  const groups = [
+    ['课件', ['课件', '课程讲义', '授课讲义', '课程講義', '講義', '讲义', '授课材料', '教学材料']],
+    ['会议纪要', ['会议纪要', '会议记录', '碰头记录', '讨论记录']],
+    ['合同', ['采购合同', '租赁合同', '劳动合同', '合同协议', '合同', '协议', '合约']],
+    ['票据', ['增值税发票', '电子发票', '报销凭证', '票据报销', '票据', '发票', '收据', '报销单']],
+    ['作业', ['作业', '习题', '复习题', '练习题', '练习']],
+  ] as const
+  for (const [subdir, terms] of groups) {
+    for (const term of terms) {
+      it(`文件名包含「${term}」时以该词为中档依据归入「${subdir}」`, () => {
+        const result = analyzeRuleMatches(file(`本周${term}-甲.pdf`))
+        assert.equal(result.classification.subdir, subdir)
+        assert.equal(result.classification.confidenceTier, 'medium')
+        assert.deepEqual(result.classification.keywords, [term])
+        assert.deepEqual(result.matchedKeywords, [term])
+        assert.match(result.classification.reason, new RegExp(`文件名包含「${term}」`, 'u'))
+        assert.equal(result.isAmbiguous, false)
+      })
+    }
+  }
+
+  it('课程和讲义之间有空格时记录实际命中的「讲义」', () => {
+    const result = analyzeRuleMatches(file('课程 讲义.pdf'))
+    assert.equal(result.classification.subdir, '课件')
+    assert.equal(result.classification.confidenceTier, 'medium')
+    assert.deepEqual(result.classification.keywords, ['讲义'])
+    assert.equal(result.isAmbiguous, false)
+  })
+
+  it('同义词只在正文出现，即使附近还提到格式或其他同义词也需复核', () => {
+    const result = analyzeRuleMatches(file('资料清单.txt'), '附上 PPT 讲义与授课材料。')
+    assert.equal(result.classification.subdir, '未归类')
+    assert.deepEqual(result.ambiguityReasons, ['weak-purpose'])
+    assert.ok(result.matchedKeywords.includes('讲义'))
+  })
 })

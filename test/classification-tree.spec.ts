@@ -491,7 +491,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
     })
   }
 
-  it('合同-xxx.pdf 由第一阶段确定小类后直接归入文书档案', async () => {
+  it('合同-xxx.pdf 命中文件名同义词组后直接归入文书档案', async () => {
     const name = '合同-xxx.pdf'
     await touch(scanRoot, name, '%PDF-1.4\n%%EOF')
     const leafCalls: ModelFilePayload[] = []
@@ -499,9 +499,26 @@ describe('使用小类映射确定大类（FR-06）', () => {
     const service = createService(async () => { groupingCalls += 1; return [] }, leafCalls, () => '合同')
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
-    assert.deepEqual(leafCalls.map(({ fileName }) => fileName), [name])
+    assert.deepEqual(leafCalls, [])
     assert.equal(groupingCalls, 0)
-    assert.equal(service.listProposals(task.id).items[0]?.targetPath, join(scanRoot, '文书档案', '合同', name))
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal?.targetPath, join(scanRoot, '文书档案', '合同', name))
+    assert.deepEqual(proposal?.keywords, ['合同'])
+    assert.equal(proposal?.confidenceTier, 'medium')
+    assert.match(proposal?.reason ?? '', /文件名包含「合同」.*跳过正文提取/)
+  })
+
+  it('模型小类使用组内别名时，另一组内词也可以支撑该小类', async () => {
+    const name = '工作交接.txt'
+    await touch(scanRoot, name, '请核对本周的会议纪要。')
+    const service = createService(async () => [{ categoryIndex: 1, topic: '文书档案', subdir: '讨论记录' }],
+      [], () => '讨论记录', [], () => '核对待办')
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal?.targetPath, join(scanRoot, '文书档案', '讨论记录', name))
+    assert.equal(proposal?.confidenceTier, 'medium')
+    assert.doesNotMatch(proposal?.reason ?? '', /小类名缺少证据支撑/)
   })
 
   it('未映射的报告继续请求大类归纳', async () => {

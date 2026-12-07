@@ -1,7 +1,7 @@
 /**
  * 分类器适配层（ADR-005：模型只做语义建议，确定性逻辑留在本地）。
  *
- * 规则使用文件名和正文片段。只有用途证据足够时才直接生成分类。
+ * 字面/同义词组（快）→ 模型（慢）：优先匹配文件名与正文线索，歧义项交给模型。
  * 无论规则还是模型，输出都只是建议层数据，目标路径仍要过本地路径校验，执行仍由执行器完成。
  *
  * 本文件另提供"零成本歧义判定"：同一份规则匹配结果既给出建议，也给出是否值得
@@ -30,42 +30,35 @@ export interface ModelAdapter {
 }
 
 interface Rule {
-  keyword: string
+  keyword: string | string[]
   subdir: string
   /** 与文档类扩展名同时命中时提升为 high。 */
   documentOnly: boolean
   fileNameOnly?: boolean
-  /** 词本身只描述主题或泛称，完整的用途标题才可直接采用。 */
+  /** 主题词要求完整用途标题；同义词组只凭文件名落位，最高为中档。 */
   weakEvidence?: boolean
 }
 
 const RULES: Rule[] = [
   { keyword: '实验', subdir: '实验报告', documentOnly: true, weakEvidence: true },
   { keyword: '报告', subdir: '报告', documentOnly: true, weakEvidence: true },
-  { keyword: '作业', subdir: '作业', documentOnly: true },
+  { keyword: ['作业', '复习题', '练习题', '习题', '练习'], subdir: '作业', documentOnly: false, fileNameOnly: true, weakEvidence: true },
   { keyword: '论文', subdir: '文献', documentOnly: true, weakEvidence: true },
   { keyword: '文献', subdir: '文献', documentOnly: true, weakEvidence: true },
-  { keyword: '课件', subdir: '课件', documentOnly: false },
+  { keyword: ['课件', '课程讲义', '授课讲义', '课程講義', '講義', '讲义', '授课材料', '教学材料'],
+    subdir: '课件', documentOnly: false, fileNameOnly: true, weakEvidence: true },
   { keyword: 'ppt', subdir: '课件', documentOnly: false },
   { keyword: '笔记', subdir: '笔记', documentOnly: true },
-  { keyword: '会议纪要', subdir: '会议纪要', documentOnly: true, fileNameOnly: true },
-  { keyword: '会议记录', subdir: '会议纪要', documentOnly: true, fileNameOnly: true },
-  { keyword: '采购合同', subdir: '合同', documentOnly: true, fileNameOnly: true },
-  { keyword: '租赁合同', subdir: '合同', documentOnly: true, fileNameOnly: true },
-  { keyword: '劳动合同', subdir: '合同', documentOnly: true, fileNameOnly: true },
-  { keyword: '合同协议', subdir: '合同', documentOnly: true, fileNameOnly: true },
-  { keyword: '增值税发票', subdir: '票据', documentOnly: true, fileNameOnly: true },
-  { keyword: '电子发票', subdir: '票据', documentOnly: true, fileNameOnly: true },
-  { keyword: '报销凭证', subdir: '票据', documentOnly: true, fileNameOnly: true },
-  { keyword: '票据报销', subdir: '票据', documentOnly: true, fileNameOnly: true },
+  { keyword: ['会议纪要', '会议记录', '碰头记录', '讨论记录'],
+    subdir: '会议纪要', documentOnly: true, fileNameOnly: true, weakEvidence: true },
+  { keyword: ['采购合同', '租赁合同', '劳动合同', '合同协议', '合同', '协议', '合约'],
+    subdir: '合同', documentOnly: true, fileNameOnly: true, weakEvidence: true },
+  { keyword: ['增值税发票', '电子发票', '报销凭证', '票据报销', '票据', '发票', '收据', '报销单'],
+    subdir: '票据', documentOnly: true, fileNameOnly: true, weakEvidence: true },
   { keyword: '技术文档', subdir: '技术文档', documentOnly: true, fileNameOnly: true },
   { keyword: '通知公告', subdir: '通知公告', documentOnly: true, fileNameOnly: true },
-  { keyword: '课程讲义', subdir: '课件', documentOnly: true, fileNameOnly: true },
   { keyword: '读书摘录', subdir: '笔记', documentOnly: true, fileNameOnly: true },
   { keyword: '题解', subdir: '作业', documentOnly: true, fileNameOnly: true, weakEvidence: true },
-  { keyword: '习题', subdir: '作业', documentOnly: true, fileNameOnly: true },
-  { keyword: '复习题', subdir: '作业', documentOnly: true, fileNameOnly: true },
-  { keyword: '练习题', subdir: '作业', documentOnly: true, fileNameOnly: true },
   { keyword: '试卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true },
   { keyword: '考卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true },
   { keyword: '考试大纲', subdir: '考试资料', documentOnly: true, fileNameOnly: true },
@@ -86,7 +79,10 @@ export const CLASSIFICATION_SUBDIRS: ReadonlySet<string> = new Set([
 
 /** FR-06：与预设用途对应的明确名称也可以作为模型小类的文本证据。 */
 export function categoryRuleTerms(leaf: string): string[] {
-  return RULES.filter((rule) => rule.subdir === leaf && !rule.weakEvidence).map((rule) => rule.keyword)
+  return RULES.flatMap(({ subdir, keyword, weakEvidence }) => {
+    if (typeof keyword !== 'string') return subdir === leaf || keyword.includes(leaf) ? keyword : []
+    return subdir === leaf && !weakEvidence ? [keyword] : []
+  })
 }
 
 /** 歧义原因：交给模型复核的理由，必须可解释（BR-07、D-01）。 */
@@ -103,6 +99,7 @@ export interface RuleMatchAnalysis {
 
 interface MatchedRule {
   rule: Rule
+  keyword: string
   tier: ConfidenceTier
   source: string
   supportsPurpose: boolean
@@ -128,6 +125,11 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
   }
 }
 
+function matchKeyword(keyword: Rule['keyword'], text: string): string | undefined {
+  if (typeof keyword !== 'string') return keyword.find((term) => text.includes(term))
+  return text.includes(keyword) ? keyword : undefined
+}
+
 function matchRules(file: ScannedFile, snippet: string, snippetNote: string | null): RuleMatchAnalysis {
   const baseName = file.absPath.split(/[\\/]/).pop() ?? file.absPath
   const loweredName = baseName.toLowerCase()
@@ -140,11 +142,13 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
 
   const matched: MatchedRule[] = []
   for (const rule of RULES) {
-    if (rule.fileNameOnly && !isDocument) continue
-    const inName = (rule.keyword === '报告' ? nameWithoutExperimentReport : loweredName).includes(rule.keyword)
-    const inSnippet = !rule.fileNameOnly &&
-      (rule.keyword === '报告' ? snippetWithoutExperimentReport : loweredSnippet).includes(rule.keyword)
-    if (!inName && !inSnippet) continue
+    if (rule.fileNameOnly && rule.documentOnly && !isDocument) continue
+    const grouped = typeof rule.keyword !== 'string'
+    const inName = matchKeyword(rule.keyword, rule.keyword === '报告' ? nameWithoutExperimentReport : loweredName)
+    const inSnippet = (!rule.fileNameOnly || grouped) &&
+      matchKeyword(rule.keyword, rule.keyword === '报告' ? snippetWithoutExperimentReport : loweredSnippet)
+    const keyword = inName || inSnippet
+    if (!keyword) continue
 
     const tier: ConfidenceTier = rule.fileNameOnly
       ? 'medium'
@@ -155,17 +159,19 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
       : rule.documentOnly && isDocument
         ? 'high'
         : 'medium'
-    const source = inSnippet ? (inName ? '文件名与正文' : '正文') : '文件名'
-    const supportsPurpose = inName && (!rule.weakEvidence || title.endsWith(rule.subdir))
-    matched.push({ rule, tier, source, supportsPurpose })
+    const source = inName ? (inSnippet === keyword ? '文件名与正文' : '文件名') : '正文'
+    const supportsPurpose = Boolean(inName && (grouped || !rule.weakEvidence || title.endsWith(rule.subdir)))
+    matched.push({ rule, keyword, tier, source, supportsPurpose })
   }
 
   const matchedSubdirs = [...new Set(matched.map((entry) => entry.rule.subdir))]
-  const matchedKeywords = matched.map((entry) => entry.rule.keyword)
+  const matchedKeywords = matched.map(({ keyword }) => keyword)
   const bodyMatches = matched.filter(({ source }) => source !== '文件名')
-  const bodyKeywords = [...new Set(bodyMatches.map(({ rule }) => rule.keyword))]
-  const strongBody = isDocument && matchedSubdirs.length === 1 && bodyKeywords.length >= 2
-  const first = matched.find((entry) => entry.supportsPurpose) ?? (strongBody ? bodyMatches[0] : undefined)
+  const bodyKeywords = [...new Set(bodyMatches.map(({ keyword }) => keyword))]
+  const literalBody = bodyMatches.filter(({ rule }) => typeof rule.keyword === 'string')
+  const literalBodyKeywords = [...new Set(literalBody.map(({ keyword }) => keyword))]
+  const strongBody = isDocument && matchedSubdirs.length === 1 && literalBodyKeywords.length >= 2
+  const first = matched.find((entry) => entry.supportsPurpose) ?? (strongBody ? literalBody[0] : undefined)
   if (!first && isDocument &&
     /\bisbn\s*[-:]?\s*(?:\d[-\s]*){10,13}/iu.test(snippet) &&
     /出版社|出版发行|著者|作者|publisher|copyright/iu.test(snippet)) {
@@ -206,14 +212,15 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
     }
   }
 
-  const keywords = strongBody ? bodyKeywords : [first.rule.keyword]
+  const useStrongBody = strongBody && typeof first.rule.keyword === 'string'
+  const keywords = useStrongBody ? literalBodyKeywords : [first.keyword]
   const classification: Classification = {
     subdir: first.rule.subdir,
     topic: first.rule.subdir,
     keywords,
     snippet,
-    confidenceTier: strongBody ? 'high' : matchedSubdirs.length > 1 && first.tier === 'high' ? 'medium' : first.tier,
-    reason: `${strongBody ? '正文' : first.source}包含「${keywords.join('、')}」，按用途归入「${first.rule.subdir}」${
+    confidenceTier: useStrongBody ? 'high' : matchedSubdirs.length > 1 && first.tier === 'high' ? 'medium' : first.tier,
+    reason: `${useStrongBody ? '正文' : first.source}包含「${keywords.join('、')}」，按用途归入「${first.rule.subdir}」${
       snippet === '' && snippetNote !== null ? `；${snippetNote}` : ''
     }`,
   }
@@ -221,7 +228,7 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   const reasons: AmbiguityReason[] = []
   if (matchedSubdirs.length > 1) reasons.push('rule-conflict')
   // 置信不足，且没有正文证据（或本身多候选）时，才值得付出模型调用成本。
-  if (first.tier !== 'high' && ((!first.rule.fileNameOnly && snippet === '') || matchedSubdirs.length > 1)) {
+  if (first.tier !== 'high' && (((!first.rule.fileNameOnly || !isDocument) && snippet === '') || matchedSubdirs.length > 1)) {
     reasons.push('medium-confidence')
   }
 
