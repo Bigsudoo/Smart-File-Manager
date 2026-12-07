@@ -61,7 +61,8 @@ import {
 import { ModelSupervisor, modelRequestFailure, type ClassificationClient } from './model-supervisor.ts'
 import { pickEmbeddingModel, planSemanticClassification, type SemanticExample, type SemanticPlan } from './semantic.ts'
 import { ScanAbortError, ScanControl, walkRoot } from './scan.ts'
-import { planTypeFallbacks, prepareScanRecords } from './scan-proposals.ts'
+import { planTypeFallbacks, prepareScanRecords, toClassification } from './scan-proposals.ts'
+import { proposalEvidenceLog, runWithProposalEvidence } from './proposal-evidence-log.ts'
 import { NodeFileOps, type FileOps } from './file-ops.ts'
 import type { SnippetResult } from './content.ts'
 import { collectScanSnippets } from './scan-content.ts'
@@ -445,13 +446,14 @@ export class TaskService {
     }
     this.scans.set(taskId, job)
     this.taskState.setStatus(taskId, 'scanning', new Date().toISOString())
+    const run = () => runWithProposalEvidence(this.db, taskId, () => this.runScan(job))
     if (timingEnabled()) {
       const config = this.storedModelConfig()
       const endpoint = config.mode === 'local' ? config.baseUrl : process.env.OLLAMA_HOST
       const url = endpoint && (endpoint.includes('://') ? endpoint : `http://${endpoint}`)
-      void runTimedScan(taskId, this.scanTimingPath, () => this.runScan(job), url && isLocalUrl(url) ? url : undefined)
+      void runTimedScan(taskId, this.scanTimingPath, run, url && isLocalUrl(url) ? url : undefined)
     } else {
-      void this.runScan(job)
+      void run()
     }
     return this.snapshotScan(job)
   }
@@ -714,6 +716,7 @@ export class TaskService {
     categoryTree?: CategoryTree,
   ): number {
     const { writeFile, writeProposal } = prepareScanRecords(this.db, taskId)
+    const evidence = proposalEvidenceLog()
     const task = this.requireTask(taskId)
     const scopeRoots = task.rangeRoots.map((scope) => scope.path)
 
@@ -748,9 +751,10 @@ export class TaskService {
         : (placement && (placement.topicSource !== 'mapped' || categoryTree?.modelGrouping) || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
       let topic = placement?.topic ?? (broadLeaf ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))
       let reason = broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
+      let unplaced = !placement && Boolean(categoryTree?.unplaced.has(placementKey))
       if (placement) {
         reason = categoryPlacementReason(reason, placement)
-      } else if (categoryTree?.unplaced.has(placementKey)) {
+      } else if (unplaced) {
         finalTier = 'low'
         reason = `${reason}；两级目录未通过路径校验，待用户指定目标`
       }
@@ -761,6 +765,7 @@ export class TaskService {
         assertWritableTarget(finalDir, scopeRoots, task.exclusions, this.policy)
       } catch (error) {
         if (!isDomainError(error)) throw error
+        unplaced = true
         finalDir = join(scopeRoot, UNCLASSIFIED_GROUP)
         finalTier = 'low'
         topic = null
@@ -775,7 +780,7 @@ export class TaskService {
         targetPath: join(finalDir, basename(file.absPath)),
         keywords: (finalTier === 'high' && highKeywords) || classification.keywords,
         snippet: classification.snippet, confidenceTier: finalTier, status: 'pending', reason, topic,
-      })
+      }, evidence?.forPlacement({ candidate, leaf, fromModel: Boolean(modelMap?.has(file.absPath)), broad: broadLeaf, unplaced, placement }))
     }
 
     return batch.length
@@ -2042,8 +2047,10 @@ export class TaskService {
           }
           const classification = toClassification(suggestion, entry.snippet)
           const accepted = await accept(entry.file, classification)
-          if (accepted) this.writeModelCache(entry.key, { ...accepted, confidenceTier: classification.confidenceTier })
-          else failures.set(entry.file.absPath, '本地模型建议的目录未通过校验')
+          if (accepted) {
+            proposalEvidenceLog()?.modelReasons.set(accepted, suggestion.reason)
+            this.writeModelCache(entry.key, { ...accepted, confidenceTier: classification.confidenceTier })
+          } else failures.set(entry.file.absPath, '本地模型建议的目录未通过校验')
         }))
       } catch (error) {
         // 服务失联时停止排队，单批超时或输出错误继续处理其余候选（E06）。
@@ -3049,20 +3056,6 @@ function mapProposalRow(row: ProposalRow): Proposal {
 function csvCell(value: string): string {
   const text = String(value ?? '')
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
-}
-
-/** 路径比较键：Windows 下大小写不敏感，统一成小写反斜杠形式。 */
-/** 把模型建议转成分类结果；片段保留发送时的原文（预览可核对）。 */
-function toClassification(suggestion: ModelSuggestion, snippet = ''): Classification {
-  const basis = snippet ? '模型建议' : '模型建议（仅依据文件名和相对路径）'
-  return {
-    subdir: suggestion.subdir,
-    topic: suggestion.topic,
-    keywords: suggestion.keywords,
-    snippet,
-    confidenceTier: suggestion.confidenceTier,
-    reason: suggestion.reason ? `${basis}：${suggestion.reason}` : basis,
-  }
 }
 
 /** 索引 ID：目录路径的短哈希（仅用于界面识别，不参与安全判定）。 */

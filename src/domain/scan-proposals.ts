@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { pickScopeRoot } from './category-roots.ts'
 import { OTHER_TOPIC } from './category-topics.ts'
-import { typeFallbackLeaf } from './classify.ts'
+import { typeFallbackLeaf, type Classification } from './classify.ts'
 import type { Database } from './db.ts'
 import { isDomainError, type DomainError } from './errors.ts'
 import { foldPath } from './paths.ts'
+import type { ModelSuggestion } from './model.ts'
+import { proposalEvidenceLog, type ProposalObservation } from './proposal-evidence-log.ts'
 import type { ScanControl } from './scan.ts'
 import type { ConfidenceTier, ScannedFile } from './types.ts'
 
@@ -62,6 +64,7 @@ export async function planTypeFallbacks(
 }
 
 export function prepareScanRecords(db: Database, taskId: string) {
+  const evidence = proposalEvidenceLog()
   const insertFile = db.prepare(
     `INSERT INTO files (id, task_id, abs_path, rel_path, size, mtime_ms, content_hash, file_type, parse_status)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -77,9 +80,24 @@ export function prepareScanRecords(db: Database, taskId: string) {
       insertFile.run(fileId, taskId, file.absPath, file.relPath, file.size, Math.round(file.mtimeMs), null, file.fileType, 'parsed')
       return fileId
     },
-    writeProposal(fileId: string, proposal: ScanProposal): void {
-      insertProposal.run(randomUUID(), taskId, fileId, 'move', proposal.targetPath, JSON.stringify(proposal.keywords),
+    writeProposal(fileId: string, proposal: ScanProposal, observation?: ProposalObservation): void {
+      const id = randomUUID()
+      insertProposal.run(id, taskId, fileId, 'move', proposal.targetPath, JSON.stringify(proposal.keywords),
         proposal.snippet, proposal.confidenceTier, proposal.status, proposal.reason, proposal.topic, null)
+      evidence?.proposals.set(id, observation)
     },
+  }
+}
+
+/** 把模型建议转成分类结果；片段保留发送时的原文（预览可核对）。 */
+export function toClassification(suggestion: ModelSuggestion, snippet = ''): Classification {
+  const basis = snippet ? '模型建议' : '模型建议（仅依据文件名和相对路径）'
+  return {
+    subdir: suggestion.subdir,
+    topic: suggestion.topic,
+    keywords: suggestion.keywords,
+    snippet,
+    confidenceTier: suggestion.confidenceTier,
+    reason: suggestion.reason ? `${basis}：${suggestion.reason}` : basis,
   }
 }
