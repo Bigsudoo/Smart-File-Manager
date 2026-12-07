@@ -37,7 +37,7 @@ export async function resolveLocalTopic(
     return { topic: dominant, topicSource: 'dominant' }
   }
   const topic = LEAF_TOPICS.get(leaf)
-  if (topic) return { topic, topicSource: 'mapped' }
+  if (topic && (!checkDirectory || await checkDirectory(join(root, topic, leaf)))) return { topic, topicSource: 'mapped' }
 }
 
 async function hasNestedCategoryDirectory(
