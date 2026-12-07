@@ -242,12 +242,12 @@ describe('扫描复用已确认叶子', () => {
     const { task } = await seedHistory(service)
     // 模拟早期版本曾实际落位的泛词叶子。
     db.prepare('UPDATE execution_items SET to_path = replace(to_path, ?, ?) WHERE task_id = ?')
-      .run(join(scanRoot, topic, leaf), join(scanRoot, topic, '工作记录'), task.id)
+      .run(join(scanRoot, topic, leaf), join(scanRoot, topic, '记录'), task.id)
     db.prepare('UPDATE proposals SET target_path = replace(target_path, ?, ?) WHERE task_id = ?')
-      .run(join(scanRoot, topic, leaf), join(scanRoot, topic, '工作记录'), task.id)
-    selectedLeaf = '工作记录'
+      .run(join(scanRoot, topic, leaf), join(scanRoot, topic, '记录'), task.id)
+    selectedLeaf = '记录'
     const proposal = await scanFollowup(service)
-    assert.deepEqual(confirmedLeaves(db, proposal.taskId, scanRoot, topic), new Set(['工作记录']))
+    assert.deepEqual(confirmedLeaves(db, proposal.taskId, scanRoot, topic), new Set(['记录']))
     assert.equal(proposal.targetPath, join(scanRoot, topic, proposal.fileName))
     assert.equal(proposal.confidenceTier, 'low')
     assert.doesNotMatch(proposal.reason, reused)
@@ -544,7 +544,7 @@ describe('本机模型归纳目录树', () => {
     assert.equal(isBroadCategoryLeaf('Project DOCUMENT'), true)
     assert.equal(isBroadCategoryLeaf('Project document'), true)
     const cases = [
-      { name: '周四整理.txt', leaf: '工作记录', topic: '其他资料' },
+      { name: '周四整理.txt', leaf: '记录', topic: '其他资料' },
       { name: '甲方交接.txt', leaf: 'Project DOCUMENT', topic: '文书档案' },
       { name: '乙方交接.txt', leaf: 'Project document', topic: '文书档案' },
       { name: '周五明细.txt', leaf: '汇总', topic: '文书档案' },
@@ -568,6 +568,31 @@ describe('本机模型归纳目录树', () => {
       assert.ok((await readdir(join(scanRoot, topic), { withFileTypes: true })).every((entry) => entry.isFile()))
     }
   })
+
+  for (const [leaf, broad] of [
+    ['记录', true], ['安排', true], ['材料', true], ['安排记录', true], ['附件记录', true], ['XX相关', true],
+    ['工作记录', false], ['工作安排', false], ['申请材料', false], ['设备管理', false], ['巡检记录', false],
+  ] as const) {
+    it(`「${leaf}」按用途限定语决定目录与置信档`, async () => {
+      const name = '本周交接.txt'
+      const topic = leaf === '申请材料' ? '申请与证明' : '文书档案'
+      await touch(scanRoot, name, `本次文件用于${leaf}，请查阅。`)
+      const service = createService(async () => [{ categoryIndex: 1, topic, subdir: leaf }], [], () => leaf)
+      const task = await service.createTask({ rangeRoots: [scanRoot] })
+      assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+      const [proposal] = service.listProposals(task.id).items
+      const parent = leaf === '材料' ? '未归类' : topic
+      const directory = broad ? join(scanRoot, parent) : join(scanRoot, parent, leaf)
+      assert.ok(proposal)
+      assert.equal(proposal.targetPath, join(directory, name))
+      assert.equal(proposal.confidenceTier, broad ? 'low' : 'medium')
+      assert.equal(proposal.reason.includes('用途名过于宽泛，需复核'), broad)
+      assert.equal(service.patchProposals(task.id, [{ op: 'confirm', proposalIds: [proposal.id] }]).applied, 1)
+      assert.equal((await service.execute(task.id)).counts.success, 1)
+      assert.ok(existsSync(join(directory, name)))
+      if (broad) assert.ok(!existsSync(join(directory, leaf)))
+    })
+  }
 
   it('预设会议纪要、教学管理与两字作业均可保留叶子', async () => {
     const samples = [['会议纪要-周会.txt', '会议纪要', '文书档案'], ['教学大纲.txt', '教学管理', '教学相关'], ['课程作业-甲.txt', '作业', '教学相关']]
@@ -687,7 +712,7 @@ describe('本机模型归纳目录树', () => {
     assert.equal(canonicalLeaf(null), null)
     assert.equal(canonicalLeaf('技术文档'), '技术文档')
     assert.equal(isBroadCategoryLeaf('技术文档'), false)
-    assert.equal(isBroadCategoryLeaf('接口文档'), true)
+    assert.equal(isBroadCategoryLeaf('接口文档'), false)
     const names = ['交付报告.txt', '现场笔记.txt']
     for (const name of names) await touch(scanRoot, name, '双方已核对资料。')
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({

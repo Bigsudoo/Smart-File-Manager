@@ -344,7 +344,8 @@ describe('本机模型归纳上级主题', () => {
         assert.match(prompt, /吊装作业等施工作业不属于课程作业/)
         const reusable = prompt.split('\n').find((line) => line.startsWith('可复用的小类'))!
         assert.match(reusable, /钥匙签收/)
-        assert.doesNotMatch(reusable, /工作记录/)
+        assert.match(reusable, /工作记录/)
+        assert.doesNotMatch(reusable, /XX相关/)
         reply = { items: [{ i: 1, c: '影像相册', t: 'medium', r: '生活照片', k: [] }] }
       } else {
         const prompt: string = body.messages[0].content
@@ -357,7 +358,7 @@ describe('本机模型归纳上级主题', () => {
     })
     const [suggestion] = await client.classify([{
       fileName: '周末.txt', relPath: '周末.txt', fileType: 'document', snippet: '按拍摄日期收藏生活照片。',
-    }], undefined, ['钥匙签收', '工作记录'])
+    }], undefined, ['钥匙签收', '工作记录', 'XX相关'])
     assert.equal(suggestion?.subdir, '影像相册')
     assert.deepEqual(await client.groupCategories([{ subdir: '影像相册', count: 1 }], []), [
       { categoryIndex: 1, topic: '其他资料', subdir: '影像相册' },

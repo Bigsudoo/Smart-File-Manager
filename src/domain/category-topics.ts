@@ -107,7 +107,14 @@ export function isBroadCategoryLeaf(leaf: string | null): boolean {
   if (!isUsableCategoryLeaf(leaf)) return false
   const name = leaf.normalize('NFKC').trim()
   if (FOLDED_PRESET_SUBDIRS.has(name.toLowerCase())) return false
-  return [...name].length <= 2 || PLACEHOLDER_LEAF.test(name) || BROAD_LEAF_ENDING.test(name)
+  if ([...name].length <= 2 || PLACEHOLDER_LEAF.test(name)) return true
+  let qualifier = name.replace(BROAD_LEAF_ENDING, '').trimEnd()
+  if (qualifier === name) return false
+  // 连续的泛词后缀也不能充当限定语（例如「安排记录」）。
+  while (BROAD_LEAF_ENDING.test(qualifier)) {
+    qualifier = qualifier.replace(BROAD_LEAF_ENDING, '').trimEnd()
+  }
+  return PLACEHOLDER_LEAF.test(qualifier) || !/\p{Script=Han}.*\p{Script=Han}/u.test(qualifier)
 }
 
 function categoryDirectoryCandidates(root: string, parent: string, leaf: string | null, allowPresetRoot: boolean): string[] {
