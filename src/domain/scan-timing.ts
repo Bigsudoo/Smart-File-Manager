@@ -18,6 +18,15 @@ interface ModelRequestTiming {
   outputTokens?: number
 }
 
+interface DirectoryGroupTiming {
+  dir: string
+  members: number
+  reused: number
+  disagreementFallback: number
+  unavailableFallback: number
+  rejectedFallback: number
+}
+
 const context = new AsyncLocalStorage<ScanTiming>()
 const rounded = (ms: number) => Math.round(ms * 1000) / 1000
 
@@ -47,6 +56,11 @@ export class ScanTiming {
   private textFileMs = 0
   private readonly textSkips: Record<TextSkip, number> = { name: 0, format: 0, limit: 0, unreadable: 0 }
   private readonly requests: ModelRequestTiming[] = []
+  private directoryGroups?: DirectoryGroupTiming[]
+
+  recordDirectoryGroups(groups: DirectoryGroupTiming[]): void {
+    this.directoryGroups = groups
+  }
 
   setStage(name?: Stage): void {
     const now = performance.now()
@@ -123,6 +137,7 @@ export class ScanTiming {
       grouping: { wallMs: rounded(this.groupingMs), ...requestSummary(this.requests.filter(({ kind }) => kind === 'grouping')) },
       placement: { wallMs: rounded(this.stages.placement - this.groupingMs) },
       requests: this.requests, firstInference,
+      ...(this.directoryGroups && { directoryGroups: this.directoryGroups }),
       laterSameModelAndKind: { ...warmSummary, averageMs: warmSummary.count ? rounded(warmSummary.sumMs / warmSummary.count) : null },
     }
   }
