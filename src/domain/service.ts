@@ -24,7 +24,6 @@ import type { ConfirmedLeafCache } from './category-memory.ts'
 import { placeCategory, resolveLocalTopic, type CategoryPlacement, type CategoryPlacementInput } from './category-placement.ts'
 import { deriveCategoryRoots, pickScopeRoot } from './category-roots.ts'
 import { canonicalLeaf, categoryTreeDegradation, chooseCategoryDirectory, guardModelTopic, indexCategoryGroupings, isBroadCategoryLeaf, isConcreteTopic, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
-import { classifyDirectoryGroups, reuseRepresentatives } from './directory-group.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
@@ -1985,22 +1984,32 @@ export class TaskService {
       return accepted
     }
 
-    const pending: Array<{ file: ScannedFile; key: string; snippet: string; snippetNote: string | null }> = []
+    const pending: Array<{ file: ScannedFile; key: string; snippet: string }> = []
     for (const { file } of ambiguous) {
       await control?.checkpoint()
-      const parsed = snippets?.get(file.absPath)
-      const snippet = parsed?.snippet ?? ''
+      const snippet = snippets?.get(file.absPath)?.snippet ?? ''
       const key = this.modelCacheKey(config, file, snippet)
       const cached = this.readModelCache(key)
       if (cached !== null && await accept(file, { ...cached, snippet })) {
         continue
       }
-      pending.push({ file, key, snippet, snippetNote: parsed?.note ?? null })
+      pending.push({ file, key, snippet })
     }
     onProgress?.(result.size, ambiguous.length)
     if (pending.length === 0) return result
 
     const supervisor = this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey })
+    const semantic = await this.prepareSemanticPlan(task, supervisor, pending, control)
+    const resolved = new Set<number>()
+    for (const { index, category } of semantic.matches) {
+      const entry = pending[index]!
+      const accepted = await accept(entry.file, {
+        subdir: category, topic: category, keywords: [], snippet: entry.snippet, confidenceTier: 'medium',
+        reason: '本地语义匹配到已确认的同类型文件，请复核',
+      })
+      if (accepted) resolved.add(index)
+    }
+    const held = new Set(semantic.groups.flatMap((group) => group.slice(2)))
 
     // ADR-004 §1.4：每批最多 20 项。
     const BATCH = 20
@@ -2011,7 +2020,7 @@ export class TaskService {
     const cacheHits = result.size
     let processed = 0
     let connectionLost = false
-    const runBatch = async (batch: typeof pending): Promise<void> => {
+    const runBatch = async (batch: Array<{ file: ScannedFile; key: string; snippet: string }>): Promise<void> => {
       await control?.checkpoint()
       try {
         const suggestions = await supervisor.classify(
@@ -2107,34 +2116,25 @@ export class TaskService {
         failures.set(file.absPath, '本地模型服务连接失败，未发送分类请求')
       }
     }
-    const directory = process.env.FOLIOMIND_DIRECTORY_GROUP === '1'
-      ? await classifyDirectoryGroups({ pending, scopes, result, accept, runBatches, control })
-      : { ungrouped: pending, remaining: [], reused: 0 }
-    processed += directory.reused
-    const ungrouped = directory.ungrouped
-    const semantic = !connectionLost && ungrouped.length
-      ? await this.prepareSemanticPlan(task, supervisor, ungrouped, control) : { matches: [], groups: [] }
-    const beforeSemanticMatches = result.size
-    const resolved = new Set<number>()
-    for (const { index, category } of semantic.matches) {
-      const entry = ungrouped[index]!
-      if (await accept(entry.file, {
-        subdir: category, topic: category, keywords: [], snippet: entry.snippet, confidenceTier: 'medium',
-        reason: '本地语义匹配到已确认的同类型文件，请复核',
-      })) resolved.add(index)
-    }
-    processed += result.size - beforeSemanticMatches
-    const held = new Set(semantic.groups.flatMap((group) => group.slice(2)))
-    onProgress?.(Math.min(cacheHits + processed, ambiguous.length), ambiguous.length)
-    await runBatches([...ungrouped.filter((_, index) => !held.has(index) && !resolved.has(index)), ...directory.remaining])
+    onProgress?.(cacheHits, ambiguous.length)
+    await runBatches(pending.filter((_, index) => !held.has(index) && !resolved.has(index)))
 
     const remaining: typeof pending = []
     for (const [first, second, ...members] of semantic.groups) {
       await control?.checkpoint()
-      const outcome = await reuseRepresentatives([ungrouped[first!]!, ungrouped[second!]!],
-        members.map((index) => ungrouped[index]!), result, accept, '语义')
-      processed += outcome.reused
-      for (const entry of outcome.remaining) remaining.push(entry)
+      const one = result.get(pending[first!]!.file.absPath)
+      const two = result.get(pending[second!]!.file.absPath)
+      const agreement = one && two && one.subdir === two.subdir && one.subdir !== UNCLASSIFIED_GROUP &&
+        one.confidenceTier !== 'low' && two.confidenceTier !== 'low'
+      for (const index of members) {
+        const entry = pending[index]!
+        const accepted = agreement && await accept(entry.file, {
+          subdir: one.subdir, topic: one.subdir, keywords: [], snippet: entry.snippet, confidenceTier: 'medium',
+          reason: '本地语义分组，两份代表文件分类一致，请复核',
+        })
+        if (accepted) processed += 1
+        else remaining.push(entry)
+      }
     }
     if (held.size > 0) onProgress?.(Math.min(cacheHits + processed, ambiguous.length), ambiguous.length)
     await runBatches(remaining)
