@@ -156,12 +156,32 @@ describe('歧义判定：analyzeRuleMatches', () => {
     assert.deepEqual(analysis.ambiguityReasons, ['unmatched'])
   })
 
-  it('用 ISBN 和出版信息识别书籍，章节标题单独出现仍不足以分类', () => {
-    const chapter = file('第五节 近代转型.pdf')
-    assert.equal(analyzeRuleMatches(chapter, '第五节 近代转型').isAmbiguous, true)
+  it('文件名无章节或分册标记时，仍可用 ISBN 和出版信息识别书籍', () => {
+    const chapter = file('近代转型.pdf')
+    assert.equal(analyzeRuleMatches(chapter, '第三章 近代转型，上册').isAmbiguous, true)
     const book = analyzeRuleMatches(chapter, '作者 王明　历史出版社　ISBN 9781234567890')
     assert.equal(book.classification.subdir, '书籍')
     assert.equal(book.isAmbiguous, false)
+  })
+
+  for (const [name, keyword] of [
+    ['第一节 文明图景.pdf', '第一节'], ['第五节 近代转型.pdf', '第五节'],
+    ['第12章 盐业沿革.pdf', '第12章'], ['上册 数学分析.pdf', '上册'],
+  ] as const) {
+    it(`章节书籍：${name} 命中文件名证据 ${keyword}`, () => {
+      const result = analyzeRuleMatches(file(name))
+      assert.equal(result.classification.subdir, '书籍')
+      assert.equal(result.classification.confidenceTier, 'medium')
+      assert.deepEqual(result.matchedKeywords, [keyword])
+      assert.deepEqual(result.classification.keywords, [keyword])
+      assert.equal(result.isAmbiguous, false)
+    })
+  }
+
+  it('章节书籍：正文或文件名中段的章节编号均不触发书籍规则', () => {
+    const result = analyzeRuleMatches(file('提纲 第三章.pdf'), '第三章 相关读物选自下册。')
+    assert.ok(!result.matchedSubdirs.includes('书籍'))
+    assert.equal(result.isAmbiguous, true)
   })
 
   it('正文提及特定用途时不套用文件名规则，文件名有多个用途时仍送复核', () => {

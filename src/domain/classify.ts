@@ -36,7 +36,7 @@ export interface ModelAdapter {
 export type RuleSource = 'common' | 'corpus' | 'mixed'
 
 interface Rule {
-  keyword: string | string[]
+  keyword: string | string[] | RegExp
   subdir: string
   /** 与文档类扩展名同时命中时提升为 high。 */
   documentOnly: boolean
@@ -76,12 +76,15 @@ const RULES: Rule[] = [
   { keyword: '评价标准', subdir: '教学管理', documentOnly: true, fileNameOnly: true, source: 'common' },
   { keyword: '评分细则', subdir: '教学管理', documentOnly: true, fileNameOnly: true, source: 'common' },
   { keyword: '课程表', subdir: '教学管理', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: /^第[一二三四五六七八九十百零〇\d]+[节章讲卷篇]/u, subdir: '书籍', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'common' },
+  { keyword: /^第\d+[节章讲卷篇]/u, subdir: '书籍', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'common' },
+  { keyword: ['上册', '下册', '中册', '卷一', '卷二', '全集', '文集'], subdir: '书籍',
+    documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'common' },
 ]
 
 const UNCLASSIFIED = '未归类'
 export const CLASSIFICATION_SUBDIRS: ReadonlySet<string> = new Set([
   ...RULES.map((rule) => rule.subdir),
-  '书籍',
   UNCLASSIFIED,
 ])
 
@@ -127,8 +130,10 @@ function judge(file: ScannedFile, snippet: string, snippetNote: string | null): 
 }
 
 function matchKeyword(keyword: Rule['keyword'], text: string): string | undefined {
-  if (typeof keyword !== 'string') return keyword.find((term) => text.includes(term))
-  return text.includes(keyword) ? keyword : undefined
+  if (typeof keyword === 'string') return text.includes(keyword) ? keyword : undefined
+  if (Array.isArray(keyword)) return keyword.find((term) => text.includes(term))
+  if (!keyword.unicode) throw new TypeError('正则分类规则必须使用 u 标志')
+  return text.match(keyword)?.[0]
 }
 
 function matchRules(file: ScannedFile, snippet: string, snippetNote: string | null): RuleMatchAnalysis {
@@ -144,12 +149,14 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   const matched: MatchedRule[] = []
   for (const rule of RULES) {
     if (rule.fileNameOnly && rule.documentOnly && !isDocument) continue
-    const grouped = typeof rule.keyword !== 'string'
+    const grouped = Array.isArray(rule.keyword)
     const inName = matchKeyword(rule.keyword, rule.keyword === '报告' ? nameWithoutExperimentReport : loweredName)
-    const inSnippet = (!rule.fileNameOnly || grouped) &&
+    const inSnippet = (!rule.fileNameOnly || grouped && rule.subdir !== '书籍') &&
       matchKeyword(rule.keyword, rule.keyword === '报告' ? snippetWithoutExperimentReport : loweredSnippet)
     const keyword = inName || inSnippet
     if (!keyword) continue
+    // 章节和分册标记是书籍的兜底线索。已有明确用途的标题（如「第8章复习题」）沿用其用途。
+    if (rule.subdir === '书籍' && matched.some((entry) => entry.supportsPurpose && entry.rule.subdir !== '书籍')) continue
 
     const tier: ConfidenceTier = rule.fileNameOnly
       ? 'medium'
@@ -161,12 +168,12 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
         ? 'high'
         : 'medium'
     const source = inName ? (inSnippet === keyword ? '文件名与正文' : '文件名') : '正文'
-    const supportsPurpose = Boolean(inName && (grouped || !rule.weakEvidence || title.endsWith(rule.subdir)))
+    const supportsPurpose = Boolean(inName && (grouped || rule.keyword instanceof RegExp || !rule.weakEvidence || title.endsWith(rule.subdir)))
     matched.push({ rule, keyword, tier, source, supportsPurpose })
   }
 
   const matchedSubdirs = [...new Set(matched.map((entry) => entry.rule.subdir))]
-  const matchedKeywords = matched.map(({ keyword }) => keyword)
+  const matchedKeywords = [...new Set(matched.map(({ keyword }) => keyword))]
   const bodyMatches = matched.filter(({ source }) => source !== '文件名')
   const bodyKeywords = [...new Set(bodyMatches.map(({ keyword }) => keyword))]
   const literalBody = bodyMatches.filter(({ rule }) => typeof rule.keyword === 'string')
