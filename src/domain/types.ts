@@ -346,6 +346,7 @@ export interface SearchInput {
   query: string
   scope: SearchScope
   limit?: number
+  strategy?: 'keyword' | 'localModel'
 }
 
 export interface SearchItem {

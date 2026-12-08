@@ -5,7 +5,7 @@ import { ModelRequestError, OpenAIClient, type ModelConfig } from './model.ts'
 import { ScanAbortError } from './scan.ts'
 
 export type ClassificationClient = Pick<OpenAIClient, 'test' | 'classify' | 'listModels'> &
-  Partial<Pick<OpenAIClient, 'embedTexts' | 'groupCategories'>>
+  Partial<Pick<OpenAIClient, 'embedTexts' | 'groupCategories' | 'analyzeSearch'>>
 
 type ModelResolution =
   | { config: Pick<ModelConfig, 'baseUrl' | 'model'>; apiKey: string }
@@ -24,6 +24,7 @@ export class ModelSupervisor implements ClassificationClient {
   private readonly injected?: ClassificationClient
   readonly embedTexts?: NonNullable<ClassificationClient['embedTexts']>
   readonly groupCategories?: NonNullable<ClassificationClient['groupCategories']>
+  readonly analyzeSearch?: NonNullable<ClassificationClient['analyzeSearch']>
 
   constructor(
     resolve: () => ModelResolution,
@@ -36,6 +37,9 @@ export class ModelSupervisor implements ClassificationClient {
     }
     if (!injected || injected.groupCategories) {
       this.groupCategories = (...args) => this.invoke((client) => client.groupCategories!(...args))
+    }
+    if (!injected || injected.analyzeSearch) {
+      this.analyzeSearch = (...args) => this.invoke((client) => client.analyzeSearch!(...args))
     }
   }
 

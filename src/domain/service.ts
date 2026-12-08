@@ -66,6 +66,7 @@ import { proposalEvidenceLog, runWithProposalEvidence } from './proposal-evidenc
 import { NodeFileOps, type FileOps } from './file-ops.ts'
 import type { SnippetResult } from './content.ts'
 import { collectScanSnippets } from './scan-content.ts'
+import { searchFiles } from './search.ts'
 import { runTimedScan, scanTiming, timingEnabled } from './scan-timing.ts'
 import { isTextLike } from '../shared/text-extract.mjs'
 import { Journal } from './journal.ts'
@@ -106,7 +107,6 @@ import type {
   ScopeItem,
   ScannedFile,
   SearchInput,
-  SearchItem,
   SearchResponse,
   Settings,
   SettingsPatch,
@@ -148,21 +148,6 @@ interface ConflictProposalRow {
   abs_path: string
   size: number
   mtime_ms: number
-}
-
-/** 检索索引行。 */
-interface IndexDocRow {
-  id: string
-  root: string
-  path: string
-  name: string
-  file_type: string
-  size: number
-  mtime_ms: number
-  snippet: string
-  tokens: string
-  updated_at: string
-  stale: number
 }
 
 /** 冲突查询的联表行（conflicts ⋈ proposals ⋈ files）。 */
@@ -2490,95 +2475,13 @@ export class TaskService {
 
   /** FR-13 / FR-14：检索（已整理记录或已授权索引目录）。只读，不产生写入。 */
   async search(input: SearchInput): Promise<SearchResponse> {
-    const started = Date.now()
-    const query = String(input.query ?? '').trim()
-    if (query === '') throw new DomainError('E_INVALID_ARGUMENT', '搜索词不能为空')
-    const limit = Math.min(Math.max(input.limit ?? 20, 1), 100)
-    const tokens = tokenizeQuery(query)
-    const scope = input.scope?.type === 'index' ? 'index' : 'records'
-    const candidates: Array<{ item: SearchItem; score: number }> = []
-    let note = '范围：已整理记录'
-
-    if (scope === 'index') {
-      const roots = (input.scope.roots ?? []).map((root) => resolve(root))
-      const where = roots.length > 0 ? `WHERE root IN (${roots.map(() => '?').join(',')})` : ''
-      const rows = this.db
-        .prepare(`SELECT * FROM index_docs ${where} LIMIT 50000`)
-        .all(...(roots as never[])) as unknown as IndexDocRow[]
-      note =
-        rows.length === 0
-          ? '该范围尚未建立索引，不可检索（请先建立索引）'
-          : `范围：索引（${roots.length > 0 ? roots.length : '全部'} 个目录）`
-      for (const row of rows) {
-        const score = scoreText(`${row.name} ${row.path} ${row.tokens} ${row.snippet}`, tokens)
-        if (score <= 0) continue
-        const stale = (await this.ops.statFile(row.path)) === null
-        candidates.push({
-          score,
-          item: {
-            fileId: row.id,
-            name: row.name,
-            path: row.path,
-            snippet: row.snippet,
-            type: row.file_type,
-            size: row.size,
-            modifiedAt: new Date(row.mtime_ms).toISOString(),
-            stale,
-            actions: ['viewTaskHistory'],
-          },
-        })
-      }
-    } else {
-      const rows = this.db
-        .prepare(
-          `SELECT f.id AS id, f.abs_path AS path, f.size AS size, f.mtime_ms AS mtime, f.file_type AS file_type,
-                  p.snippet AS snippet, p.keywords AS keywords, p.reason AS reason
-           FROM files f LEFT JOIN proposals p ON p.file_id = f.id
-           LIMIT 50000`,
-        )
-        .all() as unknown as Array<{
-        id: string
-        path: string
-        size: number
-        mtime: number
-        file_type: string
-        snippet: string | null
-        keywords: string | null
-        reason: string | null
-      }>
-      for (const row of rows) {
-        const name = basename(row.path)
-        const score = scoreText(
-          `${name} ${row.path} ${row.keywords ?? ''} ${row.snippet ?? ''} ${row.reason ?? ''}`,
-          tokens,
-        )
-        if (score <= 0) continue
-        const stale = (await this.ops.statFile(row.path)) === null
-        candidates.push({
-          score,
-          item: {
-            fileId: row.id,
-            name,
-            path: row.path,
-            snippet: row.snippet || row.reason || '',
-            type: row.file_type,
-            size: row.size,
-            modifiedAt: new Date(row.mtime).toISOString(),
-            stale,
-            actions: ['viewTaskHistory'],
-          },
-        })
-      }
-    }
-
-    candidates.sort((a, b) => b.score - a.score)
-    const items = candidates.slice(0, limit).map((candidate) => candidate.item)
-    return {
-      items,
-      tookMs: Date.now() - started,
-      staleCount: items.filter((item) => item.stale).length,
-      note,
-    }
+    return searchFiles(this.db, this.ops, input, async (query) => {
+      const config = this.storedModelConfig()
+      if (!this.modelEnabled(config)) return
+      const apiKey = this.effectiveApiKey(config)
+      if (apiKey === null) return
+      return this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey }).analyzeSearch?.(query)
+    })
   }
 
   /**
@@ -3092,32 +2995,6 @@ function isTextDocument(name: string): boolean {
 
 function normalizeSnippet(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 400)
-}
-
-/** 查询分词：英文按空白/标点切词，中文补 2-gram，避免整句匹配不到。 */
-function tokenizeQuery(text: string): string[] {
-  const lowered = text.toLowerCase()
-  const tokens = new Set<string>()
-  for (const part of lowered.split(/[\s,，。;；:：/\\|()（）[\]【】"'“”]+/)) {
-    if (!part) continue
-    if (/[\u4e00-\u9fff]/.test(part)) {
-      if (part.length <= 2) tokens.add(part)
-      for (let index = 0; index + 2 <= part.length; index += 1) tokens.add(part.slice(index, index + 2))
-    } else if (part.length >= 2) {
-      tokens.add(part)
-    }
-  }
-  if (tokens.size === 0) tokens.add(lowered)
-  return [...tokens].slice(0, 20)
-}
-
-function scoreText(text: string, tokens: string[]): number {
-  const haystack = text.toLowerCase()
-  let score = 0
-  for (const token of tokens) {
-    if (haystack.includes(token)) score += 1
-  }
-  return score
 }
 
 function mapConflictRow(row: ConflictJoinRow): ConflictItem {

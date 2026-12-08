@@ -1890,11 +1890,14 @@ async function addIndexRoot() {
   }
 }
 
-async function runSearch() {
+let searchSequence = 0
+
+async function runSearch(strategy = 'keyword') {
   const query = $('search-input').value.trim()
   if (!query) return setStatus('请输入搜索词')
   const host = $('search-result')
-  host.replaceChildren(el('div', 'empty', '搜索中…'))
+  const sequence = ++searchSequence
+  host.replaceChildren(el('div', 'empty', strategy === 'localModel' ? '本地模型正在解析查询…' : '搜索中…'))
   const scope = currentScope()
   try {
     const result = await invoke('POST /v1/search', {
@@ -1904,10 +1907,11 @@ async function runSearch() {
           ? { type: 'index', roots: (state.indexes ?? []).map((item) => item.roots[0]) }
           : { type: 'records' },
       limit: 50,
+      strategy,
     })
-    renderSearchResults(result, query)
+    if (sequence === searchSequence) renderSearchResults(result, query)
   } catch (error) {
-    host.replaceChildren(el('div', 'empty', `搜索失败：${error.message}`))
+    if (sequence === searchSequence) host.replaceChildren(el('div', 'empty', `搜索失败：${error.message}`))
   }
 }
 
@@ -2084,7 +2088,8 @@ $('record-item-tabs').addEventListener('click', (event) => {
   renderRecordDetail()
 })
 
-$('search-btn').addEventListener('click', runSearch)
+$('search-btn').addEventListener('click', () => void runSearch())
+$('smart-search-btn').addEventListener('click', () => void runSearch('localModel'))
 $('search-input').addEventListener('keydown', (event) => {
   if (event.key === 'Enter') void runSearch()
 })

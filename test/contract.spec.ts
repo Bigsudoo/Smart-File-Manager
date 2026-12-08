@@ -80,6 +80,13 @@ describe('契约一致性（OAS ↔ 路由 ↔ 通道）', () => {
     assert.ok(ids.includes('resolveConflict'))
   })
 
+  it('查找策略是可选字段，已有调用默认使用关键词（FR-13）', async () => {
+    const text = await readFile(new URL('../api/oas.yaml', import.meta.url), 'utf8')
+    const block = text.slice(text.indexOf('    SearchRequest:'), text.indexOf('    SearchItem:'))
+    assert.match(block, /required: \[query, scope\]/)
+    assert.match(block, /strategy:\s+type: string\s+enum: \[keyword, localModel\]\s+default: keyword/)
+  })
+
   it('Health schema 暴露真实模型状态字段（防契约漂移）', async () => {
     const text = await readFile(new URL('../api/oas.yaml', import.meta.url), 'utf8')
     const start = text.indexOf('    Health:')

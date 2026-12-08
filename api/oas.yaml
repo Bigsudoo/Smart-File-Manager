@@ -794,9 +794,11 @@ paths:
     post:
       tags: [search]
       operationId: search
-      summary: 语义检索（FR-13、FR-14）
+      summary: 查找文件（FR-13、FR-14）
       description: |
         检索范围只能是已整理记录或已建立索引的授权目录；未索引目录不可检索（FR-13）。
+        默认执行关键词检索。选择 localModel 时，由已配置的回环模型解析查询意图，应用在本地匹配并排序。
+        本地模型不可用或意图无效时回退关键词检索，并在 note 说明。
         结果必须包含匹配片段，供用户核验（FR-14）。本接口不产生任何写入。
       requestBody:
         required: true
@@ -1855,6 +1857,11 @@ components:
           minimum: 1
           maximum: 100
           default: 20
+        strategy:
+          type: string
+          enum: [keyword, localModel]
+          default: keyword
+          description: 搜索方式，localModel 使用本地模型解析查询意图
 
     SearchItem:
       type: object
@@ -1898,7 +1905,7 @@ components:
           type: integer
         note:
           type: string
-          description: 范围说明（如未索引目录不可检索）
+          description: 检索范围及模式说明，包括未建立索引或本地模型降级等情况
 
     Settings:
       type: object

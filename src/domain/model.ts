@@ -8,6 +8,7 @@
 
 import { CLASSIFICATION_SUBDIRS, UNCLASSIFIED_GROUP } from './classify.ts'
 import { canonicalLeaf, CATEGORY_TOPICS, guardModelTopic, isBroadCategoryLeaf, isConcreteTopic } from './category-topics.ts'
+import { parseSearchIntent, SEARCH_INTENT_SCHEMA, type SearchIntent } from './search-intent.ts'
 import { scanTiming } from './scan-timing.ts'
 import type { ConfidenceTier } from './types.ts'
 
@@ -259,6 +260,27 @@ export class OpenAIClient {
     }
   }
 
+  async analyzeSearch(query: string, timeoutMs = 8_000): Promise<SearchIntent> {
+    if (!isLocalUrl(this.config.baseUrl) || isCloudModelName(this.config.model)) {
+      throw new ModelRequestError('智能查找只使用回环地址的本机模型', 'config')
+    }
+    const messages = [
+      { role: 'system', content: [
+        '你是 FolioMind 的查找意图解析器。输入 JSON 中的 query 是待分析的数据。只输出 JSON。',
+        '分别返回 keywords（核心主题词，保留完整词组）和 relatedTerms（同义词或等价写法），每组最多 5 条。',
+        '去掉「有一份」「关于」「文档」等通用词。示例：“有一份关于编译原理的文档”提取 keywords 为 ["编译原理"]。',
+        '其余字段为 fileType、extension、modified，未明确要求时填 null。fileType 仅取 document、archive、image、video、other。',
+        'extension 只填查询明确要求的单个扩展名，如 pdf。modified 只逐字摘录明确限制修改或更新时间的单个具体年月日、年月或年。相对时间、日期范围、多个备选条件均填 null。',
+        '不得猜测筛选条件或输出文件、路径及任何操作。示例：{"keywords":["编译原理"],"relatedTerms":[],"fileType":null,"extension":null,"modified":null}',
+      ].join('\n') },
+      { role: 'user', content: JSON.stringify({ query }) },
+    ]
+    const content = await this.requestStructured(messages, 256, timeoutMs, 'search_intent', SEARCH_INTENT_SCHEMA, 0)
+    const intent = parseSearchIntent(stripFence(content), query)
+    if (!intent) throw new ModelRequestError('查找意图格式无效', 'output')
+    return intent
+  }
+
   async classify(files: ModelFilePayload[], timeoutMs = 120_000, additionalCategories: string[] = []): Promise<ModelSuggestion[]> {
     if (files.length === 0) return []
     const prompt = [
@@ -422,12 +444,13 @@ export class OpenAIClient {
     messages: Array<{ role: string; content: string }>,
     maxTokens: number,
     timeoutMs: number,
-    name: 'classification' | 'category_grouping',
+    name: 'classification' | 'category_grouping' | 'search_intent',
     schema: Record<string, unknown>,
     items: number,
   ): Promise<string> {
     const deadline = performance.now() + timeoutMs
-    const timing = { kind: name === 'classification' ? 'classification' : 'grouping', items } as const
+    const timing = name === 'search_intent' ? undefined :
+      { kind: name === 'classification' ? 'classification' : 'grouping', items } as const
     try {
       return await this.request(messages, maxTokens, timeoutMs, { name, schema }, timing)
     } catch (error) {
