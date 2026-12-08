@@ -7,7 +7,7 @@
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { modelCategoryEvidenceText, reviewModelLeaf } from '../src/domain/category-confidence.ts'
+import { correctModelTopic, modelCategoryEvidenceText, reviewModelLeaf } from '../src/domain/category-confidence.ts'
 import { canonicalLeaf, isBroadCategoryLeaf, LEAF_EVIDENCE } from '../src/domain/category-topics.ts'
 import { CLASSIFICATION_SUBDIRS, RuleBasedAdapter, UNCLASSIFIED_GROUP, analyzeRuleMatches } from '../src/domain/classify.ts'
 import type { FileType, ScannedFile } from '../src/domain/types.ts'
@@ -29,18 +29,18 @@ describe('文件名与模型理由的小类证据（FR-06）', () => {
     }
     const banned = new Set(['记录', '文件', '材料', '文档', '管理'])
     for (const terms of LEAF_EVIDENCE.values()) assert.ok(terms.every((term) => !banned.has(term)))
-    assert.equal(reviewModelLeaf('文档.txt', '技术文档', '整理文档')?.kind, 'placement')
-    assert.equal(reviewModelLeaf('资料.txt', '考试资料', '整理资料')?.kind, 'placement')
+    assert.equal(reviewModelLeaf('文档.txt', '技术文档', '整理文档')?.confidenceTier, 'low')
+    assert.equal(reviewModelLeaf('资料.txt', '考试资料', '整理资料')?.confidenceTier, 'low')
   })
 
   it('A：大类误填走大类修正，有唯一标题用途时补全小类', () => {
-    assert.deepEqual(reviewModelLeaf('申请材料-共享工作室使用申请.docx', '申请与证明', '模型建议：记录工作室使用申请'), {
-      kind: 'placement', topic: '申请与证明', leaf: '申请材料', confidenceTier: 'medium',
-      note: '模型把小类填成了大类名，已按大类处理',
+    assert.deepEqual(correctModelTopic('申请材料-共享工作室使用申请.docx', '申请与证明'), {
+      topic: '申请与证明', leaf: '申请材料',
     })
-    assert.equal(reviewModelLeaf('交接.txt', '文书档案', '整理交接内容')?.kind, 'placement')
+    assert.deepEqual(correctModelTopic('交接.txt', '文书档案'), { topic: '文书档案', leaf: null })
+    assert.equal(correctModelTopic('一层大厅周五起.md', '通知公告'), undefined)
+    assert.equal(reviewModelLeaf('交接.txt', '文书档案', '整理交接内容'), undefined)
     assert.equal(reviewModelLeaf('交接.txt', '未归类', '用途不明'), undefined)
-    assert.equal(reviewModelLeaf('一层大厅周五起.md', '通知公告', '暂停窗口办理通知')?.kind, 'supported')
   })
 
   it('B：证据文本去掉扩展名和包装前缀，保留文件名与理由之间的换行', () => {
@@ -55,39 +55,43 @@ describe('文件名与模型理由的小类证据（FR-06）', () => {
     ['北区门口12月起.txt', '增设访客核验台通知'], ['南广场11月18日.txt', '地面清洗通知'],
   ] as const) {
     it(`B：保留「${name}」对应的通知公告并记录「通知」`, () => {
-      assert.equal(reviewModelLeaf(name, '通知公告', reason)?.kind, 'supported')
       assert.deepEqual(reviewModelLeaf(name, '通知公告', reason), {
-        kind: 'supported', evidenceWord: '通知', aliasTier: undefined,
+        reasonSuffix: '（依据：通知）',
       })
     })
   }
 
   it('B：理由能支持物品管理，英文和数字只接受整词命中', () => {
     assert.deepEqual(reviewModelLeaf('三楼靠窗小室.md', '物品管理', '物品管理与交接'), {
-      kind: 'supported', evidenceWord: '物品', aliasTier: undefined,
+      reasonSuffix: '（依据：物品）',
     })
-    assert.equal(reviewModelLeaf('API部署.txt', 'API手册', '接口说明')?.kind, 'supported')
-    assert.equal(reviewModelLeaf('CAPITAL.txt', 'API手册', '接口说明')?.kind, 'placement')
-    assert.equal(reviewModelLeaf('ISO-9001.txt', 'ISO 9001', '标准参考')?.kind, 'supported')
-    assert.equal(reviewModelLeaf('190010.txt', '9001', '标准参考')?.kind, 'placement')
+    assert.equal(reviewModelLeaf('API部署.txt', 'API手册', '接口说明')?.reasonSuffix, '（依据：api）')
+    assert.equal(reviewModelLeaf('CAPITAL.txt', 'API手册', '接口说明')?.confidenceTier, 'low')
+    assert.equal(reviewModelLeaf('ISO-9001.txt', 'ISO 9001', '标准参考')?.reasonSuffix, '（依据：iso）')
+    assert.equal(reviewModelLeaf('190010.txt', '9001', '标准参考')?.confidenceTier, 'low')
   })
 
   it('B：专项汇总和容器启动顺序用类目词表确认小类', () => {
     assert.deepEqual(reviewModelLeaf('专项汇总.pdf', '实验报告', '模型建议：恒温箱重复性'), {
-      kind: 'supported', evidenceWord: '重复性', aliasTier: undefined,
+      reasonSuffix: '（依据：重复性）',
     })
     assert.deepEqual(reviewModelLeaf('容器启动顺序.md', '技术文档', '模型建议：容器启动顺序'), {
-      kind: 'supported', evidenceWord: '容器启动', aliasTier: undefined,
+      reasonSuffix: '（依据：容器启动）',
     })
   })
 
-  it('C：场馆往返缺乏考试片段，预设小类进入其他资料并标低档', () => {
-    assert.deepEqual(reviewModelLeaf('场馆往返.txt', '考试资料', '交通费用记录'), {
-      kind: 'placement', topic: '其他资料', leaf: '考试资料', confidenceTier: 'low',
-      note: '小类名缺少可核验证据，已放入其他资料待复核',
+  it('小类证据不足只降档，有证据保留原档，两者都保持原落位', () => {
+    const input = {
+      subdir: '考试资料', topic: '教学相关', targetPath: 'D:\\课程资料\\教学相关\\考试资料\\场馆往返.txt',
+      confidenceTier: 'medium',
+    }
+    assert.deepEqual({ ...input, ...reviewModelLeaf('场馆往返.txt', input.subdir, '交通费用记录') }, {
+      ...input, confidenceTier: 'low', reasonSuffix: '；小类名缺少可核验证据，建议复核（不影响落位）',
     })
-    assert.equal(reviewModelLeaf('周四行程.txt', '站点规划', '往返交通')?.kind, 'placement')
-    assert.equal(reviewModelLeaf('考试须知.txt', '考试资料', '相关事项')?.kind, 'supported')
+    assert.deepEqual({ ...input, ...reviewModelLeaf('考试须知.txt', input.subdir, '相关事项') }, {
+      ...input, reasonSuffix: '（依据：考试）',
+    })
+    assert.equal(reviewModelLeaf('周四行程.txt', '站点规划', '往返交通')?.confidenceTier, 'low')
   })
 
   it('E：申请先归一为申请材料并核验理由，其他两字泛词仍受原判定', () => {
@@ -95,9 +99,9 @@ describe('文件名与模型理由的小类证据（FR-06）', () => {
     assert.equal(isBroadCategoryLeaf(canonicalLeaf('申请')), false)
     assert.equal(isBroadCategoryLeaf(canonicalLeaf('记录')), true)
     assert.deepEqual(reviewModelLeaf('申请材料-共享工作室使用申请.xlsx', '申请', '记录工作室使用申请'), {
-      kind: 'supported', evidenceWord: '申请', aliasTier: 'medium',
+      reasonSuffix: '（依据：申请）',
     })
-    assert.equal(reviewModelLeaf('周四行程.txt', '申请', '往返交通')?.kind, 'placement')
+    assert.equal(reviewModelLeaf('周四行程.txt', '申请', '往返交通')?.confidenceTier, 'low')
   })
 })
 

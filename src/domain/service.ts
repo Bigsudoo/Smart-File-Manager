@@ -19,7 +19,7 @@ import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
-import { categoryPlacementReason, confirmedHighKeywords, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, reviewModelLeaf, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
+import { categoryPlacementReason, confirmedHighKeywords, correctModelTopic, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, reviewModelLeaf, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
 import type { ConfirmedLeafCache } from './category-memory.ts'
 import { placeCategory, resolveLocalTopic, type CategoryPlacement, type CategoryPlacementInput } from './category-placement.ts'
 import { deriveCategoryRoots, pickScopeRoot } from './category-roots.ts'
@@ -748,8 +748,8 @@ export class TaskService {
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
       const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(canonicalLeaf(candidate.subdir))
       let finalDir = classification.modelReviewDirectory ?? placement?.targetDir ?? join(scopeRoot, broadLeaf ? UNCLASSIFIED_GROUP : leaf)
-      let finalTier: ConfidenceTier = broadLeaf ? 'low' : highKeywords ? 'high' : placement?.reusedLeaf || placement?.topicSource === 'dominant' ? 'medium' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
-        : (placement && (placement.topicSource !== 'mapped' || categoryTree?.modelGrouping) || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier
+      let finalTier: ConfidenceTier = classification.modelLeafReviewTier ?? (broadLeaf ? 'low' : highKeywords ? 'high' : placement?.reusedLeaf || placement?.topicSource === 'dominant' ? 'medium' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
+        : (placement && (placement.topicSource !== 'mapped' || categoryTree?.modelGrouping) || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier)
       let topic = placement?.topic ??
         (broadLeaf && !classification.modelReviewDirectory ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))
       let reason = broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
@@ -1952,8 +1952,7 @@ export class TaskService {
       const root = pickScopeRoot(file.absPath, scopes)
       const fileName = basename(file.absPath)
       const review = reviewModelLeaf(fileName, category, classification.reason)
-      const redirect = review?.kind === 'placement' ? review : undefined
-      const aliasTier = review?.kind === 'supported' ? review.aliasTier : undefined
+      const redirect = category === UNCLASSIFIED_GROUP ? undefined : correctModelTopic(fileName, category)
       const modelReviewDirectory = redirect
         ? await chooseCategoryDirectory(root, redirect.topic, redirect.leaf, false, checkDirectory)
         : undefined
@@ -1961,6 +1960,7 @@ export class TaskService {
       const categoryKey = process.platform === 'win32' ? category.toLowerCase() : category
       const subdir = additionalCategories.get(categoryKey) ?? category
       const leaf = canonicalLeaf(subdir)
+      const aliasTier = leaf !== subdir && leaf === '申请材料' ? 'medium' : undefined
       const isNew = !CLASSIFICATION_SUBDIRS.has(leaf)
       if (!redirect && !CLASSIFICATION_SUBDIRS.has(subdir)) additionalCategories.set(categoryKey, subdir)
       const pdfWithoutText = classification.snippet === '' && extname(file.absPath).toLowerCase() === '.pdf'
@@ -1970,14 +1970,15 @@ export class TaskService {
         topic: redirect?.topic ?? (isNew ? subdir : classification.topic),
         keywords: verifiedCategoryKeywords(fileName, classification.snippet, classification.keywords),
         modelReviewDirectory,
+        modelLeafReviewTier: review?.confidenceTier,
         modelHighCandidate: !redirect && !aliasTier && classification.confidenceTier === 'high' && !weakPurpose.has(file.absPath),
-        confidenceTier: redirect?.confidenceTier ?? aliasTier ??
+        confidenceTier: redirect ? 'medium' : aliasTier ??
           (subdir === UNCLASSIFIED_GROUP || pdfWithoutText ? 'low'
           : (isNew || weakPurpose.has(file.absPath)) && classification.confidenceTier === 'high'
             ? 'medium' : classification.confidenceTier),
-        reason: redirect ? `${classification.reason}；${redirect.note}`
+        reason: redirect ? `${classification.reason}；模型把小类填成了大类名，已按大类处理`
           : modelCategoryReason(classification.reason, isNew, leaf !== subdir) +
-            (review?.kind === 'supported' ? `（依据：${review.evidenceWord}）` : ''),
+            (review?.reasonSuffix ?? ''),
       }
       result.set(file.absPath, accepted)
       return accepted

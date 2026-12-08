@@ -1,7 +1,7 @@
 import { basename, dirname } from 'node:path'
-import { canonicalLeaf, isBroadCategoryLeaf, isCategoryTopic, isConcreteTopic, LEAF_EVIDENCE, LEAF_TOPICS, OTHER_TOPIC } from './category-topics.ts'
+import { canonicalLeaf, isCategoryTopic, isConcreteTopic, LEAF_EVIDENCE, LEAF_TOPICS } from './category-topics.ts'
 import type { CategoryPlacement } from './category-placement.ts'
-import { analyzeRuleMatches, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
+import { analyzeRuleMatches, type Classification } from './classify.ts'
 import type { Database } from './db.ts'
 import { foldPath } from './paths.ts'
 import type { ScannedFile } from './types.ts'
@@ -56,8 +56,10 @@ export function modelCategoryEvidenceText(fileName: string, reason: string): str
   return `${title}\n${explanation}`.normalize('NFKC').toLowerCase()
 }
 
-type ModelLeafReview = { kind: 'supported'; evidenceWord: string; aliasTier?: 'medium' }
-  | { kind: 'placement'; topic: string; leaf: string | null; confidenceTier: 'medium' | 'low'; note: string }
+interface ModelLeafReview {
+  confidenceTier?: 'low'
+  reasonSuffix: string
+}
 
 function findLeafFragment(leaf: string, evidence: string): string | undefined {
   const words = new Set(evidence.match(/[\p{Script=Latin}\p{N}]+/gu))
@@ -89,11 +91,17 @@ function findLeafEvidence(leaf: string, originalLeaf: string, evidence: string):
   })
 }
 
+export function correctModelTopic(fileName: string, category: string): { topic: string; leaf: string | null } | undefined {
+  if (!isCategoryTopic(category)) return
+  const title = modelCategoryEvidenceText(fileName, '')
+  const matches = [...LEAF_TOPICS].filter(([leaf, topic]) => topic === category && title.includes(leaf))
+  return { topic: category, leaf: matches.length === 1 ? matches[0]![0] : null }
+}
+
 /**
- * FR-06：v1 在正文找完整类目名，误伤 62 条，未归类从 4 增至 70。
- * v2 接受内容关键词，「车费」能概括内容，却不能说明文件是考试资料。
- * v3 在文件名与理由找类目片段，无法识别「试验」与「实验」「说明」与「文档」。
- * 判据 C 触发 34 条，其他资料由 11 增至 49。中文用途需要核对与类目强相关的表达。
+ * FR-06：四轮实测中，v1 误伤 62 条，v2 漏判场馆往返，v3 有 34 条被转入复核，
+ * v4 补词后其他资料仍从回退基线的 10 条增至 29 条。字面证据不足以否定语义分类。
+ * 保留证据判据，缺证据只标低档供用户复核，沿用原有的分类和落位流程。
  *
  * 场馆往返.txt 的理由「交通费用记录」没有考试、试卷等证据，考试资料降档。
  * 一层大厅周五起.md 的理由「暂停窗口办理通知」命中「通知」，保留通知公告。
@@ -101,29 +109,14 @@ function findLeafEvidence(leaf: string, originalLeaf: string, evidence: string):
  * 容器启动顺序.md 的文件名和理由命中「容器启动」，保留技术文档。
  */
 export function reviewModelLeaf(fileName: string, category: string, reason: string): ModelLeafReview | undefined {
-  // 模型显式返回「未归类」表示它没有给出分类。
-  if (!category || category === UNCLASSIFIED_GROUP) return
-  if (isCategoryTopic(category)) {
-    const title = modelCategoryEvidenceText(fileName, '')
-    const matches = [...LEAF_TOPICS].filter(([leaf, topic]) => topic === category && title.includes(leaf))
-    return {
-      kind: 'placement', topic: category, leaf: matches.length === 1 ? matches[0]![0] : null,
-      confidenceTier: 'medium', note: '模型把小类填成了大类名，已按大类处理',
-    }
-  }
+  if (!category || isCategoryTopic(category)) return
 
   const leaf = canonicalLeaf(category)
-  const isApplicationAlias = category !== leaf && leaf === '申请材料'
-  const sourceLeaf = isApplicationAlias ? leaf : category
+  const sourceLeaf = category !== leaf && leaf === '申请材料' ? leaf : category
   const evidenceWord = findLeafEvidence(leaf, sourceLeaf, modelCategoryEvidenceText(fileName, reason))
-  if (evidenceWord) {
-    const aliasTier = isApplicationAlias ? 'medium' : undefined
-    return { kind: 'supported', evidenceWord, aliasTier }
-  }
-  return {
-    kind: 'placement', topic: OTHER_TOPIC, leaf: isBroadCategoryLeaf(leaf) ? null : sourceLeaf,
-    confidenceTier: 'low', note: '小类名缺少可核验证据，已放入其他资料待复核',
-  }
+  return evidenceWord
+    ? { reasonSuffix: `（依据：${evidenceWord}）` }
+    : { confidenceTier: 'low', reasonSuffix: '；小类名缺少可核验证据，建议复核（不影响落位）' }
 }
 
 function readConfirmedKeywords(db: Database, taskId: string, root: string): ConfirmedKeywords {

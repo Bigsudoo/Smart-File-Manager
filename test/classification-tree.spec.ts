@@ -440,16 +440,16 @@ describe('使用小类映射确定大类（FR-06）', () => {
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       const [proposal] = service.listProposals(task.id).items
       assert.ok(proposal)
-      assert.equal(proposal.targetPath, join(scanRoot, '其他资料', '考试资料', name))
-      assert.equal(proposal.topic, '其他资料')
+      assert.equal(proposal.targetPath, join(scanRoot, '教学相关', '考试资料', name))
+      assert.equal(proposal.topic, '教学相关')
       assert.equal(proposal.confidenceTier, 'low')
       assert.deepEqual(proposal.keywords, ['场馆往返', '车费', '考试资料'])
-      assert.match(proposal.reason, /小类名缺少可核验证据，已放入其他资料待复核/)
+      assert.match(proposal.reason, /小类名缺少可核验证据，建议复核（不影响落位）/)
     }
     assert.equal(calls.length, 1)
   })
 
-  it('已有路径校验仍会拦截排除项中的复核小类', async () => {
+  it('缺少证据时沿用大类映射，排除旧兜底目录也不改变落点', async () => {
     const name = '场馆往返.txt'
     await touch(scanRoot, name, '场馆往返车费与签到表。')
     const service = createService(async () => [], [], () => '考试资料', [], () => '交通费用记录')
@@ -457,10 +457,28 @@ describe('使用小类映射确定大类（FR-06）', () => {
     const task = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [join(other, '考试资料')] } })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const [proposal] = service.listProposals(task.id).items
-    assert.equal(proposal?.targetPath, join(other, name))
+    assert.equal(proposal?.targetPath, join(scanRoot, '教学相关', '考试资料', name))
     assert.equal(proposal?.confidenceTier, 'low')
     assert.equal(existsSync(other), false)
   })
+
+  for (const [name, reason] of [
+    ['杯壁的三组数.txt', '比较杯壁包裹材料对散热的影响'],
+    ['浮球的两次变化.txt', '水中加盐对浮球位置的影响'],
+    ['瓶口过水.md', '不同砂子的过水速度'],
+    ['酵母半小时.md', '温度对产气速度的影响'],
+  ] as const) {
+    it(`「${name}」缺少用途证据时仍按实验报告落位`, async () => {
+      await touch(scanRoot, name, reason)
+      const service = createService(async () => [], [], () => '实验报告', [], () => reason)
+      const task = await service.createTask({ rangeRoots: [scanRoot] })
+      assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+      const [proposal] = service.listProposals(task.id).items
+      assert.equal(proposal?.targetPath, join(scanRoot, '学术科研', '实验报告', name))
+      assert.equal(proposal?.confidenceTier, 'low')
+      assert.match(proposal?.reason ?? '', /建议复核（不影响落位）/)
+    })
+  }
 
   for (const [subdir, suffix] of [['申请', '（依据：申请）'], ['申请与证明', '模型把小类填成了大类名，已按大类处理']] as const) {
     it(`文件名有申请材料时，模型给出的「${subdir}」落入申请与证明下的申请材料`, async () => {
