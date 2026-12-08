@@ -281,6 +281,33 @@ describe('扫描复用已确认叶子', () => {
   })
 })
 
+describe('已确认目录的高档判定（D-01）', () => {
+  const content = '本文梳理了相关论文，并比较了文献中的处理方法。'
+
+  it('映射大类且目录已确认时，两个关键词核验通过给 high，复扫不降档', async () => {
+    const service = new TaskService(db, fakePolicy())
+    await touch(scanRoot, '初稿.md', content)
+    const first = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, first.id)).status, 'completed')
+    const initial = service.listProposals(first.id).items
+    assert.equal(initial.length, 1)
+    assert.equal(initial[0]?.targetPath, join(scanRoot, '学术科研', '文献', '初稿.md'))
+    // 规则在正文命中「论文」「文献」两个字面关键词，符合 D-01 的高档条件
+    assert.equal(initial[0]?.confidenceTier, 'high')
+    assert.equal(service.patchProposals(first.id, [{ op: 'confirm', proposalIds: [initial[0]!.id] }]).applied, 1)
+    assert.equal((await service.execute(first.id)).counts.success, 1)
+
+    await touch(scanRoot, '续稿.md', content)
+    const second = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, second.id)).status, 'completed')
+    const followup = service.listProposals(second.id).items.find(({ fileName }) => fileName === '续稿.md')
+    assert.equal(followup?.targetPath, join(scanRoot, '学术科研', '文献', '续稿.md'))
+    assert.equal(followup?.confidenceTier, 'high')
+    assert.match(followup?.reason ?? '', /复用本目录已确认的用途/)
+    assert.match(followup?.reason ?? '', /关键词已核验：论文、文献/)
+  })
+})
+
 describe('按用户指定学习大类（FR-06、BR-04、BR-06）', () => {
   const learnedReason = /沿用你此前指定的分类/
   const newName = '新一期会议纪要.txt'

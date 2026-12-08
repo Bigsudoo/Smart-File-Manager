@@ -724,7 +724,11 @@ export class TaskService {
       const leaf = canonicalLeaf(classification.subdir)
       const placementKey = foldFilesystemPath(resolveTargetPath(scopeRoot, classification))
       const placement = classification.modelReviewDirectory ? undefined : categoryTree?.placements.get(placementKey)
-      const highKeywords = categoryTree && placement?.fallback === 'history' &&
+      // D-01：高档要求「已确认的两级目录 + 两个独立关键词」。复用已确认叶子（reusedLeaf）
+      // 与复用历史大类（fallback === 'history'）都满足前者；若只认后者，映射来的大类
+      // 会在"学到历史之后"反而从高档掉到中档。
+      const highKeywords = categoryTree && placement &&
+          (placement.fallback === 'history' || placement.reusedLeaf) &&
           foldFilesystemPath(placement.targetDir) === foldFilesystemPath(join(scopeRoot, placement.topic, leaf))
         ? confirmedHighKeywords(this.db, categoryTree.confirmedEvidence,
           { taskId, root: scopeRoot, targetDir: placement.targetDir, file, classification: { ...classification, subdir: leaf } })
