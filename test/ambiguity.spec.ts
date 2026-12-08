@@ -98,7 +98,7 @@ describe('歧义闸门：只送歧义子集', () => {
       fileName, subdir: '课件', topic: '课件', keywords: [], confidenceTier: 'high', reason: '课件版式示例',
     })))
     await touch(scanRoot, '课堂实验任务书.txt', '填写小组成员姓名与安排')
-    await touch(scanRoot, '第四节 问题讨论.pdf', '无可解析的 PDF 文字层')
+    await touch(scanRoot, '问题讨论.pdf', '无可解析的 PDF 文字层')
     const service = await newService(rec.factory)
     const taskId = await scanNewTask(service)
     const names = rec.calls.flat().map((file) => file.fileName)
@@ -106,7 +106,7 @@ describe('歧义闸门：只送歧义子集', () => {
     const taskBook = proposalOf(service, taskId, '课堂实验任务书.txt')
     assert.equal(taskBook.confidenceTier, 'medium')
     assert.equal(taskBook.status, 'pending')
-    assert.equal(proposalOf(service, taskId, '第四节 问题讨论.pdf').confidenceTier, 'low')
+    assert.equal(proposalOf(service, taskId, '问题讨论.pdf').confidenceTier, 'low')
   })
 
   it('本地向量分组只请模型判断两份代表，其余保留人工确认', async () => {

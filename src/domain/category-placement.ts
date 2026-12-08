@@ -1,12 +1,12 @@
 import { join } from 'node:path'
 import { lstat } from 'node:fs/promises'
-import { confirmedLeaves, dominantTopicFor, hasConfirmedTopicFor, type ConfirmedLeafCache } from './category-memory.ts'
+import { confirmedLeaves, dominantTopicFor, hasConfirmedTopicFor, userChosenTopics, type ConfirmedLeafCache } from './category-memory.ts'
 import { CATEGORY_TOPICS, chooseCategoryDirectory, FOLDED_PRESET_SUBDIRS, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, LEAF_TOPICS, OTHER_TOPIC } from './category-topics.ts'
 import { UNCLASSIFIED_GROUP } from './classify.ts'
 import type { Database } from './db.ts'
 import { foldPath } from './paths.ts'
 
-type LocalTopicSource = 'dominant' | 'mapped'
+type LocalTopicSource = 'user' | 'dominant' | 'mapped'
 
 export interface CategoryPlacement {
   targetDir: string
@@ -32,6 +32,10 @@ export async function resolveLocalTopic(
 ): Promise<{ topic: string; topicSource: LocalTopicSource } | undefined> {
   if (isBroadCategoryLeaf(leaf)) return
   const { db, taskId, cache, checkDirectory } = options
+  const chosen = db && userChosenTopics(db, taskId, root, leaf, cache)
+  if (chosen && (!checkDirectory || await checkDirectory(join(root, chosen, leaf)))) {
+    return { topic: chosen, topicSource: 'user' }
+  }
   const dominant = db && dominantTopicFor(db, taskId, root, leaf, cache)
   if (dominant && (!checkDirectory || await checkDirectory(join(root, dominant, leaf)))) {
     return { topic: dominant, topicSource: 'dominant' }

@@ -297,7 +297,7 @@ describe('正文参与分类', () => {
     skip: !existsSync(join(process.env.FOLIOMIND_PDFJS_DIR ?? 'D:/tools/folio-pdf-runtime/node_modules/pdfjs-dist', 'legacy/build/pdf.mjs')),
   }, async () => {
     const root = join(dir, 'root')
-    await touch(root, '第五节 近代转型.pdf', makeTextPdf('History Press Publisher. ISBN 9781234567890'))
+    await touch(root, '近代转型.pdf', makeTextPdf('History Press Publisher. ISBN 9781234567890'))
     const task = await service.createTask({ rangeRoots: [root] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const [proposal] = service.listProposals(task.id).items

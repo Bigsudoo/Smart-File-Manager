@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises'
-import { win32 as path } from 'node:path'
+import { resolve, win32 as path } from 'node:path'
 
 const outputRoot = 'D:\\folio_test'
 const samples = []
@@ -428,6 +428,20 @@ function shanghaiStamp(now) {
   }).formatToParts(now)
   const date = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
   return `${date.year}${date.month}${date.day}-${date.hour}${date.minute}`
+}
+
+if (process.argv[2] === '--user-choice') {
+  const output = process.argv[3]
+  if (!output || process.argv.length !== 4) throw new Error('用法：node scripts/make-corpus.mjs --user-choice <新目录>')
+  const directory = resolve(output)
+  await mkdir(directory)
+  for (const [name, body] of [
+    ['第一节 沿河聚落.txt', '摘录河道改迁以前的地籍图与县志，附原始卷号和页码。'],
+    ['第二节 地方教育.txt', '按年份索引乡学存档，引录原始名册并核对不同版本的出处。'],
+    ['手工业交流文献.txt', '比较三处作坊留下的账簿，列出已发表的论文与馆藏文献索引。'],
+  ]) await writeFile(path.join(directory, name), `${body}\n`, { encoding: 'utf8', flag: 'wx' })
+  console.log(directory)
+  process.exit(0)
 }
 
 validateSamples()

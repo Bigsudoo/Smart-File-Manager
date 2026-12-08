@@ -748,7 +748,7 @@ export class TaskService {
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
       const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(canonicalLeaf(candidate.subdir))
       let finalDir = classification.modelReviewDirectory ?? placement?.targetDir ?? join(scopeRoot, broadLeaf ? UNCLASSIFIED_GROUP : leaf)
-      let finalTier: ConfidenceTier = classification.modelLeafReviewTier ?? (broadLeaf ? 'low' : highKeywords ? 'high' : placement?.reusedLeaf || placement?.topicSource === 'dominant' ? 'medium' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
+      let finalTier: ConfidenceTier = classification.modelLeafReviewTier ?? (placement?.topicSource === 'user' ? 'medium' : broadLeaf ? 'low' : highKeywords ? 'high' : placement?.reusedLeaf || placement?.topicSource === 'dominant' ? 'medium' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
         : (placement && (placement.topicSource !== 'mapped' || categoryTree?.modelGrouping) || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier)
       let topic = placement?.topic ??
         (broadLeaf && !classification.modelReviewDirectory ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))

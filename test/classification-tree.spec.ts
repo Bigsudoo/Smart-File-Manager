@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, symlink } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, symlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { deriveCategoryRoots } from '../src/domain/category-roots.ts'
@@ -278,6 +278,80 @@ describe('扫描复用已确认叶子', () => {
     assert.equal(proposal.targetPath, join(scanRoot, '文书档案', '合同', proposal.fileName))
     assert.equal(proposal.confidenceTier, 'medium')
     assert.match(proposal.reason, /沿用本目录历史大类/)
+  })
+})
+
+describe('按用户指定学习大类（FR-06、BR-04、BR-06）', () => {
+  const learnedReason = /沿用你此前指定的分类/
+  const newName = '新一期会议纪要.txt'
+  const text = '会议确定值班名单及新的交接时间。'
+
+  async function executeChosen(count: number, mode: 'chosen' | 'automatic' | 'rename' = 'chosen') {
+    const service = new TaskService(db, fakePolicy())
+    for (let index = 0; index < count; index++) await touch(scanRoot, `${mode}-${index}会议纪要.txt`, text)
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const items = service.listProposals(task.id).items
+    assert.equal(items.length, count)
+    const ids = items.map(({ id }) => id)
+    if (mode !== 'automatic') assert.equal(service.patchProposals(task.id, [{
+      op: 'setTarget', proposalIds: ids, targetPath: join(scanRoot, '学术科研', '会议纪要'),
+    }]).applied, count)
+    if (mode === 'rename') {
+      for (const [index, id] of ids.entries()) assert.equal(service.patchProposals(task.id, [{
+        op: 'renameFile', proposalIds: [id], fileStem: `更名纪要-${index}`,
+      }]).applied, 1)
+    }
+    assert.equal(service.patchProposals(task.id, [{ op: 'confirm', proposalIds: ids }]).applied, count)
+    assert.equal((await service.execute(task.id)).counts.success, count)
+  }
+
+  async function followup(exclude = false) {
+    await touch(scanRoot, newName, text)
+    const service = new TaskService(db, fakePolicy())
+    const task = await service.createTask({ rangeRoots: [scanRoot],
+      exclusions: exclude ? { dirs: [join(scanRoot, '学术科研', '会议纪要')] } : undefined })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const proposal = service.listProposals(task.id).items.find(({ fileName }) => fileName === newName)
+    assert.ok(proposal)
+    return proposal
+  }
+
+  it('两次手工指定优先于三次自动历史和固定映射，给中档和专属理由', async () => {
+    await executeChosen(3, 'automatic')
+    await executeChosen(2)
+    const proposal = await followup()
+    assert.equal(dominantTopicFor(db, proposal.taskId, scanRoot, '会议纪要'), '文书档案')
+    assert.equal(proposal.targetPath, join(scanRoot, '学术科研', '会议纪要', newName))
+    assert.equal(proposal.confidenceTier, 'medium')
+    assert.match(proposal.reason, learnedReason)
+  })
+
+  it('单次指定继续采用固定映射', async () => {
+    await executeChosen(1)
+    const proposal = await followup()
+    assert.equal(proposal.targetPath, join(scanRoot, '文书档案', '会议纪要', newName))
+    assert.doesNotMatch(proposal.reason, learnedReason)
+  })
+
+  for (const inaccessible of ['排除', '越界'] as const) {
+    it(`历史目标${inaccessible}时回退到固定映射`, async () => {
+      await executeChosen(2)
+      if (inaccessible === '越界') {
+        await rename(join(scanRoot, '学术科研'), join(scanRoot, '已迁移资料'))
+        await symlink(workDir, join(scanRoot, '学术科研'), process.platform === 'win32' ? 'junction' : 'dir')
+      }
+      const proposal = await followup(inaccessible === '排除')
+      assert.equal(proposal.targetPath, join(scanRoot, '文书档案', '会议纪要', newName))
+      assert.doesNotMatch(proposal.reason, learnedReason)
+    })
+  }
+
+  it('重命名条目不会累计成用户指定分类', async () => {
+    await executeChosen(2, 'rename')
+    const proposal = await followup()
+    assert.equal(proposal.targetPath, join(scanRoot, '文书档案', '会议纪要', newName))
+    assert.doesNotMatch(proposal.reason, learnedReason)
   })
 })
 

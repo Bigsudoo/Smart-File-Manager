@@ -8,41 +8,45 @@ type LeavesByTopic = Map<string, Set<string>>
 interface ConfirmedLeafHistory {
   byTopic: LeavesByTopic
   topicCountsByLeaf: Map<string, Map<string, number>>
+  userCountsByLeaf: Map<string, Map<string, number>>
 }
 export type ConfirmedLeafCache = Map<string, ConfirmedLeafHistory>
 
 function readConfirmedLeaves(db: Database, taskId: string, root: string): ConfirmedLeafHistory {
   const rows = db.prepare(`
-    SELECT e.id, e.to_path
+    SELECT e.id, e.to_path, instr(p.reason, '目标目录由用户指定') > 0 AS user_chosen
     FROM execution_items e JOIN proposals p ON p.id = e.proposal_id
     WHERE e.result = 'success' AND p.status = 'confirmed' AND e.task_id <> ?
       AND e.task_id IN (SELECT task_id FROM scope_items WHERE path = ? COLLATE NOCASE)
-      AND instr(p.reason, '目标目录由用户指定') = 0
       AND instr(p.reason, '文件名由用户指定') = 0
       AND e.id NOT IN (
         SELECT r.execution_item_id FROM revert_items r WHERE r.result = 'reverted'
       )
-  `).iterate(taskId, root) as Iterable<{ to_path: string }>
+  `).iterate(taskId, root) as Iterable<{ to_path: string; user_chosen: number }>
 
   const byTopic: LeavesByTopic = new Map()
   const topicCountsByLeaf: ConfirmedLeafHistory['topicCountsByLeaf'] = new Map()
+  const userCountsByLeaf: ConfirmedLeafHistory['userCountsByLeaf'] = new Map()
   const rootKey = foldPath(root)
-  for (const { to_path: target } of rows) {
+  for (const { to_path: target, user_chosen: userChosen } of rows) {
     if (!isAbsolute(target)) continue
     const directory = dirname(target)
     const parent = dirname(directory)
     const topic = basename(parent)
     const leaf = normalizeCategoryName(basename(directory))
     if (foldPath(dirname(parent)) !== rootKey || !isConcreteTopic(topic) || !isUsableCategoryLeaf(leaf) || leaf === topic) continue
-    const leaves = byTopic.get(topic) ?? new Set<string>()
-    leaves.add(leaf.toLowerCase())
-    byTopic.set(topic, leaves)
+    if (!userChosen) {
+      const leaves = byTopic.get(topic) ?? new Set<string>()
+      leaves.add(leaf.toLowerCase())
+      byTopic.set(topic, leaves)
+    }
     const leafKey = canonicalLeaf(leaf).toLowerCase()
-    const topicCounts = topicCountsByLeaf.get(leafKey) ?? new Map<string, number>()
+    const countsByLeaf = userChosen ? userCountsByLeaf : topicCountsByLeaf
+    const topicCounts = countsByLeaf.get(leafKey) ?? new Map<string, number>()
     topicCounts.set(topic, (topicCounts.get(topic) ?? 0) + 1)
-    topicCountsByLeaf.set(leafKey, topicCounts)
+    countsByLeaf.set(leafKey, topicCounts)
   }
-  return { byTopic, topicCountsByLeaf }
+  return { byTopic, topicCountsByLeaf, userCountsByLeaf }
 }
 
 function confirmedHistory(db: Database, taskId: string, root: string, cache?: ConfirmedLeafCache): ConfirmedLeafHistory {
@@ -60,6 +64,14 @@ export function confirmedLeaves(db: Database, taskId: string, root: string, topi
 
 export function hasConfirmedTopicFor(db: Database, taskId: string, root: string, leaf: string, cache?: ConfirmedLeafCache): boolean {
   return confirmedHistory(db, taskId, root, cache).topicCountsByLeaf.has(canonicalLeaf(leaf).toLowerCase())
+}
+
+/** FR-06：两次成功的手工指定才形成偏好。并列时继续使用常规落位。 */
+export function userChosenTopics(db: Database, taskId: string, root: string, leaf: string, cache?: ConfirmedLeafCache): string | undefined {
+  const counts = confirmedHistory(db, taskId, root, cache).userCountsByLeaf.get(canonicalLeaf(leaf).toLowerCase())
+  if (!counts) return undefined
+  const [best, next] = [...counts].sort((a, b) => b[1] - a[1])
+  if (best && best[1] >= 2 && best[1] !== next?.[1]) return best[0]
 }
 
 export function dominantTopicFor(db: Database, taskId: string, root: string, leaf: string, cache?: ConfirmedLeafCache): string | undefined {

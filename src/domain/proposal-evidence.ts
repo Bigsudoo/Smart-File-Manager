@@ -1,5 +1,5 @@
 export interface EvidenceInput {
-  source: 'rule' | 'model' | 'mapped' | 'history' | 'batch' | 'fallback' | 'broad' | 'unplaced'
+  source: 'rule' | 'model' | 'user' | 'mapped' | 'history' | 'batch' | 'fallback' | 'broad' | 'unplaced'
   matchedKeywords: readonly string[]
   snippet: string
   leaf: string
@@ -29,6 +29,9 @@ export function composeEvidence(input: EvidenceInput): { text: string; parts: st
     }
     case 'mapped':
       parts = [topic ? `用途「${leaf}」按固定映射归入「${topic}」` : fallback]
+      break
+    case 'user':
+      parts = [topic ? `沿用你此前指定的分类「${topic}」` : fallback]
       break
     case 'history':
       parts = [topic ? `沿用本目录历史大类「${topic}」` : fallback]

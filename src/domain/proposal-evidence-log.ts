@@ -44,6 +44,7 @@ class ProposalEvidenceLog {
 
     if (unplaced) parts.push({ source: 'unplaced', leaf })
     else if (broad) parts.push({ source: 'broad', leaf: intendedLeaf })
+    else if (placement?.topicSource === 'user') parts.push({ source: 'user', leaf })
     else if (placement?.topicSource === 'mapped') parts.push({ source: 'mapped', leaf })
     else if (placement?.topicSource === 'dominant' || placement?.fallback === 'history') parts.push({ source: 'history', leaf })
     else if (placement?.topicSource === 'batch') parts.push({ source: 'batch', leaf })

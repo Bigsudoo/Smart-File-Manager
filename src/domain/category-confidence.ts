@@ -24,7 +24,8 @@ export function modelCategoryReason(reason: string, isNew: boolean, aliasResolve
 }
 
 export function categoryPlacementReason(reason: string, placement: CategoryPlacement): string {
-  const source = placement.topicSource === 'dominant' ? '沿用本目录历史大类'
+  const source = placement.topicSource === 'user' ? '沿用你此前指定的分类'
+    : placement.topicSource === 'dominant' ? '沿用本目录历史大类'
     : placement.topicSource === 'batch' ? '沿用本批次同用途的大类'
     : placement.topicSource === 'mapped' ? '按用途映射大类'
     : placement.fallback === 'history' ? '复用本目录已确认的大类'
