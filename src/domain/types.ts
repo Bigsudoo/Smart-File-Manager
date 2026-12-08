@@ -87,6 +87,7 @@ export interface Proposal {
   fromPath: string
   targetPath: string
   status: ProposalStatus
+  moveLocked?: boolean
   confidenceTier: ConfidenceTier
   keywords: string[]
   snippet: string
@@ -107,6 +108,7 @@ export interface ProposalCounts {
 export interface ProposalPage {
   items: Proposal[]
   counts: ProposalCounts
+  executionReadyCount?: number
   nextCursor: string | null
 }
 

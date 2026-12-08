@@ -44,6 +44,8 @@ const ERROR_HINTS = {
   E_PATH_PROTECTED: '目标命中受保护目录',
   E_PATH_EXCLUDED: '目标命中排除项',
   E_TASK_STATE_INVALID: '任务状态不允许该操作',
+  E_SOURCE_CHANGED: '源文件已变化，请重新扫描并确认',
+  E_MOVE_STATE_UNKNOWN: '无法核实移动结果，请人工核对原位置和目标位置',
   E_FILE_LOST: '源文件不存在',
   E_INTERNAL: '内部错误',
 }
@@ -62,10 +64,14 @@ const state = {
   previewScopeRoots: [],
   proposals: [],
   counts: null,
+  executionReadyCount: 0,
+  hasExecutionHistory: false,
   conflicts: [],
   selected: new Set(),
   selectionReady: false,
   lastExecutionId: null,
+  executionReports: [],
+  revertedBatchIds: new Set(),
   filter: 'all',
   records: [],
   indexes: [],
@@ -360,6 +366,8 @@ function clearTaskPreview() {
   state.proposals = []
   state.previewScopeRoots = []
   state.counts = null
+  state.executionReadyCount = 0
+  state.hasExecutionHistory = false
   state.conflicts = []
   state.selectionReady = false
   state.selected.clear()
@@ -438,7 +446,7 @@ function pendingSelection() {
 }
 
 function confirmedIds() {
-  return state.proposals.filter((item) => item.status === 'confirmed').map((item) => item.id)
+  return state.proposals.filter((item) => item.status === 'confirmed' && !item.moveLocked).map((item) => item.id)
 }
 
 function selectedPending() {
@@ -460,7 +468,7 @@ function updatePreviewToolbar() {
   $('exclude-selected').disabled = state.selected.size === 0 || state.busy
   $('unconfirm-selected').disabled = selectedConfirmed().length === 0 || state.busy
   $('retarget-selected').disabled = ids.length === 0 || state.busy
-  const confirmed = state.counts?.confirmed ?? 0
+  const confirmed = state.executionReadyCount
   // BR-02：切换预览筛选时也要显示未决冲突的阻塞原因。
   const unresolved = state.conflicts.filter((item) => !item.resolved).length
   const note = $('preview-execute-note')
@@ -472,7 +480,7 @@ function updatePreviewToolbar() {
   note.textContent = blocked
   note.hidden = blocked === ''
   $('execute-confirmed').disabled = blocked !== ''
-  $('delete-preview-task').hidden = state.taskStatus !== 'ready'
+  $('delete-preview-task').hidden = state.taskStatus !== 'ready' || state.hasExecutionHistory
   $('delete-preview-task').disabled = state.busy
   const canRevert =
     !state.busy &&
@@ -582,7 +590,7 @@ function openDrawer(proposal) {
     block.append(el('div', undefined, value))
     body.append(block)
   }
-  addKv('状态', STATUS_LABEL[proposal.status] ?? proposal.status)
+  addKv('状态', proposal.moveLocked ? '已有执行结果' : (STATUS_LABEL[proposal.status] ?? proposal.status))
   addKv('置信档', TIER_LABEL[proposal.confidenceTier] ?? proposal.confidenceTier)
   addKv('原路径', proposal.fromPath)
   addKv('目标路径', proposal.targetPath)
@@ -610,7 +618,7 @@ function openDrawer(proposal) {
   body.append(openStatus)
   const rename = el('button', 'btn btn-sm', '重命名…')
   rename.type = 'button'
-  rename.disabled = proposal.status === 'excluded' || state.taskStatus !== 'ready'
+  rename.disabled = proposal.moveLocked || proposal.status === 'excluded' || state.taskStatus !== 'ready'
   const renameForm = el('form', 'drawer-rename')
   const label = el('label', 'kv')
   label.append(el('em', undefined, '新文件名（保留扩展名）'))
@@ -648,13 +656,13 @@ function openDrawer(proposal) {
   body.append(renameForm)
   const retarget = el('button', 'btn btn-sm', '改目标…')
   retarget.type = 'button'
-  retarget.disabled = proposal.status === 'excluded' || state.taskStatus !== 'ready'
+  retarget.disabled = proposal.moveLocked || proposal.status === 'excluded' || state.taskStatus !== 'ready'
   retarget.addEventListener('click', () => {
     void retargetProposal(proposal)
   })
   const exclude = el('button', 'btn btn-sm btn-danger', '排除此文件')
   exclude.type = 'button'
-  exclude.disabled = proposal.status === 'excluded'
+  exclude.disabled = proposal.moveLocked || proposal.status === 'excluded' || state.taskStatus !== 'ready'
   exclude.addEventListener('click', async () => {
     await patchProposals([{ op: 'exclude', proposalIds: [proposal.id] }])
     closeDrawer()
@@ -681,7 +689,7 @@ function renderProposalRow(proposal, onSelectionChange) {
   const check = document.createElement('input')
   check.type = 'checkbox'
   check.checked = state.selected.has(proposal.id)
-  check.disabled = proposal.status === 'conflict'
+  check.disabled = proposal.moveLocked || proposal.status === 'conflict'
   check.addEventListener('click', (event) => event.stopPropagation())
   check.addEventListener('change', () => {
     if (check.checked) state.selected.add(proposal.id)
@@ -693,7 +701,7 @@ function renderProposalRow(proposal, onSelectionChange) {
   const body = el('div')
   const nameLine = el('div', 'file-name')
   nameLine.append(el('span', undefined, proposal.fileName))
-  nameLine.append(el('span', `tag tag-${proposal.status}`, STATUS_LABEL[proposal.status] ?? proposal.status))
+  nameLine.append(el('span', `tag tag-${proposal.status}`, proposal.moveLocked ? '已有执行结果' : (STATUS_LABEL[proposal.status] ?? proposal.status)))
   body.append(nameLine)
 
   const paths = el('div', 'path-line')
@@ -705,7 +713,7 @@ function renderProposalRow(proposal, onSelectionChange) {
   if (proposal.reason) body.append(el('div', 'reason-line', proposal.reason))
 
   const actions = el('div', 'row-actions')
-  if (proposal.status !== 'excluded' && state.taskStatus === 'ready') {
+  if (!proposal.moveLocked && proposal.status !== 'excluded' && state.taskStatus === 'ready') {
     const retarget = el('button', 'btn btn-sm', '改目标…')
     retarget.type = 'button'
     retarget.addEventListener('click', (event) => {
@@ -927,6 +935,8 @@ async function loadPreview(taskId) {
   state.proposals = page.items
   state.proposalCursor = page.nextCursor
   state.counts = page.counts
+  state.executionReadyCount = page.executionReadyCount ?? 0
+  state.hasExecutionHistory = task.stats.executed > 0 || task.stats.failed > 0
   state.conflicts = conflicts.items
   state.taskStatus = task.status
   state.previewScopeRoots = task.rangeRoots.map((scope) => scope.path)
@@ -1073,7 +1083,30 @@ function askConfirm({ title, lines, okText = '确认' }) {
   })
 }
 
+function showExecutionBatches(reports) {
+  state.executionReports = reports
+  const host = $('result-batches')
+  host.replaceChildren()
+  host.hidden = reports.length < 2
+  const buttons = reports.map((report, index) => {
+    const button = el('button', 'btn btn-sm', `第 ${index + 1} 批 · 成功 ${report.counts.success} / 失败 ${report.counts.failed}`)
+    button.type = 'button'
+    button.addEventListener('click', () => {
+      if (!state.busy) selectBatch(index)
+    })
+    return button
+  })
+  function selectBatch(index) {
+    buttons.forEach((button, key) => button.setAttribute('aria-pressed', String(key === index)))
+    renderExecution(reports[index])
+    updatePreviewToolbar()
+  }
+  host.append(...buttons)
+  selectBatch(reports.length - 1)
+}
+
 function renderExecution(report) {
+  state.lastExecutionId = report.counts.success && !state.revertedBatchIds.has(report.executionId) ? report.executionId : null
   $('result-card').hidden = false
   $('revert-summary').textContent = ''
   $('revert-items').replaceChildren()
@@ -1111,7 +1144,8 @@ function renderExecution(report) {
   }
 
   const retry = $('retry-failed')
-  retry.hidden = report.counts.failed === 0
+  retry.hidden = !report.items.some((item) =>
+    item.result === 'failed' && !['E_SOURCE_CHANGED', 'E_MOVE_STATE_UNKNOWN'].includes(item.errorCode))
   retry.onclick = () => void retryFailed(report)
 
   renderResultConflicts()
@@ -1172,7 +1206,7 @@ async function retryFailed(report) {
   try {
     const retried = await invoke(`POST /v1/tasks/${state.taskId}/executions/${report.executionId}/retry`, {})
     await loadPreview(state.taskId)
-    renderExecution(retried)
+    showExecutionBatches([...state.executionReports, retried])
     setStatus(`重试完成：成功 ${retried.counts.success} · 失败 ${retried.counts.failed}`)
     void notifyUser('重试完成', `成功 ${retried.counts.success} · 失败 ${retried.counts.failed}`)
   } catch (error) {
@@ -1186,62 +1220,58 @@ async function retryFailed(report) {
 
 async function executeConfirmed() {
   if (!state.taskId || state.busy) return
+  const taskId = state.taskId
   const unresolved = state.conflicts.filter((item) => !item.resolved).length
-  if (unresolved > 0) {
-    return setStatus(`仍有未决冲突 ${unresolved} 条，请先在冲突清单处理后再执行`)
-  }
-  const confirmed = state.proposals.filter((item) => item.status === 'confirmed')
-  const targetDirs = [...new Set(confirmed.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))]
-  let settings = null
-  try {
-    settings = await invoke('GET /v1/settings')
-  } catch {
-    settings = null
-  }
-  const maxBatch = settings?.maxBatch ?? 2000
-  const batches = Math.max(1, Math.ceil(confirmed.length / maxBatch))
-  const lines = [
-    `将移动 ${confirmed.length} 个文件到 ${targetDirs.length} 个目标目录${batches > 1 ? `（分 ${batches} 批，每批最多 ${maxBatch}）` : ''}：`,
-    ...targetDirs.slice(0, 6),
-    targetDirs.length > 6 ? `…另有 ${targetDirs.length - 6} 个目录` : '',
-    `每条都会先写事务日志，再移动并校验哈希；撤销窗口 ${settings?.undoWindowHours ?? 24} 小时。`,
-    '被修改或被占用的文件将被标记为「不可恢复」，绝不覆盖。',
-  ].filter(Boolean)
-  const ok = await askConfirm({ title: '确认执行移动？', lines, okText: '确认执行' })
-  if (!ok) return setStatus('已取消执行')
+  if (unresolved > 0) return setStatus(`仍有未决冲突 ${unresolved} 条，请先处理冲突`)
 
   state.busy = true
   updatePreviewToolbar()
-  setStatus('正在执行移动（先写事务日志，再逐条移动并校验）…')
+  const reports = []
   try {
-    const totals = { success: 0, failed: 0 }
-    const allItems = []
-    let lastExecutionId = null
-    for (let round = 0; round < 500; round += 1) {
-      const report = await invoke(`POST /v1/tasks/${state.taskId}/executions`, { limit: maxBatch })
-      lastExecutionId = report.executionId
-      totals.success += report.counts.success
-      totals.failed += report.counts.failed
-      allItems.push(...report.items)
-      state.lastExecutionId = report.executionId
-      await loadPreview(state.taskId)
-      // 任务仍为 ready 说明还有未执行的已确认建议；completed/partially_failed 表示本批结束。
-      if (state.taskStatus !== 'ready') break
-      const remaining = Math.max(0, (state.counts?.confirmed ?? 0) - totals.success - totals.failed)
-      setStatus(`已执行一批，剩余约 ${remaining} 条已确认建议，继续下一批…`)
+    const settings = await invoke('GET /v1/settings')
+    const selection = []
+    let cursor
+    do {
+      const page = await invoke(`GET /v1/tasks/${taskId}/proposals`, { executionReady: true, limit: 1000, cursor })
+      selection.push(...page.items.map(({ id, targetPath }) => ({ proposalId: id, targetPath })))
+      cursor = page.nextCursor ?? undefined
+    } while (cursor)
+    if (!selection.length) return setStatus('没有尚未执行的已确认建议')
+
+    const { maxBatch, undoWindowHours } = settings
+    const batches = Math.ceil(selection.length / maxBatch)
+    const targetDirs = [...new Set(selection.map(({ targetPath }) => targetDirectory(targetPath)))]
+    const lines = [
+      `将移动 ${selection.length} 个文件到 ${targetDirs.length} 个目标目录${batches > 1 ? `（分 ${batches} 批，每批最多 ${maxBatch}）` : ''}：`,
+      ...targetDirs.slice(0, 6),
+      targetDirs.length > 6 ? `…另有 ${targetDirs.length - 6} 个目录` : '',
+      `执行时检查文件是否自扫描后变化。每个批次可单独撤销，撤销窗口 ${undoWindowHours} 小时。`,
+    ].filter(Boolean)
+    const ok = await askConfirm({ title: '确认执行移动？', lines, okText: '确认执行' })
+    if (!ok || state.taskId !== taskId) return setStatus('已取消执行')
+
+    for (let offset = 0; offset < selection.length; offset += maxBatch) {
+      setStatus(`正在执行第 ${reports.length + 1} / ${batches} 批…`)
+      reports.push(await invoke(`POST /v1/tasks/${taskId}/executions`, {
+        limit: maxBatch, selection: selection.slice(offset, offset + maxBatch),
+      }))
     }
-    renderExecution({
-      executionId: lastExecutionId,
-      taskId: state.taskId,
-      status: totals.failed > 0 ? 'partially_failed' : 'completed',
-      counts: totals,
-      items: allItems,
-    })
-    setStatus(`执行完成：成功 ${totals.success} · 失败 ${totals.failed}`)
-    void notifyUser('整理完成', `成功 ${totals.success} · 失败 ${totals.failed}`)
+    const success = reports.reduce((sum, report) => sum + report.counts.success, 0)
+    const failed = reports.reduce((sum, report) => sum + report.counts.failed, 0)
+    setStatus(`本次 ${reports.length} 批：成功 ${success} · 失败 ${failed}`)
+    void notifyUser('整理完成', `成功 ${success} · 失败 ${failed}`)
   } catch (error) {
-    setStatus(`执行失败：${error.message}`)
+    const progress = reports.length ? `已执行 ${reports.length} 批，后续批次停止。` : ''
+    setStatus(`${progress}执行失败：${error.message}`)
   } finally {
+    if (reports.length && state.taskId === taskId) {
+      try {
+        await loadPreview(taskId)
+      } catch (error) {
+        console.error('执行后刷新预览失败', error)
+      }
+      showExecutionBatches(reports)
+    }
     state.busy = false
     updatePreviewToolbar()
     updateStepbar()
@@ -1251,7 +1281,7 @@ async function executeConfirmed() {
 const REVERT_LABEL = { completed: '撤销完成', partially_completed: '部分撤销', failed: '撤销失败' }
 
 function canUndoTask(status) {
-  return ['completed', 'partially_failed', 'reverted'].includes(status)
+  return ['ready', 'completed', 'partially_failed', 'reverted'].includes(status)
 }
 
 function renderRevertItems(host, report) {
@@ -1271,28 +1301,28 @@ function renderRevertItems(host, report) {
 
 async function revertExecution(mode) {
   if (!state.taskId || !state.lastExecutionId || state.busy) return
-  const count = mode === 'recoverableOnly' ? '仅撤销可恢复项' : '尝试撤销尚未还原的成功项'
-  const ok = await askConfirm({
-    title: '确认撤销本次执行？',
-    lines: [
-      `${count}。`,
-      '撤销前会逐项核对哈希与占用，被修改或被占用的项标记「不可恢复」，绝不覆盖（BR-09）。',
-      '撤销窗口以设置项为准，超时会被拒绝。',
-    ],
-    okText: '确认撤销',
-  })
-  if (!ok) return setStatus('已取消撤销')
-
+  const taskId = state.taskId
+  const executionId = state.lastExecutionId
   state.busy = true
   updatePreviewToolbar()
-  setStatus('正在撤销（逐项核对哈希与占用，绝不覆盖）…')
   try {
-    const report = await invoke(`POST /v1/tasks/${state.taskId}/reverts`, {
-      executionId: state.lastExecutionId,
-      mode,
+    const ok = await askConfirm({
+      title: '确认撤销当前批次？',
+      lines: [
+        `仅处理批次 ${String(executionId).slice(0, 8)}…。`,
+        mode === 'recoverableOnly' ? '仅撤销可恢复项。' : '尝试撤销尚未还原的成功项。',
+        '撤销前会逐项检查文件。已修改或被占用的文件可能无法还原。',
+      ],
+      okText: '确认撤销',
     })
-    if (report.result === 'completed') state.lastExecutionId = null
-    await loadPreview(state.taskId)
+    if (!ok || state.taskId !== taskId) return setStatus('已取消撤销')
+    setStatus('正在核对并撤销这一批…')
+    const report = await invoke(`POST /v1/tasks/${taskId}/reverts`, { executionId, mode })
+    if (report.result === 'completed') {
+      state.revertedBatchIds.add(executionId)
+      state.lastExecutionId = null
+    }
+    await loadPreview(taskId)
     $('result-card').hidden = false
     $('revert-summary').textContent = `${REVERT_LABEL[report.result]}：共 ${report.items.length} 项`
     renderRevertItems($('revert-items'), report)

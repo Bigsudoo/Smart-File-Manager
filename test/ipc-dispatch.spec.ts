@@ -172,7 +172,13 @@ describe('端到端链路（经 IPC 表面）', () => {
     })
     assert.equal((patched.body as { applied: number }).applied, 1)
 
-    const executed = await invoke('POST /v1/tasks/' + taskId + '/executions', {})
+    assert.equal((await invoke('POST /v1/tasks/' + taskId + '/executions', {})).status, 400)
+    const confirmed = await invoke('GET /v1/tasks/' + taskId + '/proposals', { executionReady: true })
+    const selected = (confirmed.body as { items: Array<{ id: string; targetPath: string }> }).items
+    assert.equal(selected.length, 1)
+    const executed = await invoke('POST /v1/tasks/' + taskId + '/executions', {
+      selection: selected.map(({ id, targetPath }) => ({ proposalId: id, targetPath })),
+    })
     assert.equal(executed.status, 202)
     const execution = executed.body as { executionId: string; status: string }
     assert.equal(execution.status, 'completed')

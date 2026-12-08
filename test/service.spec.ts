@@ -201,7 +201,7 @@ describe('patchProposals 校验', () => {
 })
 
 describe('执行（FR-09 / FR-10）', () => {
-  it('只移动已确认的建议，任务转 completed，日志落 committed', async () => {
+  it('只移动已确认的建议，任务保留待确认项，日志落 committed', async () => {
     const taskId = await scannedTask()
     const items = service.listProposals(taskId).items
     const confirmed = items.find((item) => item.fileName === '实验三-实验报告.pdf')!
@@ -229,7 +229,7 @@ describe('执行（FR-09 / FR-10）', () => {
     )
     assert.equal(Object.keys(after).includes(join(scanRoot, '随便.txt')), true, '未确认的文件不应被移动')
 
-    assert.equal(service.getTask(taskId).status, 'completed')
+    assert.equal(service.getTask(taskId).status, 'ready')
     assert.equal(new Journal(db).listCommitted().length, 1)
 
     const stillPending = service.listProposals(taskId).items.find((item) => item.id === untouched.id)!

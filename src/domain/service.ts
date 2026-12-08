@@ -71,6 +71,7 @@ import { runTimedScan, scanTiming, timingEnabled } from './scan-timing.ts'
 import { isTextLike } from '../shared/text-extract.mjs'
 import { Journal } from './journal.ts'
 import { MoveTransaction } from './executor.ts'
+import { ATTEMPTED, EXECUTION_READY, UNATTEMPTED, executionReadyCount, executionTaskStatus, hasUnrevertedMoves, selectExecutionRows, selectRetryRows, type ExecutionRow, type ExecutionSelectionItem } from './execution-plan.ts'
 import { revertExecutionItem, type RevertExecutionRow } from './revert-execution-item.ts'
 import { TaskState, mapTaskRow, type TaskRow } from './task-state.ts'
 import { RecoveryService, type RecoveryResult } from './recovery.ts'
@@ -123,6 +124,7 @@ const REVERT_EXPORT_STATUS: Record<ExecutionBatchRevert['result'], string> = {
 }
 
 interface ProposalRow {
+  move_recorded: number
   id: string
   task_id: string
   file_id: string
@@ -193,6 +195,7 @@ export interface ListProposalsOptions {
   group?: 'directory' | 'topic'
   status?: ProposalStatus
   confidenceTier?: ConfidenceTier
+  executionReady?: boolean
   limit?: number
   /** 分页游标：base64(offset)，由上一次响应返回；不传表示第一页。 */
   cursor?: string
@@ -201,6 +204,7 @@ export interface ListProposalsOptions {
 export interface ExecuteOptions {
   /** 单批上限（D-03），默认 2000。 */
   limit?: number
+  selection?: ExecutionSelectionItem[]
 }
 
 export interface ExecutionReportDto {
@@ -787,6 +791,7 @@ export class TaskService {
     }
 
     const clauses = ['p.task_id = ?']
+    if (options.executionReady === true) clauses.push(EXECUTION_READY)
     const params: unknown[] = [taskId]
     if (options.status) {
       clauses.push('p.status = ?')
@@ -799,13 +804,13 @@ export class TaskService {
 
     const rows = this.db
       .prepare(
-        `SELECT p.*, f.abs_path AS abs_path, f.size AS size, f.mtime_ms AS mtime_ms,
+        `SELECT p.*, ${ATTEMPTED} AS move_recorded, f.abs_path, f.size, f.mtime_ms,
                 f.file_type AS file_type,
                 substr(f.abs_path, length(f.abs_path) - length(f.rel_path) + 1) AS file_name
          FROM proposals p JOIN files f ON f.id = p.file_id
          WHERE ${clauses.join(' AND ')}
          ORDER BY CASE p.confidence_tier WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
-                  f.abs_path
+                  f.abs_path, p.id
          LIMIT ? OFFSET ?`,
       )
       .all(...(params as never[]), limit, offset) as unknown as ProposalRow[]
@@ -817,6 +822,7 @@ export class TaskService {
     return {
       items: rows.map(mapProposalRow),
       counts: this.countProposals(taskId),
+      ...(!options.cursor && !options.executionReady ? { executionReadyCount: executionReadyCount(this.db, taskId) } : {}),
       nextCursor,
     }
   }
@@ -841,7 +847,7 @@ export class TaskService {
         `SELECT p.id AS proposal_id, p.target_path AS target_path,
                 f.abs_path AS abs_path, f.size AS size, f.mtime_ms AS mtime_ms
          FROM proposals p JOIN files f ON f.id = p.file_id
-         WHERE p.task_id = ? AND p.status IN ('pending', 'confirmed')
+         WHERE p.task_id = ? AND p.status IN ('pending', 'confirmed') AND ${UNATTEMPTED}
          ORDER BY f.abs_path`,
       )
       .all(taskId) as unknown as ConflictProposalRow[]
@@ -1130,6 +1136,11 @@ export class TaskService {
           }
         }
       }
+      if (applied && (task.stats.executed > 0 || task.stats.failed > 0)) {
+        const status = executionTaskStatus(this.db, taskId)
+        if (status === 'completed' && !hasUnrevertedMoves(this.db, taskId)) this.taskState.completeRevert(taskId)
+        else if (status !== 'ready') this.taskState.completeExecution(taskId, status, task.stats, new Date().toISOString())
+      }
     })
 
     return { applied, rejected, counts: this.countProposals(taskId) }
@@ -1143,14 +1154,15 @@ export class TaskService {
   ): boolean {
     const row = this.db
       .prepare(
-        `SELECT p.status, p.target_path, p.action, p.topic, p.reason, f.abs_path
+        `SELECT p.status, p.target_path, p.action, p.topic, p.reason, f.abs_path, ${ATTEMPTED} AS move_recorded
          FROM proposals p JOIN files f ON f.id = p.file_id
          WHERE p.id = ? AND p.task_id = ?`,
       )
-      .get(proposalId, task.id) as ProposalDestinationRow | undefined
+      .get(proposalId, task.id) as (ProposalDestinationRow & { move_recorded: number }) | undefined
     if (!row) {
       throw new DomainError('E_INVALID_ARGUMENT', '建议不存在或不属于该任务', { proposalId })
     }
+    if (row.move_recorded) throw new DomainError('E_TASK_STATE_INVALID', '已有移动结果的建议不能编辑，请在记录中核对')
 
     switch (operation.op) {
       case 'renameFile':
@@ -1162,8 +1174,8 @@ export class TaskService {
         this.db
           .prepare(`UPDATE proposals SET target_path = ?, topic = ?, reason = ?, conflict_id = NULL,
                     action = CASE WHEN ? THEN 'rename' ELSE action END,
-                    status = CASE WHEN status = 'conflict' OR (? AND status = 'confirmed') THEN 'pending' ELSE status END WHERE id = ?`)
-          .run(target, topic, reason, Number(renamed), Number(renamed), proposalId)
+                    status = CASE WHEN status IN ('conflict', 'confirmed') THEN 'pending' ELSE status END WHERE id = ?`)
+          .run(target, topic, reason, Number(renamed), proposalId)
         // 原目标的未决冲突已失效，新目标经过正常的同名检测（BR-02）。
         this.db
           .prepare('DELETE FROM conflicts WHERE proposal_id = ? AND resolved = 0')
@@ -1224,175 +1236,55 @@ export class TaskService {
     // BR-23 / D-03：单批上限来自设置项 maxBatch（100~10000，默认 2000），超限拆批由调用方分批。
     const maxBatch = this.getSettings().maxBatch
     const limit = Math.min(Math.max(options.limit ?? maxBatch, 1), maxBatch)
-    const rows = this.db
-      .prepare(
-        `SELECT p.id AS proposal_id, p.target_path AS target_path, f.abs_path AS from_path
-         FROM proposals p JOIN files f ON f.id = p.file_id
-         WHERE p.task_id = ? AND p.status = 'confirmed'
-           AND NOT EXISTS (
-             SELECT 1 FROM execution_items e
-             WHERE e.task_id = p.task_id AND e.proposal_id = p.id AND e.result = 'success'
-           )
-         ORDER BY f.abs_path
-         LIMIT ?`,
-      )
-      .all(taskId, limit) as Array<{ proposal_id: string; target_path: string; from_path: string }>
-
-    if (rows.length === 0) {
-      throw new DomainError('E_INVALID_ARGUMENT', '没有已确认的建议，无法执行')
-    }
-
+    if (this.activeReverts.has(taskId)) throw new DomainError('E_TASK_BUSY', '该任务正在撤销')
+    const rows = selectExecutionRows(this.db, taskId, limit, options.selection)
+    if (rows.length === 0) throw new DomainError('E_INVALID_ARGUMENT', '没有尚未执行的已确认建议')
     this.taskState.claimExecution(taskId, ['ready'])
-    const executionId = randomUUID()
-    const items: ExecutionItemDto[] = []
-    const scopes = task.rangeRoots.map((scope) => scope.path)
-    const transaction = new MoveTransaction(this.db, this.ops, this.journal, {
-      beforeApply: ({ toPath }) => this.assertDestinationDirectory(task, scopes, dirname(toPath)),
-    })
-
-    for (const row of rows) {
-      try {
-        const outcome = await transaction.run({
-          taskId,
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          executionId,
-          op: 'move',
-        })
-        items.push({
-          id: outcome.executionItemId,
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          result: outcome.result,
-          errorCode: outcome.errorCode,
-          message: outcome.message,
-        })
-      } catch (error) {
-        if (!isDomainError(error)) throw error
-        // 源文件在预检阶段就不可用（未进入日志阶段），记为失败并继续（BR-11）。
-        items.push({
-          id: randomUUID(),
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          result: 'failed',
-          errorCode: error.code,
-          message: error.message,
-        })
-      }
-    }
-
-    const success = items.filter((item) => item.result === 'success').length
-    const failed = items.length - success
-    const status = failed === 0 ? 'completed' : 'partially_failed'
-    const stats: TaskStats = {
-      ...task.stats,
-      executed: task.stats.executed + success,
-      failed: task.stats.failed + failed,
-    }
-    // D-03 拆批：还有已确认建议时任务保持 ready，便于调用方继续下一批（不重复执行成功项）。
-    const remainingConfirmed = (
-      this.db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM proposals p
-           WHERE p.task_id = ? AND p.status = 'confirmed'
-             AND NOT EXISTS (
-               SELECT 1 FROM execution_items e
-               WHERE e.task_id = p.task_id AND e.proposal_id = p.id
-             )`,
-        )
-        .get(taskId) as { n: number }
-    ).n
-    const taskStatus = remainingConfirmed > 0 ? 'ready' : status
-    this.taskState.completeExecution(taskId, taskStatus, stats, remainingConfirmed > 0 ? null : new Date().toISOString())
-
-    return { executionId, taskId, status, counts: { success, failed }, items }
+    return this.runExecutionRows(task, rows)
   }
 
-  /**
-   * FR-10 / P06：只重试某批次里的失败项（成功项不重复执行）。
-   * 失败的 execution_items 保留原样，重试会生成新的批次与新的 execution_items。
-   */
+  /** FR-10：失败项重试单独建批，已成功或待人工核对的文件不自动重试。 */
   async retryExecution(taskId: string, executionId: string, options: ExecuteOptions = {}): Promise<ExecutionReportDto> {
     const task = this.requireTask(taskId)
-    if (task.status === 'executing') throw new DomainError('E_TASK_BUSY', '该任务正在执行中', { taskId })
-    if (task.status !== 'partially_failed' && task.status !== 'completed') {
+    if (task.status === 'executing' || this.activeReverts.has(taskId)) {
+      throw new DomainError('E_TASK_BUSY', '该任务正在执行或撤销', { taskId })
+    }
+    const allowed = ['ready', 'partially_failed', 'completed'] as const
+    if (!allowed.some((status) => status === task.status)) {
       throw new DomainError('E_TASK_STATE_INVALID', `任务状态 ${task.status} 不允许重试`, { status: task.status })
     }
-
-    const failedRows = this.db
-      .prepare(
-        `SELECT e.proposal_id AS proposal_id, p.target_path AS target_path, f.abs_path AS from_path
-         FROM execution_items e
-         JOIN proposals p ON p.id = e.proposal_id
-         JOIN files f ON f.id = p.file_id
-         WHERE e.task_id = ? AND e.execution_id = ? AND e.result = 'failed' AND p.status = 'confirmed'
-         ORDER BY f.abs_path`,
-      )
-      .all(taskId, executionId) as Array<{ proposal_id: string; target_path: string; from_path: string }>
-
-    if (failedRows.length === 0) {
-      throw new DomainError('E_INVALID_ARGUMENT', '该批次没有可重试的失败项（或建议已不在确认状态）')
-    }
-
     const maxBatch = this.getSettings().maxBatch
-    const limit = Math.min(Math.max(options.limit ?? failedRows.length, 1), maxBatch)
-    const rows = failedRows.slice(0, limit)
+    const limit = Math.min(Math.max(options.limit ?? maxBatch, 1), maxBatch)
+    const rows = selectRetryRows(this.db, taskId, executionId, limit)
+    if (rows.length === 0) throw new DomainError('E_INVALID_ARGUMENT', '该批次没有可重试的失败项')
+    this.taskState.claimExecution(taskId, allowed)
+    return this.runExecutionRows(task, rows)
+  }
 
-    this.taskState.claimExecution(taskId, ['partially_failed', 'completed'])
-    const newExecutionId = randomUUID()
-    const items: ExecutionItemDto[] = []
+  private async runExecutionRows(task: Task, rows: ExecutionRow[]): Promise<ExecutionReportDto> {
+    const taskId = task.id
+    const executionId = randomUUID()
     const scopes = task.rangeRoots.map((scope) => scope.path)
     const transaction = new MoveTransaction(this.db, this.ops, this.journal, {
       beforeApply: ({ toPath }) => this.assertDestinationDirectory(task, scopes, dirname(toPath)),
     })
-
+    const items: ExecutionItemDto[] = []
     for (const row of rows) {
-      try {
-        const outcome = await transaction.run({
-          taskId,
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          executionId: newExecutionId,
-          op: 'move',
-        })
-        items.push({
-          id: outcome.executionItemId,
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          result: outcome.result,
-          errorCode: outcome.errorCode,
-          message: outcome.message,
-        })
-      } catch (error) {
-        if (!isDomainError(error)) throw error
-        items.push({
-          id: randomUUID(),
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          result: 'failed',
-          errorCode: error.code,
-          message: error.message,
-        })
-      }
+      const outcome = await transaction.run({
+        taskId, proposalId: row.proposal_id, fromPath: row.from_path, toPath: row.target_path, executionId,
+        expectedSource: { size: row.size, mtimeMs: row.mtime_ms },
+      })
+      items.push({
+        id: outcome.executionItemId, proposalId: row.proposal_id, fromPath: row.from_path, toPath: row.target_path,
+        result: outcome.result, errorCode: outcome.errorCode, message: outcome.message,
+      })
     }
-
     const success = items.filter((item) => item.result === 'success').length
     const failed = items.length - success
-    const status = failed === 0 ? 'completed' : 'partially_failed'
-    const stats: TaskStats = {
-      ...task.stats,
-      executed: task.stats.executed + success,
-      failed: task.stats.failed + failed,
-    }
-    this.taskState.completeExecution(taskId, status, stats, new Date().toISOString())
-
-    return { executionId: newExecutionId, taskId, status, counts: { success, failed }, items }
+    const stats = { ...task.stats, executed: task.stats.executed + success, failed: task.stats.failed + failed }
+    const status = executionTaskStatus(this.db, taskId)
+    this.taskState.completeExecution(taskId, status, stats, status === 'ready' ? null : new Date().toISOString())
+    return { executionId, taskId, status: failed ? 'partially_failed' : 'completed', counts: { success, failed }, items }
   }
 
   /** 启动恢复：按 ADR-002 §5 判定未决事务，结果写回日志。 */
@@ -1470,7 +1362,7 @@ export class TaskService {
     if (this.activeReverts.has(taskId)) {
       throw new DomainError('E_TASK_BUSY', '该任务正在撤销', { taskId })
     }
-    if (task.status !== 'completed' && task.status !== 'partially_failed' && task.status !== 'reverted') {
+    if (!['ready', 'completed', 'partially_failed', 'reverted'].includes(task.status)) {
       throw new DomainError('E_TASK_STATE_INVALID', `任务状态 ${task.status} 不允许撤销`, { status: task.status })
     }
 
@@ -1481,6 +1373,7 @@ export class TaskService {
          FROM execution_items e
          WHERE e.task_id = ? AND e.execution_id = ? AND e.result = 'success'
            AND NOT EXISTS (SELECT 1 FROM revert_runs r WHERE r.id = e.execution_id)
+            AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.execution_item_id = e.id AND j.state = 'unknown')
          ORDER BY e.finished_at`,
       )
       .all(taskId, options.executionId) as unknown as Array<RevertExecutionRow & { finished_at: string | null; already_reverted: number }>
@@ -1529,7 +1422,10 @@ export class TaskService {
       withTransaction(this.db, () => {
         this.db.prepare('UPDATE revert_runs SET result = ?, finished_at = ? WHERE id = ?')
           .run(result, new Date().toISOString(), revertId)
-        if (revertedCount > 0) this.taskState.completeRevert(taskId)
+        if (revertedCount > 0 && !hasUnrevertedMoves(this.db, taskId)) {
+          const status = executionTaskStatus(this.db, taskId)
+          if (status === 'completed') this.taskState.completeRevert(taskId)
+        }
       })
       return { revertId, taskId, result, items }
     } finally {
@@ -2963,6 +2859,7 @@ function mapProposalRow(row: ProposalRow): Proposal {
     fromPath: row.abs_path,
     targetPath: row.target_path,
     status: row.status as ProposalStatus,
+    moveLocked: Boolean(row.move_recorded),
     confidenceTier: row.confidence_tier as ConfidenceTier,
     keywords: JSON.parse(row.keywords) as string[],
     snippet: row.snippet,

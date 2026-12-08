@@ -446,6 +446,7 @@
                 <h2><span class="step-chip">STEP 4</span> 执行结果</h2>
                 <span id="result-summary" class="hint"></span>
               </div>
+              <div class="row" id="result-batches" hidden aria-label="选择要查看的执行批次"></div>
               <div class="summary-tiles" id="result-tiles"></div>
               <div id="result-items"></div>
               <div id="result-conflicts" hidden>
@@ -457,8 +458,8 @@
               </div>
               <div class="row" style="margin-top: 16px">
                 <button id="retry-failed" class="btn btn-sm" type="button" hidden>重试失败项</button>
-                <button id="revert-all" class="btn btn-danger" type="button" disabled>撤销本次执行</button>
-                <button id="revert-recoverable" class="btn" type="button" disabled>仅撤销可恢复项</button>
+                <button id="revert-all" class="btn btn-danger" type="button" disabled>撤销当前批次</button>
+                <button id="revert-recoverable" class="btn" type="button" disabled>仅撤销本批可恢复项</button>
                 <span class="hint">撤销前会确认范围；被修改或被占用的项标「不可恢复」，绝不覆盖（BR-09）</span>
               </div>
               <div id="revert-summary" class="hint" style="margin-top: 12px"></div>

@@ -7,7 +7,7 @@
  * 通道内的动作必须命中下表，未登记的调用一律拒绝（白名单）。
  */
 
-import type { TaskService } from '../domain/service.ts'
+import type { ExecuteOptions, ListProposalsOptions, TaskService } from '../domain/service.ts'
 import type { ModelConfig } from '../domain/model.ts'
 import { DomainError } from '../domain/errors.ts'
 import type {
@@ -170,7 +170,7 @@ export const ROUTES: Route[] = [
     operationId: 'listProposals',
     status: 200,
     handle: (service, ctx) =>
-      service.listProposals(ctx.params.taskId!, body<{ group?: 'directory' | 'topic'; limit?: number }>(ctx)),
+      service.listProposals(ctx.params.taskId!, body<ListProposalsOptions>(ctx)),
   },
   {
     method: 'PATCH',
@@ -209,7 +209,13 @@ export const ROUTES: Route[] = [
     path: '/v1/tasks/{taskId}/executions',
     operationId: 'startExecution',
     status: 202,
-    handle: (service, ctx) => service.execute(ctx.params.taskId!, body<{ limit?: number }>(ctx)),
+    handle: (service, ctx) => {
+      const request = body<ExecuteOptions>(ctx)
+      if (!Array.isArray(request.selection) || request.selection.length === 0) {
+        throw new DomainError('E_INVALID_ARGUMENT', '执行前必须提交已核对的文件清单')
+      }
+      return service.execute(ctx.params.taskId!, request)
+    },
   },
   {
     method: 'GET',

@@ -236,13 +236,13 @@ describe('FR-12：撤销失败与重试', () => {
     assert.equal(service.listExecutions(taskId).items.length, 1)
   })
 
-  it('部分成功后以 reverted 展示，重试只移动失败项', async () => {
+  it('部分撤销不会把整个任务标为已撤销，重试只移动失败项', async () => {
     const { taskId, executionId, targets } = await executeAll()
     const [blockedTarget] = targets as [string, string]
     service = new TaskService(db, fakePolicy(), undefined, new OccupiedFileOps(new Set([blockedTarget])))
     const partial = await service.revert(taskId, { executionId })
     assert.equal(partial.result, 'partially_completed')
-    assert.equal(service.getTask(taskId).status, 'reverted')
+    assert.equal(service.getTask(taskId).status, 'completed')
     const failed = partial.items.find((item) => item.result === 'failed')
     assert.ok(failed)
     assert.equal(partial.items.filter((item) => item.result === 'reverted').length, 1)
@@ -251,6 +251,7 @@ describe('FR-12：撤销失败与重试', () => {
     service = new TaskService(db, fakePolicy(), undefined, available)
     const retry = await service.revert(taskId, { executionId })
     assert.equal(retry.result, 'completed')
+    assert.equal(service.getTask(taskId).status, 'reverted')
     assert.deepEqual(retry.items.map((item) => item.executionItemId), [failed.executionItemId])
     assert.deepEqual(available.attempts, [blockedTarget])
     await assert.rejects(service.revert(taskId, { executionId }), fullyReverted)

@@ -407,6 +407,12 @@ paths:
           required: false
           schema:
             $ref: '#/components/schemas/ConfidenceTier'
+        - name: executionReady
+          in: query
+          required: false
+          description: 只返回已确认且尚未尝试执行的建议，用于执行前核对范围
+          schema:
+            type: boolean
         - name: limit
           in: query
           required: false
@@ -579,7 +585,7 @@ paths:
       description: |
         只执行 status=confirmed 的建议；每条执行项必须先写 JournalEntry.prepare 再落盘（BR-01、NFR-R-01）。
         同一 Task 在 executing 状态下再次调用返回 409（BR-10）。
-        默认整批执行；limit 用于超上限拆批（D-03）。
+        只执行 selection 指定且与确认时目标一致的建议；limit 用于超上限拆批（D-03）。
       requestBody:
         required: true
         content:
@@ -1169,6 +1175,8 @@ components:
         - E_TASK_NOT_FOUND：任务不存在（404）
         - E_TASK_BUSY：任务正在执行（BR-10，409）
         - E_TASK_STATE_INVALID：状态迁移非法（SRS 5.4，409）
+        - E_SOURCE_CHANGED：文件状态已与扫描快照不符，需要重新扫描确认（409）
+        - E_MOVE_STATE_UNKNOWN：移动后无法核实文件状态，需要人工检查（DC-07，409）
         - E_NAME_CONFLICT：目标同名（BR-02，409）
         - E_HASH_MISMATCH：复制后哈希校验不一致，已回滚（NFR-R-05，409）
         - E_UNDO_WINDOW_EXPIRED：超出撤销窗口（D-02，409）
@@ -1190,6 +1198,8 @@ components:
         - E_TASK_NOT_FOUND
         - E_TASK_BUSY
         - E_TASK_STATE_INVALID
+        - E_SOURCE_CHANGED
+        - E_MOVE_STATE_UNKNOWN
         - E_NAME_CONFLICT
         - E_HASH_MISMATCH
         - E_UNDO_WINDOW_EXPIRED
@@ -1395,6 +1405,9 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/ProposalStatus'
+        moveLocked:
+          type: boolean
+          description: 该建议已有移动结果或待核对，预览不再允许编辑
         confidenceTier:
           $ref: '#/components/schemas/ConfidenceTier'
         keywords:
@@ -1442,6 +1455,9 @@ components:
             $ref: '#/components/schemas/Proposal'
         counts:
           $ref: '#/components/schemas/ProposalCounts'
+        executionReadyCount:
+          type: integer
+          description: 首次加载普通预览时返回尚未尝试的已确认建议总数
         nextCursor:
           type: string
           nullable: true
@@ -1632,20 +1648,26 @@ components:
 
     StartExecutionRequest:
       type: object
+      required: [selection]
       properties:
-        scope:
-          type: string
-          enum: [all, group]
-          default: all
-        groupPath:
-          type: string
-          nullable: true
-          description: scope=group 时的目标目录
         limit:
           type: integer
           minimum: 1
           maximum: 10000
           description: 单批上限（BR-23）；缺省取设置项 maxBatch，服务端再按 maxBatch 收敛
+        selection:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          description: 本批确认清单。任一建议不再可执行或目标与清单不符时，整批拒绝。
+          items:
+            type: object
+            required: [proposalId, targetPath]
+            properties:
+              proposalId:
+                type: string
+              targetPath:
+                type: string
 
     ExecutionItem:
       type: object

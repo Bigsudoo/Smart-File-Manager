@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, parse } from 'node:path'
 import type { Database } from './db.ts'
 import { DomainError, isDomainError, type ErrorCode } from './errors.ts'
-import { mapFileAccessError, type FileOps } from './file-ops.ts'
+import { mapFileAccessError, mapFsError, type FileOps, type FileStat } from './file-ops.ts'
 import type { Journal, JournalMode } from './journal.ts'
 
 /** 测试用：模拟进程在此刻崩溃（不写任何后续日志）。 */
@@ -44,6 +44,7 @@ export interface ExecuteInput {
   toPath: string
   /** 执行批次标识；撤销产生的执行项写入撤销批次 id。 */
   executionId?: string | null
+  expectedSource?: FileStat
   /** 事务类型：正向整理为 move，撤销为 revertMove（ADR-002 §5.5）。 */
   op?: 'move' | 'revertMove'
 }
@@ -54,6 +55,14 @@ export interface ExecuteResult {
   result: 'success' | 'failed'
   errorCode: ErrorCode | null
   message: string | null
+}
+
+function executionFailure(error: unknown, input: ExecuteInput): DomainError | null {
+  if (isDomainError(error)) return error
+  if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+    return mapFsError(error, input.fromPath, input.toPath)
+  }
+  return mapFileAccessError(error, input.fromPath, input.toPath)
 }
 
 export class MoveTransaction {
@@ -70,17 +79,19 @@ export class MoveTransaction {
   }
 
   async run(input: ExecuteInput): Promise<ExecuteResult> {
-    const sourceStat = await this.ops.statFile(input.fromPath)
-    if (sourceStat === null) {
-      throw new DomainError('E_TASK_STATE_INVALID', '源文件不存在或不是普通文件', {
-        fromPath: input.fromPath,
-      })
-    }
-
     const mode: JournalMode =
       parse(input.fromPath).root.toLowerCase() === parse(input.toPath).root.toLowerCase() ? 'rename' : 'copy'
     const executionItemId = randomUUID()
-    const contentHash = await this.ops.hashFile(input.fromPath)
+    let contentHash: string
+    try {
+      await this.checkSource(input)
+      contentHash = await this.ops.hashFile(input.fromPath)
+      if (input.expectedSource) await this.checkSource(input)
+    } catch (error) {
+      const failure = executionFailure(error, input)
+      if (!failure) throw error
+      return this.finish(input, executionItemId, mode, 'failed', failure.code, failure.message)
+    }
     const tmpPath = mode === 'copy' ? this.ops.tempNameFor(input.toPath) : null
 
     this.journal.append({
@@ -100,34 +111,46 @@ export class MoveTransaction {
 
     try {
       await this.hooks.beforeApply?.(input)
-      if (mode === 'rename') {
-        await this.runRename(executionItemId, input, contentHash)
-      } else {
-        await this.runCopy(executionItemId, input, contentHash, tmpPath!)
-      }
-      return this.finish(input, executionItemId, mode, 'success', null, null)
+      if (input.expectedSource) await this.checkSource(input)
+      const unknown = mode === 'rename'
+        ? await this.runRename(executionItemId, input, contentHash)
+        : await this.runCopy(executionItemId, input, contentHash, tmpPath!)
+      return unknown
+        ? this.finish(input, executionItemId, mode, 'failed', 'E_MOVE_STATE_UNKNOWN', unknown)
+        : this.finish(input, executionItemId, mode, 'success', null, null)
     } catch (error) {
       if (error instanceof SimulatedCrash) throw error
-      const failure = isDomainError(error) ? error : mapFileAccessError(error, input.fromPath, input.toPath)
+      const failure = executionFailure(error, input)
       if (!failure) throw error
-      // 文件操作失败：只要源文件未被改动，就可以安全回滚（ADR-002 §3）。
+      const applied = this.journal.latest(executionItemId)?.state === 'applied'
+      const code = applied ? 'E_MOVE_STATE_UNKNOWN' : failure.code
+      const message = applied ? `已执行文件操作，但无法核对结果：${failure.message}` : failure.message
       this.journal.append({
         executionItemId,
         op: 'move',
-        state: 'rolledBack',
+        state: applied ? 'unknown' : 'rolledBack',
         mode,
         fromPath: input.fromPath,
         toPath: input.toPath,
         tmpPath,
         contentHash,
-        errorCode: failure.code,
-        reason: failure.message,
+        errorCode: code,
+        reason: message,
       })
-      return this.finish(input, executionItemId, mode, 'failed', failure.code, failure.message)
+      return this.finish(input, executionItemId, mode, 'failed', code, message)
     }
   }
 
-  private async runRename(executionItemId: string, input: ExecuteInput, hash: string): Promise<void> {
+  private async checkSource(input: ExecuteInput): Promise<void> {
+    const source = await this.ops.statFile(input.fromPath)
+    if (!source) throw new DomainError('E_TASK_STATE_INVALID', '源文件不存在或不是普通文件', { fromPath: input.fromPath })
+    const expected = input.expectedSource
+    if (expected && (source.size !== expected.size || Math.round(source.mtimeMs) !== expected.mtimeMs)) {
+      throw new DomainError('E_SOURCE_CHANGED', '源文件自扫描后已变化，请重新扫描并确认', { fromPath: input.fromPath })
+    }
+  }
+
+  private async runRename(executionItemId: string, input: ExecuteInput, hash: string): Promise<string | null> {
     await this.ops.ensureDir(dirname(input.toPath))
     await this.ops.renameNoOverwrite(input.fromPath, input.toPath)
     if (this.hooks.afterRename) await this.hooks.afterRename(input)
@@ -158,10 +181,11 @@ export class MoveTransaction {
         toPath: input.toPath,
         contentHash: hash,
       })
-      return
+      return null
     }
 
     // 复核不通过属于"现场与预期不符"，按 DC-07 标 unknown，不自动再动文件。
+    const reason = '改名后复核未通过：目标缺失、源仍存在或哈希不一致'
     this.journal.append({
       executionItemId,
       op: 'rename',
@@ -170,11 +194,13 @@ export class MoveTransaction {
       fromPath: input.fromPath,
       toPath: input.toPath,
       contentHash: hash,
-      reason: '改名后复核未通过：目标缺失、源仍存在或哈希不一致',
+      errorCode: 'E_MOVE_STATE_UNKNOWN',
+      reason,
     })
+    return reason
   }
 
-  private async runCopy(executionItemId: string, input: ExecuteInput, hash: string, tmpPath: string): Promise<void> {
+  private async runCopy(executionItemId: string, input: ExecuteInput, hash: string, tmpPath: string): Promise<string | null> {
     await this.ops.copyFile(input.fromPath, tmpPath)
     if (this.hooks.afterCopy) await this.hooks.afterCopy({ tmpPath })
 
@@ -204,6 +230,7 @@ export class MoveTransaction {
     const target = await this.ops.statFile(input.toPath)
     const targetHash = target ? await this.ops.hashFile(input.toPath) : null
     if (!target || targetHash !== hash) {
+      const reason = '落位后复核未通过：目标缺失或哈希不一致'
       this.journal.append({
         executionItemId,
         op: 'rename',
@@ -212,18 +239,21 @@ export class MoveTransaction {
         fromPath: input.fromPath,
         toPath: input.toPath,
         contentHash: hash,
-        reason: '落位后复核未通过：目标缺失或哈希不一致',
+        errorCode: 'E_MOVE_STATE_UNKNOWN',
+        reason,
       })
-      return
+      return reason
     }
 
     if (this.hooks.beforeDeleteSource) await this.hooks.beforeDeleteSource(input)
 
     try {
+      if (input.expectedSource) await this.checkSource(input)
       await this.ops.unlink(input.fromPath)
       await this.ops.flushDirectory(parse(input.toPath).dir)
     } catch (error) {
       const code = isDomainError(error) ? error.code : 'E_INTERNAL'
+      const reason = '目标已就位，但无法确认删除源文件或完成刷新，需人工核对'
       this.journal.append({
         executionItemId,
         op: 'deleteSource',
@@ -233,9 +263,9 @@ export class MoveTransaction {
         toPath: input.toPath,
         contentHash: hash,
         errorCode: code,
-        reason: '目标已就位但删除源文件失败，源与目标同时存在，需人工确认',
+        reason,
       })
-      return
+      return reason
     }
 
     this.journal.append({
@@ -247,6 +277,7 @@ export class MoveTransaction {
       toPath: input.toPath,
       contentHash: hash,
     })
+    return null
   }
 
   private finish(

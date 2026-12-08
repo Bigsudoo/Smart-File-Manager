@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join, parse } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { Journal } from '../src/domain/journal.ts'
@@ -52,6 +52,34 @@ function transaction(hooks: ExecutorHooks = {}): MoveTransaction {
 }
 
 describe('同卷 rename', () => {
+  it('读取哈希期间文件消失也会保留本批失败记录', async () => {
+    const from = await touch(dir, 'disappears.pdf')
+    const to = join(dir, 'out.pdf')
+    const interrupted = new class extends NodeFileOps {
+      override async hashFile(): Promise<string> {
+        throw Object.assign(new Error('源文件在读取时消失'), { code: 'ENOENT' })
+      }
+    }()
+    const result = await new MoveTransaction(db, interrupted, journal).run({
+      taskId: 't1', proposalId: 'p1', fromPath: from, toPath: to, executionId: 'batch',
+    })
+    assert.equal(result.result, 'failed')
+    assert.equal(db.prepare('SELECT result FROM execution_items WHERE execution_id = ?').get('batch')?.result, 'failed')
+    assert.equal(journal.latest(result.executionItemId), null)
+  })
+
+  it('移动后复核不一致标记未知，不计为成功', async () => {
+    const from = await touch(dir, 'before.pdf', 'confirmed content')
+    const to = join(dir, 'after.pdf')
+    const result = await transaction({ afterRename: async () => { await writeFile(to, 'changed content') } })
+      .run({ taskId: 't1', proposalId: 'p1', fromPath: from, toPath: to })
+    assert.equal(result.result, 'failed')
+    assert.equal(result.errorCode, 'E_MOVE_STATE_UNKNOWN')
+    assert.equal(journal.latest(result.executionItemId)?.state, 'unknown')
+    const stored = db.prepare('SELECT result FROM execution_items WHERE id = ?').get(result.executionItemId)
+    assert.equal(stored?.result, 'failed')
+  })
+
   it('成功时：文件落位、源消失、日志三段式齐全', async () => {
     const from = await touch(dir, 'src/实验报告.pdf', 'hello')
     const to = join(dir, 'dst', '实验报告.pdf')
