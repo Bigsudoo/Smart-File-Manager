@@ -66,12 +66,12 @@ const state = {
   selected: new Set(),
   selectionReady: false,
   lastExecutionId: null,
-  view: 'directory',
   filter: 'all',
   records: [],
   indexes: [],
   exclusionRules: [],
-  collapsedGroups: new Set(),
+  previewGroupsCollapsed: false,
+  previewGroupOverrides: new Set(),
   proposalCursor: null,
   recordItemFilter: 'all',
   recordDetail: null,
@@ -483,9 +483,6 @@ function updatePreviewToolbar() {
   $('refresh-preview').disabled = state.busy
   $('find-duplicates').disabled = state.busy || state.proposals.length === 0
   $('load-more').hidden = !state.proposalCursor || state.busy
-  document.querySelectorAll('#view-tabs .view-tab').forEach((tab) => {
-    tab.classList.toggle('is-active', tab.dataset.view === state.view)
-  })
 }
 
 /** 分页加载更多建议（10k 级任务不再只显示前 1000 条）。 */
@@ -730,61 +727,6 @@ function renderProposalRow(proposal, onSelectionChange) {
   return row
 }
 
-function targetDirectory(path) {
-  const directory = path.replace(/[\\/][^\\/]*$/, '')
-  return /^(?:[a-z]:)?$/i.test(directory) && /^[\\/]/.test(path.slice(directory.length))
-    ? path.slice(0, directory.length + 1) : directory
-}
-
-function previewPathKey(path) {
-  return /^(?:[a-z]:|\/\/)/i.test(path) ? path.toLowerCase() : path
-}
-
-function collectPreviewGroups(proposals) {
-  const groups = new Map()
-  const roots = state.previewScopeRoots.map((root) => {
-    const path = root.replaceAll('\\', '/').replace(/\/+$/, '')
-    return { path, key: previewPathKey(path) }
-  }).sort((a, b) => b.path.length - a.path.length)
-
-  for (const proposal of proposals) {
-    const topic = state.view === 'topic' ? proposal.topic ?? '未归类（需复核）' : null
-    const directory = targetDirectory(proposal.targetPath)
-    const path = directory.replaceAll('\\', '/').replace(/\/+$/, '')
-    const key = previewPathKey(path)
-    const scope = topic === null ? roots.find((root) => key === root.key || key.startsWith(`${root.key}/`)) : null
-    const root = scope && key !== scope.key ? scope : null
-    const names = root ? path.slice(root.path.length + 1).split('/') : [topic ?? directory]
-    let children = groups
-    let currentPath = root?.path ?? ''
-    let group
-    for (const [depth, name] of names.entries()) {
-      const absolute = root ? (currentPath += `/${name}`) : path
-      const groupPath = topic ?? (directory.includes('\\') ? absolute.replaceAll('/', '\\') : absolute)
-      const groupKey = topic === null ? `directory:${previewPathKey(absolute)}` : `topic:${topic}`
-      group = children.get(groupKey)
-      if (!group) {
-        group = {
-          key: groupKey,
-          path: groupPath || directory,
-          label: depth === 0 ? groupPath || directory : name,
-          items: [],
-          pendingItems: [],
-          children: new Map(),
-          count: 0,
-        }
-        children.set(groupKey, group)
-      }
-      group.count += 1
-      if (proposal.status === 'pending') group.pendingItems.push(proposal)
-      children = group.children
-    }
-    group.items.push(proposal)
-  }
-
-  return groups
-}
-
 function syncPreviewSelection(container) {
   for (const check of container.querySelectorAll('.proposal > input[type="checkbox"]')) {
     check.checked = state.selected.has(check.parentElement.dataset.id)
@@ -804,6 +746,7 @@ function setPreviewSelection(all) {
 function renderPreviewGroup(entry, onSelectionChange = () => {}) {
   const { key, path, label, items, pendingItems, children, count } = entry
   const group = el('div', 'preview-group')
+  group.dataset.groupKey = key
   const title = el('div', 'group-title')
   const toggle = el('button', 'group-toggle')
   toggle.type = 'button'
@@ -827,7 +770,7 @@ function renderPreviewGroup(entry, onSelectionChange = () => {}) {
 
   const body = el('div', 'group-content')
   const renderBody = () => {
-    const collapsed = state.collapsedGroups.has(key)
+    const collapsed = state.previewGroupsCollapsed !== state.previewGroupOverrides.has(key)
     caret.textContent = collapsed ? '▸' : '▾'
     toggle.setAttribute('aria-expanded', String(!collapsed))
     body.hidden = collapsed
@@ -854,8 +797,8 @@ function renderPreviewGroup(entry, onSelectionChange = () => {}) {
     updatePreviewToolbar()
   })
   toggle.addEventListener('click', () => {
-    if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key)
-    else state.collapsedGroups.add(key)
+    if (state.previewGroupOverrides.has(key)) state.previewGroupOverrides.delete(key)
+    else state.previewGroupOverrides.add(key)
     renderBody()
   })
   toggle.append(caret, el('b', undefined, label), el('span', undefined, `${count} 条`))
@@ -864,6 +807,23 @@ function renderPreviewGroup(entry, onSelectionChange = () => {}) {
   updateGroupCheck()
   renderBody()
   return group
+}
+
+function setPreviewGroupsCollapsed(collapsed) {
+  const host = $('preview-groups')
+  const groups = [...host.querySelectorAll(':scope > .preview-group')]
+  const anchor = groups.find((group) => group.getBoundingClientRect().bottom > 0)
+  const offset = anchor?.getBoundingClientRect().top
+  state.previewGroupsCollapsed = collapsed
+  state.previewGroupOverrides.clear()
+  renderPreview()
+  if (anchor && offset < 0) {
+    const replacement = [...host.children].find((group) => group.dataset.groupKey === anchor.dataset.groupKey)
+    if (replacement) {
+      const bounds = replacement.getBoundingClientRect()
+      window.scrollBy(0, bounds.top - Math.max(offset, 1 - bounds.height))
+    }
+  }
 }
 
 function renderPreview() {
@@ -892,11 +852,13 @@ function renderPreview() {
 
   const host = $('preview-groups')
   host.replaceChildren()
+  $('collapse-preview-groups').disabled = visible.length === 0
+  $('expand-preview-groups').disabled = visible.length === 0
 
   if (visible.length === 0) {
     host.append(el('div', 'empty', filter === 'all' ? '没有建议：可能扫描结果为空，或全部命中排除项。' : '当前筛选条件下没有文件。'))
   } else {
-    const groups = [...collectPreviewGroups(visible).values()].sort((a, b) => a.label.localeCompare(b.label))
+    const groups = [...collectPreviewGroups(visible, state.previewScopeRoots).values()].sort((a, b) => a.label.localeCompare(b.label))
     const fragment = document.createDocumentFragment()
     for (const group of groups) {
       fragment.append(renderPreviewGroup(group))
@@ -971,7 +933,8 @@ async function loadPreview(taskId) {
   $('duplicate-section').hidden = true
 
   if (!state.selectionReady) {
-    state.collapsedGroups.clear()
+    state.previewGroupsCollapsed = false
+    state.previewGroupOverrides.clear()
     state.selected = new Set(page.items.filter(globalThis.isSelectedByDefault).map((item) => item.id))
     state.selectionReady = true
   } else {
@@ -2147,12 +2110,8 @@ document.querySelectorAll('#nav .nav-item[data-page]').forEach((item) => {
   item.addEventListener('click', () => showPage(item.dataset.page))
 })
 
-$('view-tabs').addEventListener('click', (event) => {
-  const target = event.target
-  if (!(target instanceof HTMLElement) || !target.dataset.view) return
-  state.view = target.dataset.view
-  renderPreview()
-})
+$('collapse-preview-groups').addEventListener('click', () => setPreviewGroupsCollapsed(true))
+$('expand-preview-groups').addEventListener('click', () => setPreviewGroupsCollapsed(false))
 
 $('exclude-lists').addEventListener('click', (event) => {
   const target = event.target

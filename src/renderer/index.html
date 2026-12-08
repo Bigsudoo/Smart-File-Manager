@@ -399,10 +399,8 @@
                 <span id="preview-summary" class="hint"></span>
               </div>
               <div class="toolbar">
-                <div class="view-tabs" id="view-tabs">
-                  <button class="view-tab is-active" data-view="directory" type="button">目录树</button>
-                  <button class="view-tab" data-view="topic" type="button">按主题分组</button>
-                </div>
+                <button id="collapse-preview-groups" class="btn btn-sm" type="button">全部折叠</button>
+                <button id="expand-preview-groups" class="btn btn-sm" type="button">全部展开</button>
                 <span class="count-chip" data-filter="pending" role="button" tabindex="0" title="只看待确认">待确认 <b id="count-pending">0</b></span>
                 <span class="count-chip" data-filter="confirmed" role="button" tabindex="0" title="只看已确认">已确认 <b id="count-confirmed">0</b></span>
                 <span class="count-chip" data-filter="conflict" role="button" tabindex="0" title="只看冲突">冲突 <b id="count-conflict">0</b></span>
@@ -717,6 +715,7 @@
 
     <script src="./directory-exclusions.js"></script>
     <script src="./selection-policy.js"></script>
+    <script src="./preview-groups.js"></script>
     <script src="./renderer.js"></script>
   </body>
 </html>
