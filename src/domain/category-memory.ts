@@ -14,21 +14,24 @@ export type ConfirmedLeafCache = Map<string, ConfirmedLeafHistory>
 
 function readConfirmedLeaves(db: Database, taskId: string, root: string): ConfirmedLeafHistory {
   const rows = db.prepare(`
-    SELECT e.id, e.to_path, instr(p.reason, '目标目录由用户指定') > 0 AS user_chosen
+    SELECT e.task_id, e.to_path, instr(p.reason, '目标目录由用户指定') > 0 AS user_chosen
     FROM execution_items e JOIN proposals p ON p.id = e.proposal_id
     WHERE e.result = 'success' AND p.status = 'confirmed' AND e.task_id <> ?
       AND e.task_id IN (SELECT task_id FROM scope_items WHERE path = ? COLLATE NOCASE)
       AND instr(p.reason, '文件名由用户指定') = 0
+      AND NOT EXISTS (SELECT 1 FROM revert_runs r WHERE r.id = e.execution_id)
+      AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.execution_item_id = e.id AND j.state = 'unknown')
       AND e.id NOT IN (
         SELECT r.execution_item_id FROM revert_items r WHERE r.result = 'reverted'
       )
-  `).iterate(taskId, root) as Iterable<{ to_path: string; user_chosen: number }>
+  `).iterate(taskId, root) as Iterable<{ task_id: string; to_path: string; user_chosen: number }>
 
   const byTopic: LeavesByTopic = new Map()
   const topicCountsByLeaf: ConfirmedLeafHistory['topicCountsByLeaf'] = new Map()
   const userCountsByLeaf: ConfirmedLeafHistory['userCountsByLeaf'] = new Map()
+  const countedUserTasks = new Set<string>()
   const rootKey = foldPath(root)
-  for (const { to_path: target, user_chosen: userChosen } of rows) {
+  for (const { task_id: previousTask, to_path: target, user_chosen: userChosen } of rows) {
     if (!isAbsolute(target)) continue
     const directory = dirname(target)
     const parent = dirname(directory)
@@ -41,6 +44,11 @@ function readConfirmedLeaves(db: Database, taskId: string, root: string): Confir
       byTopic.set(topic, leaves)
     }
     const leafKey = canonicalLeaf(leaf).toLowerCase()
+    if (userChosen) {
+      const key = JSON.stringify([previousTask, leafKey, topic])
+      if (countedUserTasks.has(key)) continue
+      countedUserTasks.add(key)
+    }
     const countsByLeaf = userChosen ? userCountsByLeaf : topicCountsByLeaf
     const topicCounts = countsByLeaf.get(leafKey) ?? new Map<string, number>()
     topicCounts.set(topic, (topicCounts.get(topic) ?? 0) + 1)
@@ -66,7 +74,7 @@ export function hasConfirmedTopicFor(db: Database, taskId: string, root: string,
   return confirmedHistory(db, taskId, root, cache).topicCountsByLeaf.has(canonicalLeaf(leaf).toLowerCase())
 }
 
-/** FR-06：两次成功的手工指定才形成偏好。并列时继续使用常规落位。 */
+/** FR-06：至少两个独立任务的成功手工指定才形成偏好。并列时继续使用常规落位。 */
 export function userChosenTopics(db: Database, taskId: string, root: string, leaf: string, cache?: ConfirmedLeafCache): string | undefined {
   const counts = confirmedHistory(db, taskId, root, cache).userCountsByLeaf.get(canonicalLeaf(leaf).toLowerCase())
   if (!counts) return undefined

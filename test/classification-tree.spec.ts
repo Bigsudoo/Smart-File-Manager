@@ -1,6 +1,7 @@
 /** 本机目录树建议、预览与确认后的移动（FR-06~FR-11、BR-01/04/06/07）。 */
 
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, symlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -195,7 +196,7 @@ describe('扫描复用已确认叶子', () => {
     assert.equal(proposal.confidenceTier, 'medium')
     assert.match(proposal.reason, reused)
     assert.doesNotMatch(proposal.reason, /模型建议的新目录/)
-    assert.equal(spy.mock.calls.filter(({ arguments: [sql] }) => sql.includes('SELECT e.id, e.to_path')).length, 1)
+    assert.equal(spy.mock.calls.filter(({ arguments: [sql] }) => sql.includes('AS user_chosen')).length, 1)
     assert.deepEqual(confirmedLeaves(db, proposal.taskId, scanRoot, '文书档案'), new Set())
   })
 
@@ -288,7 +289,8 @@ describe('按用户指定学习大类（FR-06、BR-04、BR-06）', () => {
 
   async function executeChosen(count: number, mode: 'chosen' | 'automatic' | 'rename' = 'chosen') {
     const service = new TaskService(db, fakePolicy())
-    for (let index = 0; index < count; index++) await touch(scanRoot, `${mode}-${index}会议纪要.txt`, text)
+    const prefix = randomUUID()
+    for (let index = 0; index < count; index++) await touch(scanRoot, `${mode}-${prefix}-${index}会议纪要.txt`, text)
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const items = service.listProposals(task.id).items
@@ -319,7 +321,8 @@ describe('按用户指定学习大类（FR-06、BR-04、BR-06）', () => {
 
   it('两次手工指定优先于三次自动历史和固定映射，给中档和专属理由', async () => {
     await executeChosen(3, 'automatic')
-    await executeChosen(2)
+    await executeChosen(1)
+    await executeChosen(1)
     const proposal = await followup()
     assert.equal(dominantTopicFor(db, proposal.taskId, scanRoot, '会议纪要'), '文书档案')
     assert.equal(proposal.targetPath, join(scanRoot, '学术科研', '会议纪要', newName))
@@ -334,9 +337,17 @@ describe('按用户指定学习大类（FR-06、BR-04、BR-06）', () => {
     assert.doesNotMatch(proposal.reason, learnedReason)
   })
 
+  it('一次批量指定两份文件只算一次用户偏好', async () => {
+    await executeChosen(2)
+    const proposal = await followup()
+    assert.equal(proposal.targetPath, join(scanRoot, '文书档案', '会议纪要', newName))
+    assert.doesNotMatch(proposal.reason, learnedReason)
+  })
+
   for (const inaccessible of ['排除', '越界'] as const) {
     it(`历史目标${inaccessible}时回退到固定映射`, async () => {
-      await executeChosen(2)
+      await executeChosen(1)
+      await executeChosen(1)
       if (inaccessible === '越界') {
         await rename(join(scanRoot, '学术科研'), join(scanRoot, '已迁移资料'))
         await symlink(workDir, join(scanRoot, '学术科研'), process.platform === 'win32' ? 'junction' : 'dir')
