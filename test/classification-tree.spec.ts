@@ -564,6 +564,25 @@ describe('使用小类映射确定大类（FR-06）', () => {
     assert.equal(service.listProposals(task.id).items[0]?.targetPath, join(scanRoot, '文书档案', name))
   })
 
+  it('两份章节 PDF 由本地规则直接落学术科研的书籍目录', async () => {
+    const names = ['第一节 文明图景.pdf', '第五节 近代转型.pdf']
+    for (const name of names) await touch(scanRoot, name, '非空 PDF 夹具，标题规则会跳过正文。')
+    const leafCalls: ModelFilePayload[] = []
+    let groupingCalls = 0
+    const service = createService(async () => { groupingCalls++; return [] }, leafCalls)
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const proposals = service.listProposals(task.id).items
+    assert.equal(proposals.length, 2)
+    for (const { fileName, targetPath, confidenceTier, reason } of proposals) {
+      assert.equal(targetPath, join(scanRoot, '学术科研', '书籍', fileName))
+      assert.equal(confidenceTier, 'medium')
+      assert.match(reason, /文件名用途明确，本次跳过正文提取/)
+    }
+    assert.deepEqual(leafCalls, [])
+    assert.equal(groupingCalls, 0)
+  })
+
   it('整批都能映射时不发出任何模型请求', async () => {
     for (const [name] of examples) await touch(scanRoot, name, '本季度已确认相关事项。')
     let groupingCalls = 0

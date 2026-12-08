@@ -78,6 +78,7 @@ export const LEAF_TOPICS: ReadonlyMap<string, CategoryTopic> = new Map([
   ['作业', '教学相关'],
   ['实验报告', '学术科研'],
   ['文献', '学术科研'],
+  ['书籍', '学术科研'],
   ['票据', '申请与证明'],
   ['申请材料', '申请与证明'],
   ['物品管理', '文书档案'],
