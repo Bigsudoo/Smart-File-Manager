@@ -14,7 +14,7 @@ import { scanTiming } from './scan-timing.ts'
 export interface Classification {
   /** 建议的目标子目录名。 */
   subdir: string
-  /** 主题聚合视图的分组键（D-05）。 */
+  /** 分类建议的主题键，用于归纳大类。 */
   topic: string | null
   keywords: string[]
   snippet: string
@@ -33,6 +33,8 @@ export interface ModelAdapter {
   classify(file: ScannedFile, snippet?: string, snippetNote?: string | null): Classification
 }
 
+export type RuleSource = 'common' | 'corpus' | 'mixed'
+
 interface Rule {
   keyword: string | string[]
   subdir: string
@@ -41,37 +43,39 @@ interface Rule {
   fileNameOnly?: boolean
   /** 主题词要求完整用途标题；同义词组只凭文件名落位，最高为中档。 */
   weakEvidence?: boolean
+  source: RuleSource
 }
 
+// corpus 取自既有评测语料，存在过拟合风险。mixed 为通用词与语料驱动词共用的同义词组。
 const RULES: Rule[] = [
-  { keyword: '实验', subdir: '实验报告', documentOnly: true, weakEvidence: true },
-  { keyword: '报告', subdir: '报告', documentOnly: true, weakEvidence: true },
-  { keyword: ['作业', '复习题', '练习题', '习题', '练习'], subdir: '作业', documentOnly: false, fileNameOnly: true, weakEvidence: true },
-  { keyword: '论文', subdir: '文献', documentOnly: true, weakEvidence: true },
-  { keyword: '文献', subdir: '文献', documentOnly: true, weakEvidence: true },
+  { keyword: '实验', subdir: '实验报告', documentOnly: true, weakEvidence: true, source: 'common' },
+  { keyword: '报告', subdir: '报告', documentOnly: true, weakEvidence: true, source: 'common' },
+  { keyword: ['作业', '复习题', '练习题', '习题', '练习'], subdir: '作业', documentOnly: false, fileNameOnly: true, weakEvidence: true, source: 'common' },
+  { keyword: '论文', subdir: '文献', documentOnly: true, weakEvidence: true, source: 'common' },
+  { keyword: '文献', subdir: '文献', documentOnly: true, weakEvidence: true, source: 'common' },
   { keyword: ['课件', '课程讲义', '授课讲义', '课程講義', '講義', '讲义', '授课材料', '教学材料'],
-    subdir: '课件', documentOnly: false, fileNameOnly: true, weakEvidence: true },
-  { keyword: 'ppt', subdir: '课件', documentOnly: false },
-  { keyword: '笔记', subdir: '笔记', documentOnly: true },
+    subdir: '课件', documentOnly: false, fileNameOnly: true, weakEvidence: true, source: 'common' },
+  { keyword: 'ppt', subdir: '课件', documentOnly: false, source: 'common' },
+  { keyword: '笔记', subdir: '笔记', documentOnly: true, source: 'common' },
   { keyword: ['会议纪要', '会议记录', '碰头记录', '讨论记录'],
-    subdir: '会议纪要', documentOnly: true, fileNameOnly: true, weakEvidence: true },
+    subdir: '会议纪要', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'common' },
   { keyword: ['采购合同', '租赁合同', '劳动合同', '合同协议', '合同', '协议', '合约'],
-    subdir: '合同', documentOnly: true, fileNameOnly: true, weakEvidence: true },
+    subdir: '合同', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'mixed' },
   { keyword: ['增值税发票', '电子发票', '报销凭证', '票据报销', '票据', '发票', '收据', '报销单'],
-    subdir: '票据', documentOnly: true, fileNameOnly: true, weakEvidence: true },
-  { keyword: '技术文档', subdir: '技术文档', documentOnly: true, fileNameOnly: true },
-  { keyword: '通知公告', subdir: '通知公告', documentOnly: true, fileNameOnly: true },
-  { keyword: '读书摘录', subdir: '笔记', documentOnly: true, fileNameOnly: true },
-  { keyword: '题解', subdir: '作业', documentOnly: true, fileNameOnly: true, weakEvidence: true },
-  { keyword: '试卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true },
-  { keyword: '考卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true },
-  { keyword: '考试大纲', subdir: '考试资料', documentOnly: true, fileNameOnly: true },
-  { keyword: '教材', subdir: '教材与参考资料', documentOnly: true, fileNameOnly: true },
-  { keyword: '参考书', subdir: '教材与参考资料', documentOnly: true, fileNameOnly: true },
-  { keyword: '教学大纲', subdir: '教学管理', documentOnly: true, fileNameOnly: true },
-  { keyword: '评价标准', subdir: '教学管理', documentOnly: true, fileNameOnly: true },
-  { keyword: '评分细则', subdir: '教学管理', documentOnly: true, fileNameOnly: true },
-  { keyword: '课程表', subdir: '教学管理', documentOnly: true, fileNameOnly: true },
+    subdir: '票据', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'mixed' },
+  { keyword: '技术文档', subdir: '技术文档', documentOnly: true, fileNameOnly: true, source: 'corpus' },
+  { keyword: '通知公告', subdir: '通知公告', documentOnly: true, fileNameOnly: true, source: 'corpus' },
+  { keyword: '读书摘录', subdir: '笔记', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: '题解', subdir: '作业', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'common' },
+  { keyword: '试卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: '考卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: '考试大纲', subdir: '考试资料', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: '教材', subdir: '教材与参考资料', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: '参考书', subdir: '教材与参考资料', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: '教学大纲', subdir: '教学管理', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: '评价标准', subdir: '教学管理', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: '评分细则', subdir: '教学管理', documentOnly: true, fileNameOnly: true, source: 'common' },
+  { keyword: '课程表', subdir: '教学管理', documentOnly: true, fileNameOnly: true, source: 'common' },
 ]
 
 const UNCLASSIFIED = '未归类'
@@ -91,6 +95,7 @@ export interface RuleMatchAnalysis {
   matchedKeywords: string[]
   isAmbiguous: boolean
   ambiguityReasons: AmbiguityReason[]
+  ruleSource?: RuleSource
 }
 
 interface MatchedRule {
@@ -180,6 +185,7 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
       matchedKeywords: ['ISBN', '出版信息'],
       isAmbiguous: false,
       ambiguityReasons: [],
+      ruleSource: 'common',
     }
   }
 
@@ -234,6 +240,8 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
     matchedKeywords,
     isAmbiguous: reasons.length > 0,
     ambiguityReasons: reasons,
+    ruleSource: useStrongBody && literalBody.some(({ rule }) => rule.source !== first.rule.source)
+      ? 'mixed' : first.rule.source,
   }
 }
 

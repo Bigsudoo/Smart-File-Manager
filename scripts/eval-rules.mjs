@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +14,7 @@ const categoryToLeaf = new Map([
   ['课程作业', '作业'], ['技术文档', '技术文档'], ['通知公告', '通知公告'], ['票据报销', '票据'],
 ])
 const labels = { A: '无命中', B: '弱证据', C: '多候选', D: '可直接定' }
+const ruleSources = ['common', 'corpus', 'mixed']
 const testRoot = 'D:\\folio_test'
 const output = fileURLToPath(new URL('../release/rule-eval/', import.meta.url))
 const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' })
@@ -47,25 +49,37 @@ async function findCorpus() {
   return candidates[0].path
 }
 
-async function readCorpus(corpus) {
+async function readCorpus(corpus, dataset) {
   const entries = await readdir(corpus, { withFileTypes: true })
   const manifestInside = entries.some((entry) => entry.name === 'manifest.csv' && entry.isFile())
-  const manifest = join(manifestInside ? corpus : dirname(corpus), 'manifest.csv')
-  const files = manifestInside && entries.some((entry) => entry.name === 'files' && entry.isDirectory())
+  const heldOut = dataset !== 'training'
+  const manifest = heldOut ? join(dirname(corpus), `${basename(corpus)}-manifest.csv`)
+    : join(manifestInside ? corpus : dirname(corpus), 'manifest.csv')
+  const files = !heldOut && manifestInside && entries.some((entry) => entry.name === 'files' && entry.isDirectory())
     ? join(corpus, 'files') : corpus
   const [header, ...rows] = parseCsv(await readFile(manifest, 'utf8'))
-  if (header?.join(',') !== 'relative_path,expected_category,filing_type,notes') {
+  const baseColumns = 'relative_path,expected_category,filing_type,notes'
+  if (!header || (heldOut
+    ? header.slice(0, 6).join(',') !== `${baseColumns},dataset,sha256`
+    : header.join(',') !== baseColumns)) {
     throw new Error(`manifest.csv 列名不符合要求：${manifest}`)
   }
   const seen = new Set()
   const samples = []
   let boundaries = 0
   for (const row of rows) {
-    const [name, expected, filing] = row
-    if (row.length !== 4 || !name || /[\\/:]/u.test(name) || name === '.' || name === '..' || seen.has(name.toLowerCase())) {
+    const [name, expected, filing, , group, sha256] = row
+    if (row.length !== header.length || !name || /[\\/:]/u.test(name) || name === '.' || name === '..' || seen.has(name.toLowerCase())) {
       throw new Error(`manifest.csv 含无效或重复的平铺文件名：${name}`)
     }
     seen.add(name.toLowerCase())
+    if (heldOut) {
+      if (!expected || !['A', 'B'].includes(group) || !/^[\da-f]{64}$/u.test(sha256)) {
+        throw new Error(`留出集样本缺少预期类别、组别或 SHA-256：${name}`)
+      }
+      if (group === dataset) samples.push({ name, expected, path: join(files, name), sha256 })
+      continue
+    }
     if (filing === '边界') {
       boundaries += 1
       continue
@@ -74,6 +88,13 @@ async function readCorpus(corpus) {
     samples.push({ name, expected, path: join(files, name) })
   }
   if (!samples.length) throw new Error(`manifest.csv 中没有可评测的样本：${manifest}`)
+  if (heldOut) {
+    const allFiles = entries.filter((entry) => entry.isFile() && seen.has(entry.name.toLowerCase()))
+    if (allFiles.length !== entries.length || entries.length !== seen.size) throw new Error('留出集目录与平铺清单不一致')
+    for (const { path, sha256 } of samples) {
+      if (createHash('sha256').update(await readFile(path)).digest('hex') !== sha256) throw new Error(`留出集 SHA-256 不一致：${path}`)
+    }
+  }
   return { samples, boundaries }
 }
 
@@ -87,20 +108,21 @@ async function evaluate(sample, history) {
   const { name, expected, path } = sample
   const info = await lstat(path)
   if (!info.isFile()) throw new Error(`样本不是普通文件：${path}`)
-  const { snippet, note } = await extractSnippet(path)
   const file = {
     absPath: path, relPath: name, size: info.size, mtimeMs: info.mtimeMs, fileType: classifyFileType(name),
   }
+  const { snippet, note } = file.fileType === 'archive' || file.fileType === 'image'
+    ? { snippet: '', note: null } : await extractSnippet(path)
   const result = analyzeRuleMatches(file, snippet, note)
   const group = bucket(result)
-  const expectedLeaf = categoryToLeaf.get(expected)
+  const expectedLeaf = categoryToLeaf.get(expected) ?? expected
   const notCovered = !CLASSIFICATION_SUBDIRS.has(expectedLeaf)
   const actual = result.classification.subdir
   const prediction = group === 'A' ? '无命中' : actual === UNCLASSIFIED_GROUP ? '未定' : actual
   const localTopic = group === 'D' && !needsCategoryReview(file, result.classification)
     ? await resolveLocalTopic(dirname(path), canonicalLeaf(actual), history) : undefined
   return { name, expected, expectedLeaf, notCovered, actual, prediction, group, keywords: result.matchedKeywords,
-    suggestedTopic: localTopic?.topic ?? '' }
+    suggestedTopic: localTopic?.topic ?? '', source: result.ruleSource ?? '' }
 }
 
 function candidateTerms(name) {
@@ -140,9 +162,29 @@ function fraction(numerator, denominator) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { corpus: { type: 'string' }, 'history-db': { type: 'string' } } })
-  const corpus = values.corpus ? resolve(values.corpus) : await findCorpus()
-  const { samples, boundaries } = await readCorpus(corpus)
+  const { values } = parseArgs({ options: {
+    corpus: { type: 'string' }, 'history-db': { type: 'string' }, 'held-out': { type: 'string' }, dataset: { type: 'string' },
+  } })
+  const heldOut = Boolean(values['held-out'])
+  if (heldOut ? values.corpus || values['history-db'] || !['A', 'B'].includes(values.dataset ?? 'A')
+    : values.dataset || values['held-out'] !== undefined) {
+    throw new Error('用法：--held-out <平铺目录> [--dataset A|B]；留出评测单独运行')
+  }
+  const dataset = heldOut ? values.dataset ?? 'A' : 'training'
+  const corpus = heldOut ? resolve(values['held-out']) : values.corpus ? resolve(values.corpus) : await findCorpus()
+  const { samples, boundaries } = await readCorpus(corpus, dataset)
+  await mkdir(output, { recursive: true })
+  const prefix = `${basename(corpus)}-${dataset}-${new Date().toISOString().replaceAll(':', '-')}`
+  if (dataset === 'B') {
+    const frozenHashes = samples.map(({ sha256 }) => sha256).sort().join('\n')
+    const key = createHash('sha256').update(frozenHashes).digest('hex')
+    try {
+      await writeFile(join(output, `held-out-B-${key}.json`), JSON.stringify({ corpus, prefix, startedAt: new Date() }), { flag: 'wx' })
+    } catch (error) {
+      if (error.code === 'EEXIST') throw new Error('该冻结 B 组已启动过最终确认，禁止重复评测')
+      throw error
+    }
+  }
   const results = []
   const db = values['history-db'] ? new (await import('node:sqlite')).DatabaseSync(resolve(values['history-db']), { readOnly: true }) : undefined
   try {
@@ -158,7 +200,12 @@ async function main() {
   const correct = scorable.filter(({ actual, expectedLeaf }) => actual === expectedLeaf).length
   const uncovered = results.filter(({ notCovered }) => notCovered).length
   const misses = results.filter(({ group }) => group === 'A')
-  const candidates = countCandidates(misses)
+  const candidates = heldOut ? [] : countCandidates(misses)
+  const sourceRows = ruleSources.map((source) => {
+    const predictions = direct.filter((row) => row.source === source)
+    return { source, dataset, direct: predictions.length,
+      correct: predictions.filter(({ actual, expectedLeaf }) => actual === expectedLeaf).length }
+  })
   // 同一组文件里的重叠切词只展示最长候选，完整明细仍写入 CSV。
   const samplesByCandidate = new Set()
   const shortlist = candidates.filter(([, matches]) => {
@@ -173,51 +220,54 @@ async function main() {
   })
   const columns = ['notCovered', '无命中', '未定', ...new Set(results.map(({ prediction }) => prediction)
     .filter((prediction) => prediction !== '无命中' && prediction !== '未定'))]
-  const matrix = [...categoryToLeaf.keys()].map((expected) => {
+  const matrix = [...new Set(results.map(({ expected }) => expected))].map((expected) => {
     const row = results.filter((result) => result.expected === expected)
     return [expected, row.length, ...columns.map((column) => row.filter(({ notCovered, prediction }) =>
       column === 'notCovered' ? notCovered : prediction === column).length)]
   })
   const matrixHeader = ['期望类别', '样本数', ...columns]
-  const missRows = [['文件名', '桶', '命中的词', '是否含用途词(待填)', '建议类别(待填)'],
-    ...misses.map(({ name, keywords }) => [name, 'A 无命中', keywords.join('、'), '', ''])]
+  const missRows = [['文件名', '桶', '命中的词', '是否含用途词(待填)', '建议类别(待填)', 'source', 'dataset'],
+    ...misses.map(({ name, keywords, source }) => [name, 'A 无命中', keywords.join('、'), '', '', source, dataset])]
 
   console.log(`语料 ${corpus}，共 ${results.length} 条，排除 ${boundaries} 条边界样本`)
   console.table(counts)
-  console.log(`覆盖率 ${fraction(direct.length, results.length)}，准确率 ${fraction(correct, scorable.length)}，notCovered ${uncovered} 条（D 桶 ${direct.length - scorable.length} 条）`)
+  console.log(`覆盖率 ${fraction(direct.length, results.length)}，准确率 ${fraction(correct, direct.length)}，notCovered ${uncovered} 条（D 桶 ${direct.length - scorable.length} 条）`)
+  const sourceTable = sourceRows.map((row) => ({ source: row.source, dataset, 覆盖率: fraction(row.direct, results.length), 准确率: fraction(row.correct, row.direct) }))
+  console.table(sourceTable)
   console.table([
     { 指标: '规则可定小类', 结果: fraction(direct.length, results.length) },
     { 指标: '其中能定大类', 结果: fraction(fullyOffline, direct.length) },
     { 指标: '完全离线可定', 结果: fraction(fullyOffline, results.length) },
   ])
-  if (direct.length !== scorable.length) console.log(`按全部 D 桶计算的正确命中占比 ${fraction(correct, direct.length)}`)
+  if (direct.length !== scorable.length) console.log(`仅限现有类目的规则准确率 ${fraction(correct, scorable.length)}`)
   console.log('混淆矩阵中的 notCovered 为独立计数，其余列按规则实际输出计数。')
   console.table(matrix.map((row) => Object.fromEntries(matrixHeader.map((key, index) => [key, row[index]]))))
   console.log('未命中清单（前 20 条）')
   console.log(csv(missRows.slice(0, 21)).slice(1).trimEnd())
-  console.log(`A 桶文件名待人工确认的高频候选（按文件数）：${shortlist.slice(0, 10)
+  if (!heldOut) console.log(`A 桶文件名待人工确认的高频候选（按文件数）：${shortlist.slice(0, 10)
     .map(([term, matches]) => `${term} ${matches.length}`).join('、') || '没有重复出现的候选'}`)
 
-  await mkdir(output, { recursive: true })
-  const prefix = `${basename(corpus)}-${new Date().toISOString().replaceAll(':', '-')}`
   await Promise.all([
+    writeFile(join(output, `${prefix}-metrics.json`), JSON.stringify({ dataset, total: results.length, direct: direct.length, correct, sources: sourceRows }, null, 2)),
+    writeFile(join(output, `${prefix}-sources.csv`), csv([['source', 'dataset', '覆盖率', '准确率'],
+      ...sourceTable.map((row) => [row.source, dataset, row.覆盖率, row.准确率])])),
     writeFile(join(output, `${prefix}-summary.csv`), csv([
       ['指标', '数量/值'], ...counts.map((row) => [row.桶, row.占比]), ['边界（排除）', boundaries],
-      ['覆盖率', fraction(direct.length, results.length)], ['准确率', fraction(correct, scorable.length)],
+      ['覆盖率', fraction(direct.length, results.length)], ['准确率', fraction(correct, direct.length)],
       ['notCovered', uncovered], ['D 桶 notCovered', direct.length - scorable.length],
       ['规则可定小类', fraction(direct.length, results.length)], ['其中能定大类', fraction(fullyOffline, direct.length)],
       ['完全离线可定', fraction(fullyOffline, results.length)],
     ])),
     writeFile(join(output, `${prefix}-results.csv`), csv([
-      ['文件名', '期望类别', '桶', '规则小类', 'suggestedTopic'],
-      ...results.map(({ name, expected, group, prediction, suggestedTopic }) => [name, expected, group, prediction, suggestedTopic]),
+      ['文件名', '期望类别', '桶', '规则小类', 'suggestedTopic', 'source', 'dataset'],
+      ...results.map(({ name, expected, group, prediction, suggestedTopic, source }) => [name, expected, group, prediction, suggestedTopic, source, dataset]),
     ])),
     writeFile(join(output, `${prefix}-confusion.csv`), csv([matrixHeader, ...matrix])),
     writeFile(join(output, `${prefix}-unmatched.csv`), csv(missRows)),
-    writeFile(join(output, `${prefix}-candidates.csv`), csv([
+    ...(!heldOut ? [writeFile(join(output, `${prefix}-candidates.csv`), csv([
       ['词', '出现文件数', '期望类别', '文件名'], ...candidates.map(([term, matches]) => [term, matches.length,
         [...new Set(matches.map(({ expected }) => expected))].join('、'), matches.map(({ name }) => name).join(' | ')]),
-    ])),
+    ]))] : []),
   ])
   console.log(`已写入 ${output}`)
 }
