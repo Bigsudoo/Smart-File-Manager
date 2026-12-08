@@ -191,13 +191,15 @@ describe('歧义判定：analyzeRuleMatches', () => {
     assert.ok(conflict.ambiguityReasons.includes('rule-conflict'))
   })
 
-  it('实验报告的通用后缀不导致歧义，独立的报告命中仍保留', () => {
+  it('保留实验报告的具体线索，普通报告不再作为规则小类', () => {
     const analysis = analyzeRuleMatches(file('实验报告.docx'), '')
     assert.deepEqual(analysis.matchedSubdirs, ['实验报告'])
     assert.equal(analysis.isAmbiguous, false)
-    const conflict = analyzeRuleMatches(file('实验报告与项目报告.docx'))
-    assert.deepEqual(conflict.matchedSubdirs, ['实验报告', '报告'])
-    assert.ok(conflict.ambiguityReasons.includes('rule-conflict'))
+    const mixed = analyzeRuleMatches(file('实验报告与项目报告.docx'))
+    assert.deepEqual(mixed.matchedSubdirs, ['实验报告'])
+    assert.ok(!mixed.ambiguityReasons.includes('rule-conflict'))
+    assert.deepEqual(analyzeRuleMatches(file('年度工作报告.docx')).matchedSubdirs, [])
+    assert.ok(!CLASSIFICATION_SUBDIRS.has('报告'))
   })
 
   it('正文为空的复习题、试卷和评价标准由本地规则给出建议', () => {

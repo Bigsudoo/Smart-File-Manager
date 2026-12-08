@@ -49,7 +49,6 @@ interface Rule {
 // corpus 取自既有评测语料，存在过拟合风险。mixed 为通用词与语料驱动词共用的同义词组。
 const RULES: Rule[] = [
   { keyword: '实验', subdir: '实验报告', documentOnly: true, weakEvidence: true, source: 'common' },
-  { keyword: '报告', subdir: '报告', documentOnly: true, weakEvidence: true, source: 'common' },
   { keyword: ['作业', '复习题', '练习题', '习题', '练习'], subdir: '作业', documentOnly: false, fileNameOnly: true, weakEvidence: true, source: 'common' },
   { keyword: '论文', subdir: '文献', documentOnly: true, weakEvidence: true, source: 'common' },
   { keyword: '文献', subdir: '文献', documentOnly: true, weakEvidence: true, source: 'common' },
@@ -141,18 +140,15 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   const loweredName = baseName.toLowerCase()
   const title = loweredName.replace(/\.[^.]+$/, '').replace(/\s*[（(]\d+[）)]\s*$/u, '').trim()
   const loweredSnippet = snippet.toLowerCase()
-  // 「实验报告」整体属于实验类，其中的「报告」不能作为第二个类别的证据。
-  const nameWithoutExperimentReport = loweredName.replaceAll('实验报告', '')
-  const snippetWithoutExperimentReport = loweredSnippet.replaceAll('实验报告', '')
   const isDocument = file.fileType === 'document'
 
   const matched: MatchedRule[] = []
   for (const rule of RULES) {
     if (rule.fileNameOnly && rule.documentOnly && !isDocument) continue
     const grouped = Array.isArray(rule.keyword)
-    const inName = matchKeyword(rule.keyword, rule.keyword === '报告' ? nameWithoutExperimentReport : loweredName)
+    const inName = matchKeyword(rule.keyword, loweredName)
     const inSnippet = (!rule.fileNameOnly || grouped && rule.subdir !== '书籍') &&
-      matchKeyword(rule.keyword, rule.keyword === '报告' ? snippetWithoutExperimentReport : loweredSnippet)
+      matchKeyword(rule.keyword, loweredSnippet)
     const keyword = inName || inSnippet
     if (!keyword) continue
     // 章节和分册标记是书籍的兜底线索。已有明确用途的标题（如「第8章复习题」）沿用其用途。

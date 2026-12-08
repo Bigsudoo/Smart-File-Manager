@@ -68,7 +68,9 @@ export async function placeCategory(
     ? sourceLeaf : groupedLeaf
   const fallback = isUsableCategoryLeaf(leaf) ? OTHER_TOPIC : UNCLASSIFIED_GROUP
   const broadLeaf = isBroadCategoryLeaf(leaf) || isBroadCategoryLeaf(sourceLeaf)
-  const usableLeaf = !broadLeaf && isUsableCategoryLeaf(leaf) ? leaf : null
+  // 「报告」只描述形式。模型给出这个通用名时，保留大类落点，具体用途由用户指定。
+  const genericReport = leaf === '报告'
+  const usableLeaf = !broadLeaf && !genericReport && isUsableCategoryLeaf(leaf) ? leaf : null
   const mayInfer = !explicit && topic !== UNCLASSIFIED_GROUP && usableLeaf !== null
   const batchTopic = mayInfer && batchTopics?.size === 1 ? [...batchTopics][0] : undefined
   const dominant = mayInfer && usableLeaf !== null && !batchTopic
@@ -85,7 +87,7 @@ export async function placeCategory(
       blockPresetRoot = await existing
     }
   }
-  if (!modelGrouping && !concrete && !blockPresetRoot) return
+  if (!modelGrouping && !concrete && !blockPresetRoot && !genericReport) return
 
   for (const parent of new Set([concrete, fallback])) {
     if (!parent) continue
@@ -96,7 +98,7 @@ export async function placeCategory(
       topic === OTHER_TOPIC && parent === fallback && !blockPresetRoot, checkDirectory)
     if (!targetDir) continue
     const placedLeaf = targetDir !== join(root, parent)
-    if ((!modelGrouping && !explicit || inferred && inferred !== 'mapped') && !placedLeaf) continue
+    if ((!modelGrouping && !explicit || inferred && inferred !== 'mapped') && !placedLeaf && !genericReport) continue
     return {
       targetDir, topic: parent, broadLeaf, reusedLeaf: confirmed && placedLeaf, topicSource: inferred,
       fallback: inferred ? undefined : confirmed ? 'history' : parent === topic ? undefined : 'default',
