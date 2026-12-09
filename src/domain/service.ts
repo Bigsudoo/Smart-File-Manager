@@ -737,8 +737,11 @@ export class TaskService {
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
       const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(canonicalLeaf(candidate.subdir))
       let finalDir = classification.modelReviewDirectory ?? placement?.targetDir ?? join(scopeRoot, broadLeaf ? UNCLASSIFIED_GROUP : leaf)
+      // D-01：模型模式下，只有单关键词得来的"高档"（如文件名命中 + documentOnly）要压回中档；
+      // 正文里核验到 ≥2 个类别词的文件，证据已经满足高档条件，不因模型可用而降级。
       let finalTier: ConfidenceTier = classification.modelLeafReviewTier ?? (placement?.topicSource === 'user' ? 'medium' : broadLeaf ? 'low' : highKeywords ? 'high' : placement?.reusedLeaf || placement?.topicSource === 'dominant' ? 'medium' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
-        : (placement && (placement.topicSource !== 'mapped' || categoryTree?.modelGrouping) || modelMap?.has(file.absPath)) && classification.confidenceTier === 'high' ? 'medium' : classification.confidenceTier)
+        : ((placement && (placement.topicSource !== 'mapped' || categoryTree?.modelGrouping) || modelMap?.has(file.absPath))
+            && classification.confidenceTier === 'high' && classification.keywords.length < 2) ? 'medium' : classification.confidenceTier)
       let topic = placement?.topic ??
         (broadLeaf && !classification.modelReviewDirectory ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))
       let reason = broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason

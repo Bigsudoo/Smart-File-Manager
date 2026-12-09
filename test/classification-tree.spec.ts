@@ -306,6 +306,23 @@ describe('已确认目录的高档判定（D-01）', () => {
     assert.match(followup?.reason ?? '', /复用本目录已确认的用途/)
     assert.match(followup?.reason ?? '', /关键词已核验：论文、文献/)
   })
+
+  it('模型可用但模型分类失败回退规则时，正文两个类别词仍给 high', async () => {
+    const service = new TaskService(db, fakePolicy(), undefined, undefined, undefined, () => ({
+      async test() { return { ok: true, latencyMs: 1, error: null } },
+      async listModels() { return ['fake-model'] },
+      async classify() { throw new Error('模型不可用') },
+      async groupCategories() { return [] },
+    }))
+    service.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'fake-model' })
+    await touch(scanRoot, '文献草稿.md', content)
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [proposal] = service.listProposals(task.id).items
+    assert.equal(proposal?.targetPath, join(scanRoot, '学术科研', '文献', '文献草稿.md'))
+    assert.equal(proposal?.confidenceTier, 'high')
+    assert.match(proposal?.reason ?? '', /正文包含「论文、文献」/)
+  })
 })
 
 describe('按用户指定学习大类（FR-06、BR-04、BR-06）', () => {
