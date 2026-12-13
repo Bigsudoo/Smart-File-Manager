@@ -61,6 +61,24 @@ afterEach(async () => {
 })
 
 describe('retryExecution', () => {
+  it('D-03：首目录失败不占用下一批名额，第二个目录仍执行', async () => {
+    const roots = [join(workDir, 'A'), join(workDir, 'B')]
+    const service = new TaskService(db, fakePolicy(), undefined, new FlakyFileOps())
+    await touch(roots[0]!, '实验一.txt', '实验内容')
+    await touch(roots[1]!, '实验二.txt', '实验内容')
+    const task = await service.createTask({ rangeRoots: roots })
+    await scanAndWait(service, task.id)
+    const proposalIds = service.listProposals(task.id).items.map((item) => item.id)
+    service.patchProposals(task.id, [{ op: 'confirm', proposalIds }])
+    const first = await service.execute(task.id, { limit: 1 })
+    assert.equal(first.counts.failed, 1)
+    const next = await service.execute(task.id, { limit: 1 })
+    assert.equal(next.items[0]?.fromPath, join(roots[1]!, '实验二.txt'))
+    assert.equal(next.counts.success, 1)
+    assert.equal(service.getTask(task.id).status, 'partially_failed')
+    assert.equal((await service.retryExecution(task.id, first.executionId)).counts.success, 1)
+  })
+
   it('只重试失败项，成功后任务状态变 completed', async () => {
     const root = await makeTempDir('folio-retry-root-')
     const service = new TaskService(db, fakePolicy(), undefined, new FlakyFileOps())

@@ -1169,8 +1169,8 @@ export class TaskService {
         this.db
           .prepare(`UPDATE proposals SET target_path = ?, topic = ?, reason = ?, conflict_id = NULL,
                     action = CASE WHEN ? THEN 'rename' ELSE action END,
-                    status = CASE WHEN status = 'conflict' OR (? AND status = 'confirmed') THEN 'pending' ELSE status END WHERE id = ?`)
-          .run(target, topic, reason, Number(renamed), Number(renamed), proposalId)
+                    status = CASE WHEN status IN ('conflict', 'confirmed') THEN 'pending' ELSE status END WHERE id = ?`)
+          .run(target, topic, reason, Number(renamed), proposalId)
         // 原目标的未决冲突已失效，新目标经过正常的同名检测（BR-02）。
         this.db
           .prepare('DELETE FROM conflicts WHERE proposal_id = ? AND resolved = 0')
@@ -1238,7 +1238,7 @@ export class TaskService {
          WHERE p.task_id = ? AND p.status = 'confirmed'
            AND NOT EXISTS (
              SELECT 1 FROM execution_items e
-             WHERE e.task_id = p.task_id AND e.proposal_id = p.id AND e.result = 'success'
+             WHERE e.task_id = p.task_id AND e.proposal_id = p.id
            )
          ORDER BY f.abs_path
          LIMIT ?`,
@@ -1299,7 +1299,7 @@ export class TaskService {
       executed: task.stats.executed + success,
       failed: task.stats.failed + failed,
     }
-    // D-03 拆批：还有已确认建议时任务保持 ready，便于调用方继续下一批（不重复执行成功项）。
+    // D-03：正常拆批只取尚未尝试的建议，失败项交给显式重试，避免阻塞后续目录。
     const remainingConfirmed = (
       this.db
         .prepare(
@@ -1312,7 +1312,7 @@ export class TaskService {
         )
         .get(taskId) as { n: number }
     ).n
-    const taskStatus = remainingConfirmed > 0 ? 'ready' : status
+    const taskStatus = remainingConfirmed > 0 ? 'ready' : stats.failed > 0 ? 'partially_failed' : status
     this.taskState.completeExecution(taskId, taskStatus, stats, remainingConfirmed > 0 ? null : new Date().toISOString())
 
     return { executionId, taskId, status, counts: { success, failed }, items }
