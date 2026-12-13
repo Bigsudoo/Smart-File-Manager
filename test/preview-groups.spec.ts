@@ -7,7 +7,19 @@ type Proposal = { topic: string | null; targetPath: string; status: string }
 type Group = { label: string; children: Map<string, Group>; items: Proposal[]; pendingItems: Proposal[] }
 const groupingScript = readFileSync(new URL('../src/renderer/preview-groups.js', import.meta.url), 'utf8')
 const collect = runInNewContext(`${groupingScript}\ncollectPreviewGroups`) as
-  (proposals: Proposal[], roots: string[]) => Map<string, Group>
+  (proposals: Proposal[], roots: string[], combineCategories?: boolean) => Map<string, Group>
+
+test('FR-07：全部目录按同名分类汇总，来源标签与文件目标保持独立', () => {
+  const roots = ['D:/甲', 'D:/乙']
+  const files = roots.map((root) => ({ topic: '教学', targetPath: root + '/教学/教案/课程.txt', status: 'pending' }))
+  const groups = collect(files, roots, true)
+  assert.equal(groups.size, 1)
+  const group = groups.values().next().value!
+  assert.equal(group.label, '教学')
+  assert.equal(group.pendingItems.length, 2)
+  assert.equal(group.children.size, 2)
+  assert.equal(collect(files, roots).size, 2)
+})
 
 test('D-05：预览目录树的一级目录涵盖根项与子目录项目', () => {
   const leaf = { topic: '学术科研', targetPath: 'D:\\预览\\学术科研\\实验报告\\实验汇总.pdf', status: 'pending' }

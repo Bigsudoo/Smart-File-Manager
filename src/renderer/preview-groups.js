@@ -8,7 +8,7 @@ function previewPathKey(path) {
   return /^(?:[a-z]:|\/\/)/i.test(path) ? path.toLowerCase() : path
 }
 
-function collectPreviewGroups(proposals, scopeRoots) {
+function collectPreviewGroups(proposals, scopeRoots, combineCategories = false) {
   const groups = new Map()
   const roots = scopeRoots.map((root) => {
     const path = root.replaceAll('\\', '/').replace(/\/+$/, '')
@@ -29,13 +29,15 @@ function collectPreviewGroups(proposals, scopeRoots) {
     for (const [depth, name] of names.entries()) {
       const absolute = root ? (currentPath += `/${name}`) : path
       const groupPath = unclassified ? name : (directory.includes('\\') ? absolute.replaceAll('/', '\\') : absolute)
-      const groupKey = unclassified ? 'unclassified' : `directory:${previewPathKey(absolute)}`
+      // 跨来源视图只合并分类展示，建议仍各自保留完整的目标路径。
+      const combined = combineCategories && root && depth === 0
+      const groupKey = combined ? 'category:' + name.toLowerCase() : unclassified ? 'unclassified' : `directory:${previewPathKey(absolute)}`
       group = children.get(groupKey)
       if (!group) {
         group = {
           key: groupKey,
-          path: groupPath || directory,
-          label: depth === 0 ? groupPath || directory : name,
+          path: combined ? name : groupPath || directory,
+          label: !combined && depth === 0 ? groupPath || directory : name,
           items: [],
           pendingItems: [],
           children: new Map(),

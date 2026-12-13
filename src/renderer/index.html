@@ -274,7 +274,7 @@
       .drawer-actions { margin-top: auto; padding: 14px 18px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px; }
 
       .modal { position: fixed; inset: 0; background: rgba(16, 24, 40, .45); display: flex; align-items: center; justify-content: center; z-index: 40; }
-      .modal-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 20px 22px; width: 92%; max-width: 620px; }
+      .modal-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 20px 22px; width: 92%; max-width: 620px; max-height: 88vh; overflow: auto; }
       .modal-box h3 { margin: 0 0 10px; font-size: 15px; }
       .modal-box p { font-size: 12px; color: var(--muted); margin: 6px 0; word-break: break-all; }
       .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
@@ -460,9 +460,10 @@
                 <button id="select-all-pending" class="btn btn-sm" type="button" title="全选当前列表的待确认项" disabled>全选</button>
                 <button id="clear-preview-selection" class="btn btn-sm" type="button" disabled>全不选</button>
                 <button id="confirm-selected" class="btn btn-sm btn-primary" type="button" disabled>确认所选</button>
+                <button id="confirm-across" class="btn btn-sm btn-soft" type="button" hidden>确认所有目录勾选项</button>
                 <button id="exclude-selected" class="btn btn-sm" type="button" disabled>排除所选</button>
                 <button id="unconfirm-selected" class="btn btn-sm" type="button" disabled>取消确认</button>
-                <button id="retarget-selected" class="btn btn-sm" type="button" disabled>改目标…</button>
+                <button id="retarget-selected" class="btn btn-sm btn-soft" type="button" disabled>批量改目录…</button>
                 <button id="execute-confirmed" class="btn btn-sm btn-primary" type="button" disabled>执行全部已确认项</button>
                 <button id="delete-preview-task" class="btn btn-sm btn-danger" type="button" hidden>删除本次整理</button>
               </div>
@@ -756,14 +757,16 @@
     <div id="retarget-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="retarget-title" hidden>
       <form id="retarget-form" class="modal-box">
         <h3 id="retarget-title">更改分类目录</h3>
+        <select id="retarget-scope" aria-label="批量改目录范围" hidden></select>
+        <p id="retarget-count"></p>
         <label for="retarget-path">目标目录完整路径</label>
         <input id="retarget-path" type="text" list="retarget-suggestions" required style="width:100%" />
         <datalist id="retarget-suggestions"></datalist>
-        <p>目标须位于已授权目录内。可以输入新目录，确认执行时才创建。</p>
+        <p>可浏览或输入任一授权目录下的新路径。保留文件名，目标变更后须重新确认。执行时才创建目录并移动文件。</p>
         <div class="modal-actions">
           <button id="retarget-browse" class="btn" type="button">浏览现有目录</button>
           <button id="retarget-cancel" class="btn" type="button">取消</button>
-          <button class="btn btn-primary" type="submit">保存目标</button>
+          <button class="btn btn-primary" type="submit">更新整理预览</button>
         </div>
       </form>
     </div>
@@ -774,6 +777,7 @@
         <div id="confirm-body"></div>
         <div class="modal-actions">
           <button id="confirm-cancel" class="btn" type="button">取消</button>
+          <button id="confirm-extra" class="btn btn-soft" type="button" hidden></button>
           <button id="confirm-ok" class="btn btn-primary" type="button">确认</button>
         </div>
       </div>

@@ -483,12 +483,12 @@ function pendingIds() {
   return state.proposals.filter((item) => item.status === 'pending').map((item) => item.id)
 }
 
-function pendingSelection() {
+function pendingSelection(items = state.visibleItems) {
   const tiers = { high: 0, medium: 0, low: 0 }
   const ids = []
   let pending = 0
   let selectedLow = 0
-  for (const item of state.visibleItems) {
+  for (const item of items) {
     if (item.status !== 'pending') continue
     pending += 1
     tiers[item.confidenceTier] += 1
@@ -504,8 +504,8 @@ function confirmedIds() {
   return state.visibleItems.filter((item) => item.status === 'confirmed').map((item) => item.id)
 }
 
-function selectedPending() {
-  return pendingSelection().ids
+function retargetItems(items) {
+  return items.filter((item) => state.selected.has(item.id) && ['pending', 'confirmed'].includes(item.status))
 }
 
 function selectedConfirmed() {
@@ -517,12 +517,25 @@ function updatePreviewToolbar() {
   updateStepbar()
   const { pending, tiers, ids, selectedLow } = pendingSelection()
   $('preview-selection-summary').textContent = `已选 ${ids.length} / 待确认 ${pending}，其中需复核 ${tiers.low - selectedLow} 未选（当前列表）`
-  $('select-all-pending').disabled = ids.length === pending || state.busy
+  const confirmedOnly = state.filter === 'confirmed'
+  const checkedConfirmed = selectedConfirmed().length
+  if (confirmedOnly) $('preview-selection-summary').textContent = '当前列表已勾选 ' + checkedConfirmed + ' / ' + state.visibleItems.length + ' 条已确认建议'
+  const selectAll = $('select-all-pending')
+  selectAll.title = confirmedOnly ? '全选当前列表的已确认项' : '全选当前列表的待确认项'
+  selectAll.disabled = state.busy || (confirmedOnly ? checkedConfirmed === state.visibleItems.length : ids.length === pending)
   $('clear-preview-selection').disabled = !state.visibleItems.some((item) => state.selected.has(item.id)) || state.busy
   $('confirm-selected').disabled = ids.length === 0 || state.busy
   $('exclude-selected').disabled = !state.visibleItems.some((item) => state.selected.has(item.id)) || state.busy
-  $('unconfirm-selected').disabled = selectedConfirmed().length === 0 || state.busy
-  $('retarget-selected').disabled = ids.length === 0 || state.busy
+  $('unconfirm-selected').disabled = !checkedConfirmed || state.busy || state.taskStatus !== 'ready'
+  const multi = state.previewScopeRoots.length > 1
+  const selected = pendingSelection(state.proposals).ids.length
+  $('confirm-across').hidden = !multi || selected === ids.length
+  $('confirm-across').textContent = '确认全部目录勾选项（' + selected + '）'
+  $('confirm-across').disabled = state.busy || state.taskStatus !== 'ready'
+  $('confirm-selected').disabled ||= state.taskStatus !== 'ready'
+  $('retarget-selected').disabled = !retargetItems(state.proposals).length || state.busy || state.taskStatus !== 'ready'
+  if (multi) $('preview-selection-summary').append(' · 所有目录共勾选 ' + selected + ' 条待确认')
+  $('execute-confirmed').textContent = '执行全部已确认项（' + (state.counts?.confirmed ?? 0) + '）'
   const confirmed = state.counts?.confirmed ?? 0
   // BR-02：切换预览筛选时也要显示未决冲突的阻塞原因。
   const unresolved = state.conflicts.filter((item) => !item.resolved).length
@@ -803,7 +816,7 @@ function setPreviewSelection(all) {
   if (state.busy) return
   for (const item of state.visibleItems) {
     if (!all) state.selected.delete(item.id)
-    else if (item.status === 'pending') state.selected.add(item.id)
+    else if (item.status === (state.filter === 'confirmed' ? 'confirmed' : 'pending')) state.selected.add(item.id)
   }
   syncPreviewSelection($('preview-groups'))
   updatePreviewToolbar()
@@ -893,29 +906,48 @@ function setPreviewGroupsCollapsed(collapsed) {
 }
 
 // 按原文件所属的最深授权根分区，改目标不会让文件切换来源标签。
-function sourceItems() {
+function sourceBuckets(items) {
   const roots = state.previewScopeRoots
-  if (roots.length < 2) return state.proposals
   const normalize = (path) => previewPathKey(path.replaceAll('\\', '/').replace(/\/+$/, '') + '/')
   const sorted = roots.map((root) => ({ root, prefix: normalize(root) }))
     .sort((a, b) => b.prefix.length - a.prefix.length)
   const buckets = new Map(roots.map((root) => [root, []]))
-  for (const item of state.proposals) {
+  for (const item of items) {
     const path = normalize(item.fromPath)
     const root = sorted.find(({ prefix }) => path.startsWith(prefix))?.root ?? '其他来源'
     if (!buckets.has(root)) buckets.set(root, [])
     buckets.get(root).push(item)
   }
-  if (!buckets.has(state.sourceRoot)) state.sourceRoot = roots[0]
+  return buckets
+}
+
+function sourceSummary(items) {
+  if (state.previewScopeRoots.length < 2) return []
+  const lines = []
+  for (const [root, group] of sourceBuckets(items)) {
+    if (!group.length) continue
+    const confirmed = group.filter((item) => item.status === 'confirmed').length
+    const pending = group.filter((item) => item.status === 'pending').length
+    lines.push(root + ' · 已确认 ' + confirmed + ' · 待确认 ' + pending)
+  }
+  return lines
+}
+
+function sourceItems() {
+  const roots = state.previewScopeRoots
+  if (roots.length < 2) return state.proposals
+  const buckets = new Map([[null, state.proposals], ...sourceBuckets(state.proposals)])
+  if (!buckets.has(state.sourceRoot)) state.sourceRoot = null
   const tabs = $('source-tabs')
   const offset = tabs.scrollLeft
   tabs.replaceChildren()
   const leaf = (root) => root.replaceAll('\\', '/').split('/').filter(Boolean).pop() || root
   for (const [root, items] of buckets) {
-    const label = roots.some((other) => other !== root && leaf(other) === leaf(root)) ? root : leaf(root)
-    const tab = el('button', 'view-tab', label + ' · ' + items.length)
+    const label = root === null ? '全部目录' : roots.some((other) => other !== root && leaf(other) === leaf(root)) ? root : leaf(root)
+    const confirmed = items.filter((item) => item.status === 'confirmed').length
+    const tab = el('button', 'view-tab', label + ' · 已确认 ' + confirmed + '/' + items.length)
     tab.type = 'button'
-    tab.title = root
+    tab.title = root ?? '合并查看所有来源，保留每个文件的目标位置'
     tab.classList.toggle('is-active', root === state.sourceRoot)
     tab.setAttribute('aria-pressed', String(root === state.sourceRoot))
     tab.onclick = () => {
@@ -961,9 +993,10 @@ function renderPreview() {
     $('preview-summary').textContent += ` · 筛选：${label} ${visible.length} 条`
   }
 
-  const groups = collectPreviewGroups(visible, state.previewScopeRoots)
+  const combined = state.previewScopeRoots.length > 1 && state.sourceRoot === null
+  const groups = collectPreviewGroups(visible, state.previewScopeRoots, combined)
   // 状态筛选后保留空分类，避免批量操作范围意外扩大到全部文件。
-  const categories = filter === 'all' ? groups : collectPreviewGroups(scoped, state.previewScopeRoots)
+  const categories = filter === 'all' ? groups : collectPreviewGroups(scoped, state.previewScopeRoots, combined)
   if (!categories.has(state.category)) state.category = null
   const active = groups.get(state.category)
   renderCategories(categories, groups, visible.length)
@@ -982,7 +1015,20 @@ function renderPreview() {
     collectItems(active)
   }
   const rows = document.createDocumentFragment()
-  for (const item of active?.items ?? state.visibleItems) rows.append(renderProposalRow(item))
+  const files = active?.items ?? state.visibleItems
+  const more = el('button', 'btn btn-sm')
+  let shown = 0
+  function appendPage() {
+    const page = document.createDocumentFragment()
+    for (const item of files.slice(shown, shown + 300)) page.append(renderProposalRow(item))
+    shown += page.childElementCount
+    more.before(page)
+    more.hidden = shown >= files.length
+    more.textContent = '继续显示文件（已显示 ' + shown + ' / ' + files.length + '，勾选范围包含全部匹配项）'
+  }
+  rows.append(more)
+  more.onclick = appendPage
+  appendPage()
   if (active) {
     for (const child of active.children.values()) rows.append(renderPreviewGroup(child))
   }
@@ -1082,6 +1128,14 @@ async function loadPreview(taskId) {
   const page = await invoke(`GET /v1/tasks/${taskId}/proposals`, { limit: 1000 })
   const conflicts = await invoke(`GET /v1/tasks/${taskId}/conflicts`)
   const task = await invoke(`GET /v1/tasks/${taskId}`)
+  // 按置信度排序的首屏可能完全不含后一个目录，跨目录操作必须覆盖所有页。
+  const required = task.rangeRoots.length > 1 ? Infinity : state.proposals.length
+  while (page.nextCursor && page.items.length < required) {
+    const next = await invoke(`GET /v1/tasks/${taskId}/proposals`, { limit: 1000, cursor: page.nextCursor })
+    page.items.push(...next.items)
+    page.nextCursor = next.nextCursor
+  }
+  if (taskId !== state.taskId) return
   state.proposals = page.items
   state.proposalCursor = page.nextCursor
   state.counts = page.counts
@@ -1121,22 +1175,25 @@ async function patchProposals(operations) {
   }
 }
 
-async function confirmSelected() {
+async function confirmSelected(across = false) {
   if (state.busy) return
-  const { pending, tiers, ids, selectedLow } = pendingSelection()
+  const items = across ? state.proposals : state.visibleItems
+  const { pending, tiers, ids, selectedLow } = pendingSelection(items)
   if (!ids.length) return
+  const chosen = new Set(ids)
   const remainingLow = tiers.low - selectedLow
   const lowNote = remainingLow === 0 ? '' : selectedLow === 0 ? '（未勾选）' : `（${remainingLow} 条未勾选）`
   const lines = [
-    `共 ${pending} 条：依据充分 ${tiers.high}、依据一般 ${tiers.medium}、需复核 ${tiers.low}${lowNote}（当前列表）`,
+    `共 ${pending} 条：依据充分 ${tiers.high}、依据一般 ${tiers.medium}、需复核 ${tiers.low}${lowNote}（${across ? '全部目录' : '当前列表'}）`,
     `本次确认所选 ${ids.length} 条。`,
+    ...sourceSummary(items.filter((item) => chosen.has(item.id))),
   ]
   if (selectedLow > 0) lines.push(`其中 ${selectedLow} 条需复核，请核对后再确认。`)
   state.busy = true
   updatePreviewToolbar()
   try {
     const ok = await askConfirm({ title: '确认所选建议？', lines, okText: '确认所选' })
-    if (ok) await patchProposals([{ op: 'confirm', proposalIds: ids }])
+    if (ok) return await patchProposals([{ op: 'confirm', proposalIds: ids }])
   } finally {
     state.busy = false
     updatePreviewToolbar()
@@ -1153,12 +1210,25 @@ async function unconfirmSelected() {
   if (ids.length) await patchProposals([{ op: 'unconfirm', proposalIds: ids }])
 }
 
-function askTargetDirectory(initial = '') {
+function askTargetDirectory(items, initial = '', across = items) {
+  const scope = $('retarget-scope')
+  scope.replaceChildren(new Option('当前列表勾选项（' + items.length + '）', 'current'),
+    new Option('跨目录、跨分类全部勾选项（' + across.length + '）', 'all'))
+  scope.hidden = items.length === across.length
+  const chosen = () => scope.value === 'all' ? across : items
+  scope.onchange = () => {
+    const selected = chosen()
+    const roots = [...sourceBuckets(selected)].filter(([, files]) => files.length)
+    $('retarget-count').textContent = '将 ' + selected.length + ' 个文件移到同一目录。' +
+      roots.map(([root, files]) => root + '（' + files.length + '）').join('、')
+    $('retarget-form').querySelector('[type=submit]').disabled = !selected.length
+  }
+  scope.onchange()
   const modal = $('retarget-modal')
   const form = $('retarget-form')
   const input = $('retarget-path')
   input.value = initial
-  const dirs = new Set(state.proposals.map((item) => targetDirectory(item.targetPath)))
+  const dirs = new Set([...state.previewScopeRoots, ...state.proposals.map((item) => targetDirectory(item.targetPath))])
   $('retarget-suggestions').replaceChildren(...[...dirs].map((dir) => {
     const option = document.createElement('option')
     option.value = dir
@@ -1171,6 +1241,7 @@ function askTargetDirectory(initial = '') {
     const finish = (value) => {
       modal.hidden = true
       form.onsubmit = null
+      scope.onchange = null
       modal.onkeydown = null
       $('retarget-cancel').onclick = null
       $('retarget-browse').onclick = null
@@ -1178,7 +1249,9 @@ function askTargetDirectory(initial = '') {
     }
     form.onsubmit = (event) => {
       event.preventDefault()
-      if (input.value.trim()) finish(input.value.trim())
+      if (input.value.trim() && chosen().length) {
+        finish({ op: 'setTarget', targetPath: input.value.trim(), proposalIds: chosen().map((item) => item.id) })
+      }
     }
     modal.onkeydown = (event) => {
       if (event.key === 'Escape') finish(null)
@@ -1196,32 +1269,50 @@ function askTargetDirectory(initial = '') {
 }
 
 async function retargetProposal(proposal) {
-  const targetPath = await askTargetDirectory(targetDirectory(proposal.targetPath))
-  if (!targetPath) return
-  const result = await patchProposals([{ op: 'setTarget', proposalIds: [proposal.id], targetPath }])
+  const operation = await askTargetDirectory([proposal], targetDirectory(proposal.targetPath))
+  if (!operation) return
+  const result = await patchProposals([operation])
   if (result?.applied) closeDrawer()
 }
 
 async function retargetSelected() {
-  const ids = selectedPending()
-  if (ids.length === 0) return
-  const targetPath = await askTargetDirectory()
-  if (targetPath) await patchProposals([{ op: 'setTarget', proposalIds: ids, targetPath }])
+  if (state.busy || state.taskStatus !== 'ready') return
+  const operation = await askTargetDirectory(retargetItems(state.visibleItems), '', retargetItems(state.proposals))
+  if (!operation) return
+  state.busy = true
+  updatePreviewToolbar()
+  try {
+    const result = await patchProposals([operation])
+    if (!result?.applied) return
+    state.category = null
+    state.filter = 'all'
+    state.sourceRoot = null
+    renderPreview()
+    if (!result.rejected?.length) setStatus('已更新 ' + result.applied + ' 个文件的目标目录，请核对预览并重新确认。')
+  } finally {
+    state.busy = false
+    updatePreviewToolbar()
+  }
 }
 
 /* ---------------- 执行与撤销 ---------------- */
 
-function askConfirm({ title, lines, okText = '确认' }) {
+function askConfirm({ title, lines, okText = '确认', extraText = '' }) {
   return new Promise((resolve) => {
     $('confirm-title').textContent = title
     const body = $('confirm-body')
     body.replaceChildren()
     for (const line of lines) body.append(el('p', undefined, line))
     $('confirm-ok').textContent = okText
+    const extra = $('confirm-extra')
+    extra.hidden = !extraText
+    extra.textContent = extraText
+    extra.onclick = () => cleanup('extra')
     const modal = $('confirm-modal')
     modal.hidden = false
     const cleanup = (result) => {
       modal.hidden = true
+      extra.onclick = null
       $('confirm-ok').removeEventListener('click', onOk)
       $('confirm-cancel').removeEventListener('click', onCancel)
       resolve(result)
@@ -1478,7 +1569,32 @@ async function executeConfirmed() {
     `每条都会先写事务日志，再移动并校验哈希；撤销窗口 ${settings?.undoWindowHours ?? 24} 小时。`,
     '被修改或被占用的文件将被标记为「不可恢复」，绝不覆盖。',
   ].filter(Boolean)
-  const ok = await askConfirm({ title: '确认执行移动？', lines, okText: '确认执行' })
+  if (taskId !== state.taskId || state.busy) return
+  const multi = state.previewScopeRoots.length > 1
+  const pending = [...evidence.values()].filter((item) => item.status === 'pending')
+  const selected = pending.filter((item) => state.selected.has(item.id))
+  if (multi) lines.unshift(...sourceSummary([...evidence.values()]))
+  if (pending.length) lines.unshift('还有 ' + pending.length + ' 个文件未确认。仅执行已确认项会结束本轮，未确认文件将留在原处。')
+  const ok = await askConfirm({
+    title: '确认执行移动？',
+    lines,
+    okText: pending.length ? '仅执行已确认的 ' + confirmed.length + ' 项' : '确认执行',
+    extraText: multi && pending.length
+      ? (selected.length ? '继续确认已勾选的 ' + selected.length + ' 项' : '查看待确认文件')
+      : '',
+  })
+  if (ok === 'extra') {
+    if (!selected.length) {
+      state.sourceRoot = null
+      state.category = null
+      state.filter = 'pending'
+      renderPreview()
+      return
+    }
+    const result = await confirmSelected(true)
+    if (result?.applied && !result.rejected?.length) await executeConfirmed()
+    return
+  }
   if (!ok) return setStatus('已取消执行')
 
   state.busy = true
@@ -1488,7 +1604,7 @@ async function executeConfirmed() {
     const totals = { success: 0, failed: 0 }
     const allItems = new Map()
     let lastExecutionId = null
-    for (let round = 0; round < 500; round += 1) {
+    for (let round = 0; round < batches; round += 1) {
       const report = await invoke(`POST /v1/tasks/${state.taskId}/executions`, { limit: maxBatch })
       lastExecutionId = report.executionId
       const before = allItems.size
@@ -1498,7 +1614,8 @@ async function executeConfirmed() {
       totals.success = [...allItems.values()].filter((item) => item.result === 'success').length
       totals.failed = allItems.size - totals.success
       state.lastExecutionId = report.executionId
-      await loadPreview(state.taskId)
+      const task = await invoke(`GET /v1/tasks/${state.taskId}`)
+      state.taskStatus = task.status
       // 任务仍为 ready 说明还有未执行的已确认建议；completed/partially_failed 表示本批结束。
       if (state.taskStatus !== 'ready' || (allItems.size === before && !report.counts.success)) break
       const remaining = Math.max(0, (state.counts?.confirmed ?? 0) - totals.success - totals.failed)
@@ -1511,6 +1628,7 @@ async function executeConfirmed() {
       counts: totals,
       items: [...allItems.values()],
     })
+    renderPreview()
     const outcome = state.taskStatus === 'ready' ? '仍有未执行项，请返回预览核对' : '执行完成'
     setStatus(`${outcome}：成功 ${totals.success} · 失败 ${totals.failed}`)
     void notifyUser(outcome, `成功 ${totals.success} · 失败 ${totals.failed}`)
@@ -2292,7 +2410,8 @@ $('type-row').addEventListener('change', () => {
 })
 $('select-all-pending').addEventListener('click', () => setPreviewSelection(true))
 $('clear-preview-selection').addEventListener('click', () => setPreviewSelection(false))
-$('confirm-selected').addEventListener('click', confirmSelected)
+$('confirm-selected').addEventListener('click', () => confirmSelected())
+$('confirm-across').addEventListener('click', () => confirmSelected(true))
 $('exclude-selected').addEventListener('click', excludeSelected)
 $('unconfirm-selected').addEventListener('click', unconfirmSelected)
 $('retarget-selected').addEventListener('click', retargetSelected)
