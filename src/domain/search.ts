@@ -43,9 +43,17 @@ export async function searchFiles(
       : '该范围尚未建立索引，不可检索（请先建立索引）'
   } else {
     rows = db.prepare(
-      `SELECT f.id, f.abs_path AS path, NULL AS root, f.rel_path, NULL AS name, f.file_type, f.size, f.mtime_ms,
-              p.snippet, p.keywords AS tokens, p.reason
-       FROM files f LEFT JOIN proposals p ON p.file_id = f.id LIMIT 50000`,
+      // 撤销同样追加成功的反向移动。失败的执行或重试不能改变定位路径。
+      `WITH latest AS (
+         SELECT proposal_id, MAX(rowid) AS seq FROM execution_items
+         WHERE result = 'success' GROUP BY proposal_id
+       )
+       SELECT f.id, COALESCE(e.to_path, f.abs_path) AS path, NULL AS root, f.rel_path, NULL AS name,
+              f.file_type, f.size, f.mtime_ms, p.snippet,
+              COALESCE(p.keywords, '') || ' ' || COALESCE(p.topic, '') AS tokens, p.reason
+       FROM files f LEFT JOIN proposals p ON p.file_id = f.id
+       LEFT JOIN latest l ON l.proposal_id = p.id
+       LEFT JOIN execution_items e ON e.rowid = l.seq`,
     ).all() as unknown as SearchRow[]
   }
 
@@ -64,7 +72,7 @@ export async function searchFiles(
   for (const row of rows) {
     const name = row.name ?? basename(row.path)
     const result = intent ? scoreIntent(row, name, intent) : {
-      score: scoreText(`${name} ${row.path} ${row.tokens ?? ''} ${row.snippet ?? ''} ${row.reason ?? ''}`, tokens),
+      score: scoreText(`${name} ${row.path} ${row.rel_path ?? ''} ${row.tokens ?? ''} ${row.snippet ?? ''} ${row.reason ?? ''}`, tokens),
       evidence: row.snippet || row.reason || '',
     }
     if (result.score > 0) candidates.push({ row, name, ...result })
@@ -93,6 +101,8 @@ function scoreIntent(row: SearchRow, name: string, intent: SearchIntent): { scor
   const fields = [
     { text: name, weight: 8 },
     { text: row.snippet ?? '', weight: 5 },
+    { text: row.tokens ?? '', weight: 4 },
+    { text: row.path, weight: 2 },
     { text: row.rel_path ?? (row.root ? relative(row.root, row.path) : ''), weight: 3 },
     { text: row.reason ?? '', weight: 1 },
   ].map((field) => ({ ...field, lower: field.text.toLowerCase() }))

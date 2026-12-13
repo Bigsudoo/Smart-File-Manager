@@ -79,6 +79,20 @@ async function snapshotFiles(): Promise<Record<string, string>> {
 }
 
 describe('撤销成功路径', () => {
+  it('FR-13/14：按内容查找跟随移动与撤销，返回可定位的现有路径', async () => {
+    const { taskId, executionId, targets } = await executeAll()
+    db.prepare('UPDATE proposals SET keywords = ? WHERE task_id = ?').run('["电磁感应"]', taskId)
+    const locate = async () => {
+      const { items } = await service.search({ query: '电磁感应', scope: { type: 'records' } })
+      assert.equal(items.length, 2)
+      assert.ok(items.every((item) => !item.stale))
+      return items.map((item) => item.path).sort()
+    }
+    assert.deepEqual(await locate(), targets.sort())
+    await service.revert(taskId, { executionId })
+    assert.deepEqual(await locate(), ['实验一-实验报告.pdf', '实验二-实验报告.pdf'].map((name) => join(scanRoot, name)).sort())
+  })
+
   it('文件回到原路径，反向事务写入日志并记录 revert_runs', async () => {
     const before = await snapshotTree(scanRoot)
     const { taskId, executionId } = await executeAll()
