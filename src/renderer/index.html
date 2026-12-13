@@ -494,7 +494,8 @@
               <div class="card-head">
                 <h2><span class="step-chip">STEP 4</span> 执行结果</h2>
                 <span id="result-summary" class="hint"></span>
-                <button class="btn btn-primary" type="button" id="new-round">开始下一轮整理</button>
+                <button class="btn btn-primary" type="button" id="continue-sources" hidden>继续整理其他目录</button>
+                <button class="btn" type="button" id="new-round">开始下一轮整理</button>
               </div>
               <div class="summary-tiles" id="result-tiles"></div>
               <div class="row">
@@ -777,7 +778,6 @@
         <div id="confirm-body"></div>
         <div class="modal-actions">
           <button id="confirm-cancel" class="btn" type="button">取消</button>
-          <button id="confirm-extra" class="btn btn-soft" type="button" hidden></button>
           <button id="confirm-ok" class="btn btn-primary" type="button">确认</button>
         </div>
       </div>
