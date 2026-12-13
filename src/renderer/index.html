@@ -313,6 +313,18 @@
         .searchbox input { width: 120px; }
         .stepbar .step { padding-inline: 7px; }
       }
+      #source-tabs {
+        grid-column: 1 / -1; display: flex; gap: 8px; overflow-x: auto;
+        padding: 12px 18px; margin-bottom: -18px; background: var(--surface);
+        border-bottom: 1px solid var(--border);
+      }
+      #source-tabs .view-tab { white-space: nowrap; max-width: 380px; overflow: hidden; text-overflow: ellipsis; flex: none; }
+      #source-tabs .is-active { background: var(--accent-weak); color: var(--accent-strong); }
+      #result-query { min-width: 220px; flex: 1; }
+      #result-card .card-head { flex-wrap: wrap; }
+      #result-card .result-row { grid-template-columns: minmax(0, 1fr) auto auto; overflow-wrap: anywhere; }
+      #result-pages { margin-top: 14px; justify-content: center; }
+      #revert-details summary { cursor: pointer; }
     </style>
   </head>
   <body>
@@ -320,7 +332,7 @@
       <header class="app-header">
         <div class="brand">
           <div class="brand-mark">F</div>
-          <div class="brand-text"><strong>FolioMind</strong><small>本地文件整理 · v0.1</small></div>
+          <div class="brand-text"><strong>FolioMind</strong><small>本地文件整理</small></div>
         </div>
         <nav class="nav" id="nav">
           <button class="nav-item is-active" data-page="organize" type="button">
@@ -350,7 +362,7 @@
         <header class="topbar">
           <div>
             <h1 id="page-title">整理</h1>
-            <p id="page-sub">授权目录 → 扫描 → 预览 → 执行 → 撤销</p>
+            <p id="page-sub">选择目录，核对建议后执行整理</p>
           </div>
           <div class="topbar-right">
             <nav class="stepbar" id="stepbar" aria-label="整理步骤">
@@ -423,6 +435,7 @@
               </div>
             </div>
 
+            <nav id="source-tabs" aria-label="来源目录" hidden></nav>
             <aside id="categories" hidden>
               <h2>文件分类</h2>
               <nav id="category-list" aria-label="文件分类"></nav>
@@ -480,9 +493,25 @@
               <div class="card-head">
                 <h2><span class="step-chip">STEP 4</span> 执行结果</h2>
                 <span id="result-summary" class="hint"></span>
+                <button class="btn btn-primary" type="button" id="new-round">开始下一轮整理</button>
               </div>
               <div class="summary-tiles" id="result-tiles"></div>
+              <div class="row">
+                <input type="search" id="result-query" aria-label="搜索本次整理" placeholder="搜索本次整理的内容片段、关键词、原名、新名或目录" />
+                <select id="result-filter" aria-label="执行状态">
+                  <option value="">全部状态</option><option value="success">成功</option>
+                  <option value="failed">失败</option><option value="skipped">跳过</option>
+                  <option value="reverted">已撤销</option>
+                </select>
+                <button id="result-reset" class="btn btn-sm" type="button">返回汇总</button>
+              </div>
+              <p class="hint" id="result-caption" role="status"></p>
               <div id="result-items"></div>
+              <div class="row" id="result-pages" hidden>
+                <button id="result-prev" class="btn btn-sm" type="button">上一页</button>
+                <span id="result-page" class="hint"></span>
+                <button id="result-next" class="btn btn-sm" type="button">下一页</button>
+              </div>
               <div id="result-conflicts" hidden>
                 <div class="card-head" style="margin: 18px 0 4px">
                   <h2>同名冲突（未处理）</h2>
@@ -491,13 +520,14 @@
                 <div id="result-conflict-list"></div>
               </div>
               <div class="row" style="margin-top: 16px">
+                <select id="action-batch" aria-label="重试或撤销的批次" hidden></select>
                 <button id="retry-failed" class="btn btn-sm" type="button" hidden>重试失败项</button>
                 <button id="revert-all" class="btn btn-danger" type="button" disabled>撤销本次执行</button>
                 <button id="revert-recoverable" class="btn" type="button" disabled>仅撤销可恢复项</button>
                 <span class="hint">撤销前会确认范围；被修改或被占用的项标「不可恢复」，绝不覆盖（BR-09）</span>
               </div>
               <div id="revert-summary" class="hint" style="margin-top: 12px"></div>
-              <div id="revert-items"></div>
+              <details id="revert-details" hidden><summary>查看撤销明细</summary><div id="revert-items"></div></details>
             </div>
           </section>
 

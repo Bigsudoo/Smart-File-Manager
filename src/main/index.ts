@@ -158,6 +158,7 @@ async function bootstrap(): Promise<void> {
   }
 
   mainWindow = new BrowserWindow({
+    autoHideMenuBar: true,
     width: 1180,
     height: 760,
     show: false,

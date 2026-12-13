@@ -72,6 +72,10 @@ const state = {
   exclusionRules: [],
   step: 1,
   hasResult: false,
+  sourceRoot: null,
+  resultItems: [],
+  resultPage: 0,
+  resultGroup: null,
   category: null,
   visibleItems: [],
   previewGroupsCollapsed: false,
@@ -161,6 +165,10 @@ function updateStepbar() {
   const step = state.step
   const available = [true, state.scanning || state.selectionReady, state.selectionReady, state.hasResult]
   $('categories').hidden = step !== 3
+  $('source-tabs').hidden = step !== 3 || state.previewScopeRoots.length < 2
+  $('new-round').disabled = state.busy || state.scanning
+  $('action-batch').disabled = state.busy
+  $('retry-failed').disabled = state.busy
   $('to-preview').hidden = !state.selectionReady
   const card = $(stepCards[step - 1])
   if (step !== 2 && $('status').parentElement !== card) card.querySelector('.card-head').after($('status'))
@@ -239,7 +247,10 @@ async function addDirectory() {
   try {
     const path = await pickDirectory('选择要整理的目录')
     if (!path) return setStatus('已取消选择')
-    if (!state.dirs.includes(path)) state.dirs.push(path)
+    if (!state.dirs.includes(path)) {
+      invalidatePreview()
+      state.dirs.push(path)
+    }
     renderDirs()
     updateScanButton()
     setStatus(`已添加：${path}`)
@@ -253,6 +264,7 @@ async function addExcludeDir(multi = false) {
     const { canceled, path, paths } = await invoke('POST /v1/system/pick-directory', { title: '选择要排除的目录', multi })
     if (canceled) return setStatus('已取消选择')
     const added = appendExcludedDirectories(state.exclusions.dirs, paths ?? (path ? [path] : []))
+    if (added) invalidatePreview()
     renderExclusions()
     setStatus(`已添加 ${added} 个排除目录`)
   } catch (error) {
@@ -264,12 +276,16 @@ function addExclusion(key) {
   const input = key === 'keywords' ? $('exclude-keyword') : $('exclude-ext')
   const value = input.value.trim()
   if (!value) return
-  if (!state.exclusions[key].includes(value)) state.exclusions[key].push(value)
+  if (!state.exclusions[key].includes(value)) {
+    invalidatePreview()
+    state.exclusions[key].push(value)
+  }
   input.value = ''
   renderExclusions()
 }
 
 function removeExclusion(kind, value) {
+  invalidatePreview()
   if (kind === 'dir') {
     state.dirs = state.dirs.filter((item) => item !== value)
     renderDirs()
@@ -382,9 +398,36 @@ function clearTaskPreview() {
   $('conflict-section').hidden = true
   $('duplicate-section').hidden = true
   state.hasResult = false
+  state.sourceRoot = null
+  state.resultItems = []
+  state.resultGroup = null
+  $('source-tabs').replaceChildren()
+  $('result-items').replaceChildren()
+  $('retry-failed').onclick = null
   state.visibleItems = []
   $('category-list').replaceChildren()
   showStep(1)
+}
+
+function newRound() {
+  if (state.busy || state.scanning) return
+  clearTaskPreview()
+  state.dirs = []
+  state.exclusions = { dirs: [], keywords: [], extensions: [] }
+  $('exclude-keyword').value = ''
+  $('exclude-ext').value = ''
+  renderDirs()
+  renderExclusions()
+  updateScanButton()
+  setStatus('请选择本轮目录。上轮整理可在「记录」中查看。')
+  $('pick-dir').focus()
+}
+
+function invalidatePreview() {
+  if (state.step === 1 && state.taskId) {
+    clearTaskPreview()
+    setStatus('整理范围已更新，请重新扫描。')
+  }
 }
 
 async function startScan() {
@@ -849,6 +892,45 @@ function setPreviewGroupsCollapsed(collapsed) {
   }
 }
 
+// 按原文件所属的最深授权根分区，改目标不会让文件切换来源标签。
+function sourceItems() {
+  const roots = state.previewScopeRoots
+  if (roots.length < 2) return state.proposals
+  const normalize = (path) => previewPathKey(path.replaceAll('\\', '/').replace(/\/+$/, '') + '/')
+  const sorted = roots.map((root) => ({ root, prefix: normalize(root) }))
+    .sort((a, b) => b.prefix.length - a.prefix.length)
+  const buckets = new Map(roots.map((root) => [root, []]))
+  for (const item of state.proposals) {
+    const path = normalize(item.fromPath)
+    const root = sorted.find(({ prefix }) => path.startsWith(prefix))?.root ?? '其他来源'
+    if (!buckets.has(root)) buckets.set(root, [])
+    buckets.get(root).push(item)
+  }
+  if (!buckets.has(state.sourceRoot)) state.sourceRoot = roots[0]
+  const tabs = $('source-tabs')
+  const offset = tabs.scrollLeft
+  tabs.replaceChildren()
+  const leaf = (root) => root.replaceAll('\\', '/').split('/').filter(Boolean).pop() || root
+  for (const [root, items] of buckets) {
+    const label = roots.some((other) => other !== root && leaf(other) === leaf(root)) ? root : leaf(root)
+    const tab = el('button', 'view-tab', label + ' · ' + items.length)
+    tab.type = 'button'
+    tab.title = root
+    tab.classList.toggle('is-active', root === state.sourceRoot)
+    tab.setAttribute('aria-pressed', String(root === state.sourceRoot))
+    tab.onclick = () => {
+      state.sourceRoot = root
+      state.category = null
+      state.previewGroupOverrides.clear()
+      renderPreview()
+      tabs.querySelector('.is-active').focus({ preventScroll: true })
+    }
+    tabs.append(tab)
+  }
+  tabs.scrollLeft = offset
+  return buckets.get(state.sourceRoot)
+}
+
 function renderPreview() {
   const counts = state.counts ?? { total: 0, pending: 0, confirmed: 0, excluded: 0, conflict: 0, needReview: 0 }
   $('preview-summary').textContent = `共 ${counts.total} 条 · 已加载 ${state.proposals.length} · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
@@ -862,7 +944,14 @@ function renderPreview() {
   for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
     chip.classList.toggle('active', (chip.dataset.filter ?? 'all') === filter)
   }
-  const visible = state.proposals.filter((proposal) => {
+  const scoped = sourceItems()
+  if (state.previewScopeRoots.length > 1) {
+    for (const status of ['pending', 'confirmed', 'conflict']) {
+      $('count-' + status).textContent = String(scoped.filter((item) => item.status === status).length)
+    }
+    $('count-review').textContent = String(scoped.filter((item) => item.confidenceTier === 'low').length)
+  }
+  const visible = scoped.filter((proposal) => {
     if (filter === 'all') return true
     if (filter === 'review') return proposal.confidenceTier === 'low'
     return proposal.status === filter
@@ -874,7 +963,7 @@ function renderPreview() {
 
   const groups = collectPreviewGroups(visible, state.previewScopeRoots)
   // 状态筛选后保留空分类，避免批量操作范围意外扩大到全部文件。
-  const categories = filter === 'all' ? groups : collectPreviewGroups(state.proposals, state.previewScopeRoots)
+  const categories = filter === 'all' ? groups : collectPreviewGroups(scoped, state.previewScopeRoots)
   if (!categories.has(state.category)) state.category = null
   const active = groups.get(state.category)
   renderCategories(categories, groups, visible.length)
@@ -1144,47 +1233,138 @@ function askConfirm({ title, lines, okText = '确认' }) {
   })
 }
 
+const resultLabels = { success: '成功', failed: '失败', skipped: '跳过', reverted: '已撤销' }
+
+function resultPath(item) {
+  return item.result === 'success' ? item.toPath : item.fromPath
+}
+
+function resultGroup(item) {
+  const label = resultLabels[item.result] ?? item.result
+  return label + ' · ' + (item.errorCode
+    ? item.errorCode + ' ' + explainError(item.errorCode)
+    : targetDirectory(resultPath(item)))
+}
+
+function resetResultView() {
+  $('result-query').value = ''
+  $('result-filter').value = ''
+  state.resultGroup = null
+  renderResultList()
+}
+
+function renderResultList(page = 0) {
+  const host = $('result-items')
+  host.replaceChildren()
+  const filter = $('result-filter').value
+  const words = $('result-query').value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const summary = !words.length && !filter && !state.resultGroup
+  let rows
+  if (summary) {
+    const groups = new Map()
+    for (const item of state.resultItems) {
+      const key = resultGroup(item)
+      groups.set(key, (groups.get(key) ?? 0) + 1)
+    }
+    rows = [...groups].sort((a, b) => b[1] - a[1])
+    $('result-caption').textContent = '按目录和异常原因汇总，共 ' + rows.length + ' 组。可输入多个关键词查找文件。'
+  } else {
+    rows = state.resultItems.filter((item) => {
+      if (filter && filter !== item.result) return false
+      if (state.resultGroup && resultGroup(item) !== state.resultGroup) return false
+      if (!words.length) return true
+      const p = item.evidence
+      const text = [item.fromPath, item.toPath, item.errorCode, item.message, p?.topic,
+        p?.reason, p?.snippet, p?.keywords?.join(' ')].join(' ').toLowerCase()
+      return words.every((word) => text.includes(word))
+    })
+    $('result-caption').textContent = (state.resultGroup ?? '本次整理') + ' · 匹配 ' + rows.length + ' 个文件'
+  }
+  const size = 20
+  const pages = Math.max(1, Math.ceil(rows.length / size))
+  state.resultPage = Math.max(0, Math.min(page, pages - 1))
+  $('result-pages').hidden = pages === 1
+  $('result-page').textContent = (state.resultPage + 1) + ' / ' + pages
+  $('result-prev').disabled = state.resultPage === 0
+  $('result-next').disabled = state.resultPage === pages - 1
+  $('result-reset').disabled = summary
+  for (const item of rows.slice(state.resultPage * size, (state.resultPage + 1) * size)) {
+    const row = el('div', 'result-row')
+    if (summary) {
+      const [key, count] = item
+      const open = el('button', 'btn btn-sm', '查看明细')
+      open.onclick = () => {
+        state.resultGroup = key
+        renderResultList()
+      }
+      row.append(el('span', undefined, key), el('strong', undefined, count + ' 个文件'), open)
+    } else {
+      const info = el('div')
+      info.append(el('div', 'file-name', resultPath(item)))
+      const other = item.result === 'success' ? '原位置 · ' + item.fromPath : '整理目标 · ' + item.toPath
+      info.append(el('div', 'path-line', other))
+      if (item.errorCode) info.append(el('div', 'reason-line', [item.errorCode, explainError(item.errorCode), item.message].join(' ')))
+      if (words.length && item.evidence) {
+        const p = item.evidence
+        info.append(el('div', 'reason-line', [p.keywords?.join('、'), p.snippet || p.reason].filter(Boolean).join(' · ')))
+      }
+      const reveal = el('button', 'btn btn-sm', '定位')
+      reveal.onclick = () => void revealPath(resultPath(item))
+      row.append(info, reveal, el('span', item.errorCode ? 'status-bad' : 'status-ok', resultLabels[item.result] ?? item.result))
+    }
+    host.append(row)
+  }
+}
+
 function renderExecution(report) {
   state.hasResult = true
   showStep(4)
   $('revert-summary').textContent = ''
   $('revert-items').replaceChildren()
-  $('result-summary').textContent = `批次 ${String(report.executionId).slice(0, 8)}… · ${report.status === 'completed' ? '全部成功' : '部分失败'}`
-
+  $('revert-details').hidden = true
+  state.resultItems = report.items
+  $('result-summary').textContent = '共 ' + report.items.length + ' 个文件'
   const tiles = $('result-tiles')
   tiles.replaceChildren()
-  const ok = el('div', 'tile ok')
-  ok.append(el('b', undefined, String(report.counts.success)), el('span', undefined, '成功'))
-  const bad = el('div', 'tile fail')
-  bad.append(el('b', undefined, String(report.counts.failed)), el('span', undefined, '失败'))
-  tiles.append(ok, bad)
-
-  const host = $('result-items')
-  host.replaceChildren()
-  for (const item of report.items) {
-    const row = el('div', 'result-row')
-    const info = el('div')
-    info.append(el('div', 'file-name', item.fromPath))
-    const paths = el('div', 'path-line')
-    paths.append(el('span', undefined, '→ '), el('span', 'to', item.toPath))
-    info.append(paths)
-    if (item.result !== 'success') {
-      const hint = explainError(item.errorCode)
-      info.append(el('div', 'reason-line', `${item.errorCode ?? ''}${hint ? `（${hint}）` : ''} ${item.message ?? ''}`))
+  for (const [key, label] of Object.entries(resultLabels)) {
+    const count = report.items.filter((item) => item.result === key).length
+    if (!count && !['success', 'failed'].includes(key)) continue
+    const tile = el('button', 'tile ' + (key === 'success' ? 'ok' : key === 'failed' ? 'fail' : ''))
+    tile.append(el('b', undefined, String(count)), el('span', undefined, label))
+    tile.onclick = () => {
+      state.resultGroup = null
+      $('result-filter').value = key
+      renderResultList()
     }
-    const actions = el('div', 'row')
-    const reveal = el('button', 'btn btn-sm', '定位')
-    reveal.type = 'button'
-    reveal.addEventListener('click', () => void revealPath(item.result === 'success' ? item.toPath : item.fromPath))
-    actions.append(reveal)
-    const status = el('div', item.result === 'success' ? 'status-ok' : 'status-bad', item.result === 'success' ? '成功' : '失败')
-    row.append(info, actions, status)
-    host.append(row)
+    tiles.append(tile)
   }
-
-  const retry = $('retry-failed')
-  retry.hidden = report.counts.failed === 0
-  retry.onclick = () => void retryFailed(report)
+  resetResultView()
+  const batches = new Map()
+  for (const item of report.items) {
+    const id = item.batchId ?? report.executionId
+    if (!batches.has(id)) batches.set(id, { success: 0, failed: 0 })
+    const counts = batches.get(id)
+    if (item.result === 'success' || item.result === 'failed') counts[item.result]++
+  }
+  const select = $('action-batch')
+  select.replaceChildren()
+  select.hidden = batches.size < 2
+  for (const [id, counts] of batches) {
+    const option = el('option', undefined, '第 ' + (select.length + 1) + ' 批 · 成功 ' + counts.success + ' · 失败 ' + counts.failed)
+    option.value = id
+    select.append(option)
+  }
+  if (batches.has(report.executionId)) select.value = report.executionId
+  select.onchange = () => {
+    const current = batches.get(select.value)
+    state.lastExecutionId = current?.success ? select.value : null
+    const retry = $('retry-failed')
+    retry.hidden = !current?.failed || state.taskStatus === 'reverted'
+    retry.onclick = () => void retryFailed({ executionId: select.value })
+    $('revert-all').textContent = batches.size > 1 ? '撤销所选批次' : '撤销本次执行'
+    updatePreviewToolbar()
+  }
+  select.onchange()
 
   renderResultConflicts()
 }
@@ -1239,11 +1419,17 @@ async function revealPath(path) {
 async function retryFailed(report) {
   if (!state.taskId || state.busy) return
   state.busy = true
+  updatePreviewToolbar()
   setStatus('正在重试失败项…')
   try {
     const retried = await invoke(`POST /v1/tasks/${state.taskId}/executions/${report.executionId}/retry`, {})
     await loadPreview(state.taskId)
-    renderExecution(retried)
+    const attempts = new Map(retried.items.map((item) => [item.proposalId, item]))
+    state.lastExecutionId = retried.executionId
+    renderExecution({ ...retried, items: state.resultItems.map((item) => {
+      const attempt = attempts.get(item.proposalId)
+      return attempt ? { ...attempt, batchId: retried.executionId, evidence: item.evidence } : item
+    }) })
     setStatus(`重试完成：成功 ${retried.counts.success} · 失败 ${retried.counts.failed}`)
     void notifyUser('重试完成', `成功 ${retried.counts.success} · 失败 ${retried.counts.failed}`)
   } catch (error) {
@@ -1261,7 +1447,21 @@ async function executeConfirmed() {
   if (unresolved > 0) {
     return setStatus(`仍有未决冲突 ${unresolved} 条，请先在冲突清单处理后再执行`)
   }
-  const confirmed = state.proposals.filter((item) => item.status === 'confirmed')
+  // FR-10：执行确认和结果检索需覆盖全部分页，不能只依据当前预览页。
+  const evidence = new Map(state.proposals.map((item) => [item.id, item]))
+  let cursor = state.proposalCursor
+  const taskId = state.taskId
+  try {
+    while (cursor) {
+      const page = await invoke(`GET /v1/tasks/${taskId}/proposals`, { limit: 1000, cursor })
+      for (const item of page.items) evidence.set(item.id, item)
+      cursor = page.nextCursor
+    }
+  } catch (error) {
+    return setStatus('读取完整清单失败：' + error.message)
+  }
+  if (taskId !== state.taskId || state.busy) return
+  const confirmed = [...evidence.values()].filter((item) => item.status === 'confirmed')
   const targetDirs = [...new Set(confirmed.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))]
   let settings = null
   try {
@@ -1286,18 +1486,21 @@ async function executeConfirmed() {
   setStatus('正在执行移动（先写事务日志，再逐条移动并校验）…')
   try {
     const totals = { success: 0, failed: 0 }
-    const allItems = []
+    const allItems = new Map()
     let lastExecutionId = null
     for (let round = 0; round < 500; round += 1) {
       const report = await invoke(`POST /v1/tasks/${state.taskId}/executions`, { limit: maxBatch })
       lastExecutionId = report.executionId
-      totals.success += report.counts.success
-      totals.failed += report.counts.failed
-      allItems.push(...report.items)
+      const before = allItems.size
+      for (const item of report.items) {
+        allItems.set(item.proposalId, { ...item, batchId: report.executionId, evidence: evidence.get(item.proposalId) })
+      }
+      totals.success = [...allItems.values()].filter((item) => item.result === 'success').length
+      totals.failed = allItems.size - totals.success
       state.lastExecutionId = report.executionId
       await loadPreview(state.taskId)
       // 任务仍为 ready 说明还有未执行的已确认建议；completed/partially_failed 表示本批结束。
-      if (state.taskStatus !== 'ready') break
+      if (state.taskStatus !== 'ready' || (allItems.size === before && !report.counts.success)) break
       const remaining = Math.max(0, (state.counts?.confirmed ?? 0) - totals.success - totals.failed)
       setStatus(`已执行一批，剩余约 ${remaining} 条已确认建议，继续下一批…`)
     }
@@ -1306,10 +1509,11 @@ async function executeConfirmed() {
       taskId: state.taskId,
       status: totals.failed > 0 ? 'partially_failed' : 'completed',
       counts: totals,
-      items: allItems,
+      items: [...allItems.values()],
     })
-    setStatus(`执行完成：成功 ${totals.success} · 失败 ${totals.failed}`)
-    void notifyUser('整理完成', `成功 ${totals.success} · 失败 ${totals.failed}`)
+    const outcome = state.taskStatus === 'ready' ? '仍有未执行项，请返回预览核对' : '执行完成'
+    setStatus(`${outcome}：成功 ${totals.success} · 失败 ${totals.failed}`)
+    void notifyUser(outcome, `成功 ${totals.success} · 失败 ${totals.failed}`)
   } catch (error) {
     setStatus(`执行失败：${error.message}`)
   } finally {
@@ -1362,9 +1566,14 @@ async function revertExecution(mode) {
       executionId: state.lastExecutionId,
       mode,
     })
-    if (report.result === 'completed') state.lastExecutionId = null
     await loadPreview(state.taskId)
-    showStep(4)
+    const restored = new Set(report.items.filter((item) => item.result === 'reverted').map((item) => item.executionItemId))
+    for (const item of state.resultItems) {
+      if (restored.has(item.id)) item.result = 'reverted'
+    }
+    renderExecution({ executionId: state.lastExecutionId, items: state.resultItems })
+    $('revert-details').hidden = false
+    $('revert-details').open = false
     $('revert-summary').textContent = `${REVERT_LABEL[report.result]}：共 ${report.items.length} 项`
     renderRevertItems($('revert-items'), report)
     const reverted = report.items.filter((item) => item.result === 'reverted').length
@@ -2067,7 +2276,20 @@ $('pause-scan').addEventListener('click', pauseScan)
 $('resume-scan').addEventListener('click', resumeScan)
 $('cancel-scan').addEventListener('click', cancelScan)
 $('refresh').addEventListener('click', checkHealth)
-$('type-row').addEventListener('change', updateScanButton)
+for (const id of ['result-query', 'result-filter']) {
+  $(id).addEventListener('input', () => {
+    state.resultGroup = null
+    renderResultList()
+  })
+}
+$('result-reset').onclick = resetResultView
+$('result-prev').onclick = () => renderResultList(state.resultPage - 1)
+$('result-next').onclick = () => renderResultList(state.resultPage + 1)
+$('new-round').addEventListener('click', newRound)
+$('type-row').addEventListener('change', () => {
+  invalidatePreview()
+  updateScanButton()
+})
 $('select-all-pending').addEventListener('click', () => setPreviewSelection(true))
 $('clear-preview-selection').addEventListener('click', () => setPreviewSelection(false))
 $('confirm-selected').addEventListener('click', confirmSelected)
