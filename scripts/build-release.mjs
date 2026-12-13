@@ -137,7 +137,10 @@ async function main() {
   const appDir = join(outDir, 'resources', 'app')
   await rm(appDir, { recursive: true, force: true })
   await mkdir(appDir, { recursive: true })
-  await cp(join(projectRoot, 'dist'), join(appDir, 'dist'), { recursive: true })
+  // 仅发布运行所需模块，避免将本地测试数据与日志带入便携包。
+  for (const module of ['main', 'domain', 'ipc', 'renderer', 'shared', 'worker']) {
+    await cp(join(projectRoot, 'dist', module), join(appDir, 'dist', module), { recursive: true })
+  }
 
   const rootPackage = JSON.parse(await readFile(join(projectRoot, 'package.json'), 'utf8'))
   const appPackage = {
