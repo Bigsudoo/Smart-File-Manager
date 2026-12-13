@@ -74,18 +74,11 @@
       ::-webkit-scrollbar-track { background: transparent; }
 
       /* ---------- 应用骨架 ---------- */
-      .app { display: grid; grid-template-columns: 212px 1fr; min-height: 100vh; }
-
-      .sidebar {
-        background: var(--surface);
-        border-right: 1px solid var(--border);
-        padding: 18px 12px 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 18px;
-        position: sticky;
-        top: 0;
-        height: 100vh;
+      .app { display: flex; flex-direction: column; min-height: 100vh; }
+      .app-header {
+        display: flex; align-items: center; gap: 28px; padding: 10px 20px;
+        background: var(--surface); border-bottom: 1px solid var(--border);
+        position: sticky; top: 0; z-index: 6; min-height: 64px;
       }
       .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; }
       .brand-mark {
@@ -97,10 +90,10 @@
       .brand-text strong { display: block; font-size: 14px; letter-spacing: .2px; }
       .brand-text small { color: var(--muted); font-size: 11px; }
 
-      .nav { display: flex; flex-direction: column; gap: 2px; }
+      .nav { display: flex; gap: 2px; }
       .nav-item {
         display: flex; align-items: center; gap: 10px;
-        width: 100%; padding: 9px 12px; border-radius: 9px;
+        padding: 9px 15px; white-space: nowrap; border-radius: 9px;
         background: transparent; border: 0; color: var(--muted);
         font-size: 13px; text-align: left;
       }
@@ -109,11 +102,10 @@
       .nav-item.is-active { background: var(--accent-weak); color: var(--accent-strong); font-weight: 600; }
       .nav-item.is-disabled { color: var(--faint); cursor: not-allowed; }
       .soon { margin-left: auto; font-size: 10px; border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; color: var(--faint); }
-      .sidebar-foot { margin-top: auto; padding: 10px 8px 0; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; line-height: 1.6; }
 
-      .main { display: flex; flex-direction: column; min-width: 0; }
+      .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
       .topbar {
-        position: sticky; top: 0; z-index: 5;
+        position: sticky; top: 64px; z-index: 5;
         display: flex; align-items: center; justify-content: space-between; gap: 16px;
         padding: 14px 28px;
         background: color-mix(in srgb, var(--bg) 82%, transparent);
@@ -131,7 +123,7 @@
       .stepbar .step.is-active { color: var(--accent-strong); border-color: var(--accent); background: var(--accent-weak); font-weight: 600; }
       .stepbar .step.is-done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: var(--ok-weak); }
 
-      .content { padding: 22px 28px 26px; max-width: 1160px; width: 100%; }
+      .content { padding: 22px 28px 26px; max-width: 1160px; width: 100%; margin-inline: auto; }
       .page { display: flex; flex-direction: column; gap: 18px; }
 
       .statusbar {
@@ -289,11 +281,43 @@
 
       .empty-state { text-align: center; padding: 60px 20px; color: var(--muted); }
       .empty-state h2 { font-size: 15px; margin: 0 0 6px; color: var(--text); }
+
+      .content:has(.page:not([hidden]) #preview-card:not([hidden])) { max-width: none; padding: 0; }
+      .page:has(#preview-card:not([hidden])) {
+        display: grid; grid-template-columns: clamp(180px, 19vw, 260px) minmax(0, 1fr);
+        gap: 18px; padding-right: 20px; align-items: start;
+      }
+      #categories {
+        position: sticky; top: 136px; height: calc(100vh - 136px); overflow: auto;
+        background: var(--surface); border-right: 1px solid var(--border); padding: 18px 12px;
+      }
+      #categories h2 { margin: 0 10px 14px; font-size: 14px; }
+      .category {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        width: 100%; padding: 11px 10px; margin-bottom: 3px; text-align: left;
+        background: transparent; border: 0; border-radius: 8px; color: var(--muted);
+      }
+      .category span { overflow-wrap: anywhere; }
+      .category:hover { background: var(--surface-2); }
+      .category[aria-pressed=true] { color: var(--accent-strong); background: var(--accent-weak); font-weight: 600; }
+      #preview-card { margin: 18px 0; min-width: 0; }
+      #preview-card .card-head { flex-wrap: wrap; }
+      #analysis-card { padding: 32px; }
+      #analysis-card .row { margin-top: 22px; }
+      #status:not(:empty) { display: block; margin: 10px 0; overflow-wrap: anywhere; }
+      .stepbar .step { white-space: nowrap; font-size: 13px; padding: 6px 12px; }
+      @media (max-width: 1040px) {
+        .topbar p, .brand-text small { display: none; }
+        .topbar, .app-header { padding-inline: 14px; gap: 10px; }
+        .nav-item { padding-inline: 10px; }
+        .searchbox input { width: 120px; }
+        .stepbar .step { padding-inline: 7px; }
+      }
     </style>
   </head>
   <body>
     <div class="app">
-      <aside class="sidebar">
+      <header class="app-header">
         <div class="brand">
           <div class="brand-mark">F</div>
           <div class="brand-text"><strong>FolioMind</strong><small>本地文件整理 · v0.1</small></div>
@@ -320,11 +344,7 @@
             设置
           </button>
         </nav>
-        <div class="sidebar-foot">
-          本地优先 · 不上传全文<br />
-          分类依据可核对 · 变更可撤销
-        </div>
-      </aside>
+      </header>
 
       <main class="main">
         <header class="topbar">
@@ -333,12 +353,12 @@
             <p id="page-sub">授权目录 → 扫描 → 预览 → 执行 → 撤销</p>
           </div>
           <div class="topbar-right">
-            <ol class="stepbar" id="stepbar">
-              <li class="step is-active">① 授权</li>
-              <li class="step">② 分析</li>
-              <li class="step">③ 预览</li>
-              <li class="step">④ 结果</li>
-            </ol>
+            <nav class="stepbar" id="stepbar" aria-label="整理步骤">
+              <button type="button" class="step is-active">① 授权</button>
+              <button type="button" class="step">② 分析</button>
+              <button type="button" class="step">③ 预览</button>
+              <button type="button" class="step">④ 结果</button>
+            </nav>
             <div class="searchbox" title="回车进入查找页">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
               <input id="global-search" placeholder="搜索文件（回车进入查找）" />
@@ -358,6 +378,7 @@
                 <button id="pick-dir" class="btn btn-primary" type="button">选择目录…</button>
                 <span class="hint">支持多目录；扫描与预览阶段不写物理层（BR-01）</span>
               </div>
+              <span id="status" class="hint" role="status"></span>
               <ul class="chip-list" id="dir-list"></ul>
 
               <div style="margin-top: 18px">
@@ -385,13 +406,27 @@
 
               <div class="row" style="margin-top: 20px">
                 <button id="scan" class="btn btn-primary" type="button" disabled>开始扫描</button>
+              </div>
+            </div>
+
+            <div class="card" id="analysis-card" hidden>
+              <div class="card-head">
+                <h2><span class="step-chip">STEP 2</span> 分析文件</h2>
+              </div>
+              <p id="analysis-summary" role="status"></p>
+              <div class="progress" id="scan-progress" hidden><div id="scan-progress-bar"></div></div>
+              <div class="row">
                 <button id="pause-scan" class="btn btn-sm" type="button" hidden>暂停</button>
                 <button id="resume-scan" class="btn btn-sm btn-soft" type="button" hidden>继续</button>
                 <button id="cancel-scan" class="btn btn-sm btn-danger" type="button" hidden>取消扫描</button>
-                <span id="status" class="hint"></span>
+                <button id="to-preview" class="btn btn-primary" type="button" hidden>查看预览</button>
               </div>
-              <div class="progress" id="scan-progress" hidden><div id="scan-progress-bar"></div></div>
             </div>
+
+            <aside id="categories" hidden>
+              <h2>文件分类</h2>
+              <nav id="category-list" aria-label="文件分类"></nav>
+            </aside>
 
             <div class="card" id="preview-card" hidden>
               <div class="card-head">
@@ -409,13 +444,13 @@
                 <button id="refresh-preview" class="btn btn-sm" type="button">刷新</button>
                 <button id="load-more" class="btn btn-sm" type="button" hidden>加载更多</button>
                 <button id="find-duplicates" class="btn btn-sm" type="button">检测重复</button>
-                <button id="select-all-pending" class="btn btn-sm" type="button" title="全选当前已加载的待确认项" disabled>全选</button>
+                <button id="select-all-pending" class="btn btn-sm" type="button" title="全选当前列表的待确认项" disabled>全选</button>
                 <button id="clear-preview-selection" class="btn btn-sm" type="button" disabled>全不选</button>
                 <button id="confirm-selected" class="btn btn-sm btn-primary" type="button" disabled>确认所选</button>
                 <button id="exclude-selected" class="btn btn-sm" type="button" disabled>排除所选</button>
                 <button id="unconfirm-selected" class="btn btn-sm" type="button" disabled>取消确认</button>
                 <button id="retarget-selected" class="btn btn-sm" type="button" disabled>改目标…</button>
-                <button id="execute-confirmed" class="btn btn-sm btn-primary" type="button" disabled>执行已确认项</button>
+                <button id="execute-confirmed" class="btn btn-sm btn-primary" type="button" disabled>执行全部已确认项</button>
                 <button id="delete-preview-task" class="btn btn-sm btn-danger" type="button" hidden>删除本次整理</button>
               </div>
               <p id="preview-selection-summary" class="hint" role="status"></p>

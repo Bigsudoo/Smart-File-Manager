@@ -70,6 +70,10 @@ const state = {
   records: [],
   indexes: [],
   exclusionRules: [],
+  step: 1,
+  hasResult: false,
+  category: null,
+  visibleItems: [],
   previewGroupsCollapsed: false,
   previewGroupOverrides: new Set(),
   proposalCursor: null,
@@ -101,6 +105,7 @@ function el(tag, className, text) {
 
 function setStatus(text) {
   $('status').textContent = text
+  if (state.scanning) $('analysis-summary').textContent = text
 }
 
 /** FR-16：按 incrementalNotify 设置由主进程决定是否弹出；这里只发请求。 */
@@ -127,6 +132,7 @@ function setSettingsStatus(text) {
 /* ---------------- 导航 ---------------- */
 
 function showPage(name) {
+  window.scrollTo(0, 0)
   for (const item of document.querySelectorAll('#nav .nav-item[data-page]')) {
     item.classList.toggle('is-active', item.dataset.page === name)
   }
@@ -143,19 +149,28 @@ function showPage(name) {
   if (name === 'search') void loadIndexes()
 }
 
-function currentStep() {
-  if (!state.taskId) return 1
-  if (state.taskStatus === 'scanning') return 2
-  if (state.taskStatus === 'authorized') return 1
-  if (state.taskStatus === 'ready') return 3
-  return 4
+const stepCards = ['auth-card', 'analysis-card', 'preview-card', 'result-card']
+
+function showStep(step) {
+  state.step = step
+  updateStepbar()
+  if (!$('stepbar').hidden) window.scrollTo(0, 0)
 }
 
 function updateStepbar() {
-  const step = currentStep()
+  const step = state.step
+  const available = [true, state.scanning || state.selectionReady, state.selectionReady, state.hasResult]
+  $('categories').hidden = step !== 3
+  $('to-preview').hidden = !state.selectionReady
+  const card = $(stepCards[step - 1])
+  if (step !== 2 && $('status').parentElement !== card) card.querySelector('.card-head').after($('status'))
   document.querySelectorAll('#stepbar .step').forEach((node, index) => {
+    $(stepCards[index]).hidden = index + 1 !== step
+    node.disabled = !available[index] || state.scanning || state.busy
+    if (index + 1 === step) node.setAttribute('aria-current', 'step')
+    else node.removeAttribute('aria-current')
     node.classList.toggle('is-active', index + 1 === step)
-    node.classList.toggle('is-done', index + 1 < step)
+    node.classList.toggle('is-done', available[index] && index + 1 < step)
   })
   $('task-status').textContent = state.taskStatus ? TASK_LABEL[state.taskStatus] ?? state.taskStatus : '—'
 }
@@ -366,14 +381,19 @@ function clearTaskPreview() {
   $('preview-groups').replaceChildren()
   $('conflict-section').hidden = true
   $('duplicate-section').hidden = true
-  $('preview-card').hidden = true
-  $('result-card').hidden = true
-  updateStepbar()
+  state.hasResult = false
+  state.visibleItems = []
+  $('category-list').replaceChildren()
+  showStep(1)
 }
 
 async function startScan() {
-  if (state.scanning) return
+  if (state.scanning || state.busy) return
+  clearTaskPreview()
   state.scanning = true
+  state.taskStatus = 'scanning'
+  $('scan-progress').hidden = true
+  showStep(2)
   state.scanJobStatus = null
   updateScanButton()
   $('pause-scan').hidden = true
@@ -389,25 +409,25 @@ async function startScan() {
     state.taskId = task.id
     state.lastExecutionId = null
     state.selectionReady = false
-    $('result-card').hidden = true
     setStatus('任务已创建，正在启动扫描…')
     await invoke(`POST /v1/tasks/${task.id}/scan`)
     const job = await pollScan(task.id)
     if (job.status !== 'completed') {
       const cancelled = job.status === 'cancelled'
       setStatus(cancelled ? '扫描已取消：已生成的建议全部丢弃（未写物理层）' : `扫描结束：${describeScanStatus(job.status)}`)
-      if (cancelled) clearTaskPreview()
+
       return
     }
     await loadPreview(task.id)
-    setStatus(`扫描完成：${job.stats.succeeded} 个文件，${job.degradation ?? '建议见下方预览'}`)
+    setStatus(`扫描完成：${job.stats.succeeded} 个文件，${job.degradation ?? '已生成整理建议'}`)
     void notifyUser('扫描完成', `${job.stats.succeeded} 个文件，${state.counts?.pending ?? 0} 条建议待确认`)
-    $('preview-card').scrollIntoView({ behavior: 'smooth', block: 'start' })
+    showStep(3)
   } catch (error) {
     setStatus(`失败：${error.message}`)
   } finally {
     state.scanning = false
     state.scanJobStatus = null
+    if (!state.selectionReady) clearTaskPreview()
     updateScanControls(null)
     updateScanButton()
     updateStepbar()
@@ -425,7 +445,7 @@ function pendingSelection() {
   const ids = []
   let pending = 0
   let selectedLow = 0
-  for (const item of state.proposals) {
+  for (const item of state.visibleItems) {
     if (item.status !== 'pending') continue
     pending += 1
     tiers[item.confidenceTier] += 1
@@ -438,12 +458,11 @@ function pendingSelection() {
 }
 
 function confirmedIds() {
-  return state.proposals.filter((item) => item.status === 'confirmed').map((item) => item.id)
+  return state.visibleItems.filter((item) => item.status === 'confirmed').map((item) => item.id)
 }
 
 function selectedPending() {
-  const pending = new Set(pendingIds())
-  return [...state.selected].filter((id) => pending.has(id))
+  return pendingSelection().ids
 }
 
 function selectedConfirmed() {
@@ -452,12 +471,13 @@ function selectedConfirmed() {
 }
 
 function updatePreviewToolbar() {
+  updateStepbar()
   const { pending, tiers, ids, selectedLow } = pendingSelection()
-  $('preview-selection-summary').textContent = `已选 ${ids.length} / 待确认 ${pending}，其中需复核 ${tiers.low - selectedLow} 未选（当前已加载）`
+  $('preview-selection-summary').textContent = `已选 ${ids.length} / 待确认 ${pending}，其中需复核 ${tiers.low - selectedLow} 未选（当前列表）`
   $('select-all-pending').disabled = ids.length === pending || state.busy
-  $('clear-preview-selection').disabled = state.selected.size === 0 || state.busy
+  $('clear-preview-selection').disabled = !state.visibleItems.some((item) => state.selected.has(item.id)) || state.busy
   $('confirm-selected').disabled = ids.length === 0 || state.busy
-  $('exclude-selected').disabled = state.selected.size === 0 || state.busy
+  $('exclude-selected').disabled = !state.visibleItems.some((item) => state.selected.has(item.id)) || state.busy
   $('unconfirm-selected').disabled = selectedConfirmed().length === 0 || state.busy
   $('retarget-selected').disabled = ids.length === 0 || state.busy
   const confirmed = state.counts?.confirmed ?? 0
@@ -674,7 +694,7 @@ function closeDrawer() {
   }, 160)
 }
 
-function renderProposalRow(proposal, onSelectionChange) {
+function renderProposalRow(proposal, onSelectionChange = () => {}) {
   const row = el('div', 'proposal')
   row.dataset.id = proposal.id
 
@@ -738,7 +758,10 @@ function syncPreviewSelection(container) {
 
 function setPreviewSelection(all) {
   if (state.busy) return
-  state.selected = new Set(all ? pendingIds() : [])
+  for (const item of state.visibleItems) {
+    if (!all) state.selected.delete(item.id)
+    else if (item.status === 'pending') state.selected.add(item.id)
+  }
   syncPreviewSelection($('preview-groups'))
   updatePreviewToolbar()
 }
@@ -827,7 +850,6 @@ function setPreviewGroupsCollapsed(collapsed) {
 }
 
 function renderPreview() {
-  $('preview-card').hidden = false
   const counts = state.counts ?? { total: 0, pending: 0, confirmed: 0, excluded: 0, conflict: 0, needReview: 0 }
   $('preview-summary').textContent = `共 ${counts.total} 条 · 已加载 ${state.proposals.length} · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
   $('preview-summary').append('。未归类项可改目标，或确认后移入「未归类」。')
@@ -850,24 +872,71 @@ function renderPreview() {
     $('preview-summary').textContent += ` · 筛选：${label} ${visible.length} 条`
   }
 
+  const groups = collectPreviewGroups(visible, state.previewScopeRoots)
+  // 状态筛选后保留空分类，避免批量操作范围意外扩大到全部文件。
+  const categories = filter === 'all' ? groups : collectPreviewGroups(state.proposals, state.previewScopeRoots)
+  if (!categories.has(state.category)) state.category = null
+  const active = groups.get(state.category)
+  renderCategories(categories, groups, visible.length)
   const host = $('preview-groups')
   host.replaceChildren()
-  $('collapse-preview-groups').disabled = visible.length === 0
-  $('expand-preview-groups').disabled = visible.length === 0
-
-  if (visible.length === 0) {
-    host.append(el('div', 'empty', filter === 'all' ? '没有建议：可能扫描结果为空，或全部命中排除项。' : '当前筛选条件下没有文件。'))
-  } else {
-    const groups = [...collectPreviewGroups(visible, state.previewScopeRoots).values()].sort((a, b) => a.label.localeCompare(b.label))
-    const fragment = document.createDocumentFragment()
-    for (const group of groups) {
-      fragment.append(renderPreviewGroup(group))
+  const nested = Boolean(active?.children.size)
+  $('collapse-preview-groups').hidden = !nested
+  $('expand-preview-groups').hidden = !nested
+  if (state.category) $('preview-summary').append(' · ' + categories.get(state.category).path)
+  state.visibleItems = state.category ? [] : visible
+  if (active) {
+    function collectItems(group) {
+      state.visibleItems.push(...group.items)
+      group.children.forEach(collectItems)
     }
-    host.append(fragment)
+    collectItems(active)
   }
-
+  const rows = document.createDocumentFragment()
+  for (const item of active?.items ?? state.visibleItems) rows.append(renderProposalRow(item))
+  if (active) {
+    for (const child of active.children.values()) rows.append(renderPreviewGroup(child))
+  }
+  if (!state.visibleItems.length) rows.append(el('div', 'empty', '当前列表没有文件。'))
+  host.append(rows)
   renderConflicts()
   updatePreviewToolbar()
+}
+
+function renderCategories(categories, groups, total) {
+  const list = $('category-list')
+  const scroll = $('categories').scrollTop
+  list.replaceChildren()
+  function addCategory(key, name, count, path) {
+    const button = el('button', 'category')
+    button.type = 'button'
+    button.title = path
+    button.setAttribute('aria-pressed', String(key === state.category))
+    button.append(el('span', undefined, name), el('small', undefined, String(count)))
+    button.addEventListener('click', () => {
+      state.category = key
+      state.previewGroupsCollapsed = false
+      state.previewGroupOverrides.clear()
+      renderPreview()
+      window.scrollTo(0, 0)
+      list.querySelector('[aria-pressed=true]')?.focus({ preventScroll: true })
+    })
+    list.append(button)
+  }
+  addCategory(null, '全部文件', total, '全部分类')
+  const nameOf = (group) => group.label.split(/[\\/]/).pop() || group.label
+  const names = new Map()
+  for (const group of categories.values()) {
+    const name = nameOf(group)
+    names.set(name, (names.get(name) ?? 0) + 1)
+  }
+  const sorted = [...categories.values()].sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'zh-CN'))
+  for (const group of sorted) {
+    const name = nameOf(group)
+    addCategory(group.key, names.get(name) > 1 ? group.path : name, groups.get(group.key)?.count ?? 0, group.path)
+  }
+
+  $('categories').scrollTop = scroll
 }
 
 function renderConflicts() {
@@ -933,6 +1002,8 @@ async function loadPreview(taskId) {
   $('duplicate-section').hidden = true
 
   if (!state.selectionReady) {
+    state.category = null
+    state.filter = 'all'
     state.previewGroupsCollapsed = false
     state.previewGroupOverrides.clear()
     state.selected = new Set(page.items.filter(globalThis.isSelectedByDefault).map((item) => item.id))
@@ -968,7 +1039,7 @@ async function confirmSelected() {
   const remainingLow = tiers.low - selectedLow
   const lowNote = remainingLow === 0 ? '' : selectedLow === 0 ? '（未勾选）' : `（${remainingLow} 条未勾选）`
   const lines = [
-    `共 ${pending} 条：依据充分 ${tiers.high}、依据一般 ${tiers.medium}、需复核 ${tiers.low}${lowNote}（当前已加载）`,
+    `共 ${pending} 条：依据充分 ${tiers.high}、依据一般 ${tiers.medium}、需复核 ${tiers.low}${lowNote}（当前列表）`,
     `本次确认所选 ${ids.length} 条。`,
   ]
   if (selectedLow > 0) lines.push(`其中 ${selectedLow} 条需复核，请核对后再确认。`)
@@ -984,7 +1055,7 @@ async function confirmSelected() {
 }
 
 async function excludeSelected() {
-  const ids = [...state.selected]
+  const ids = state.visibleItems.filter((item) => state.selected.has(item.id)).map((item) => item.id)
   if (ids.length) await patchProposals([{ op: 'exclude', proposalIds: ids }])
 }
 
@@ -1074,7 +1145,8 @@ function askConfirm({ title, lines, okText = '确认' }) {
 }
 
 function renderExecution(report) {
-  $('result-card').hidden = false
+  state.hasResult = true
+  showStep(4)
   $('revert-summary').textContent = ''
   $('revert-items').replaceChildren()
   $('result-summary').textContent = `批次 ${String(report.executionId).slice(0, 8)}… · ${report.status === 'completed' ? '全部成功' : '部分失败'}`
@@ -1115,7 +1187,6 @@ function renderExecution(report) {
   retry.onclick = () => void retryFailed(report)
 
   renderResultConflicts()
-  $('result-card').scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 /** 结果页也展示未处理的同名冲突，可就地处理（只改建议层）。 */
@@ -1293,7 +1364,7 @@ async function revertExecution(mode) {
     })
     if (report.result === 'completed') state.lastExecutionId = null
     await loadPreview(state.taskId)
-    $('result-card').hidden = false
+    showStep(4)
     $('revert-summary').textContent = `${REVERT_LABEL[report.result]}：共 ${report.items.length} 项`
     renderRevertItems($('revert-items'), report)
     const reverted = report.items.filter((item) => item.result === 'reverted').length
@@ -1671,6 +1742,11 @@ async function deleteTaskRecord(taskId, reportStatus) {
 
 /** P08：把「待确认」任务带回整理预览（不重新扫描，不写物理层）。 */
 async function continueTask(task) {
+  if (state.scanning || state.busy) return
+  clearTaskPreview()
+  state.scanning = true
+  $('scan-progress').hidden = true
+  showStep(2)
   state.taskId = task.id
   state.taskStatus = 'ready'
   state.lastExecutionId = null
@@ -1679,15 +1755,20 @@ async function continueTask(task) {
   state.exclusions = { dirs: [], keywords: [], extensions: [] }
   renderDirs()
   updateScanButton()
-  $('result-card').hidden = true
   showPage('organize')
   setStatus(`已恢复任务 ${String(task.id).slice(0, 8)}…，载入预览中…`)
   try {
     await loadPreview(task.id)
     setStatus('已恢复待确认任务，可继续勾选/确认/执行')
-    $('preview-card').scrollIntoView({ behavior: 'smooth', block: 'start' })
+    $('analysis-summary').textContent = '已从记录恢复，共 ' + state.counts.total + ' 条建议。'
+    showStep(3)
   } catch (error) {
     setStatus(`恢复任务失败：${error.message}`)
+    clearTaskPreview()
+  } finally {
+    state.scanning = false
+    updateScanButton()
+    updateStepbar()
   }
 }
 
@@ -2115,6 +2196,12 @@ document.querySelectorAll('#nav .nav-item[data-page]').forEach((item) => {
   item.addEventListener('click', () => showPage(item.dataset.page))
 })
 
+document.querySelectorAll('#stepbar .step').forEach((button, index) => {
+  button.addEventListener('click', () => {
+    if (!state.busy && !state.scanning) showStep(index + 1)
+  })
+})
+$('to-preview').addEventListener('click', () => showStep(3))
 $('collapse-preview-groups').addEventListener('click', () => setPreviewGroupsCollapsed(true))
 $('expand-preview-groups').addEventListener('click', () => setPreviewGroupsCollapsed(false))
 
