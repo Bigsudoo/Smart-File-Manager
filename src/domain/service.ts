@@ -123,6 +123,7 @@ const REVERT_EXPORT_STATUS: Record<ExecutionBatchRevert['result'], string> = {
 }
 
 interface ProposalRow {
+  attempted: number
   id: string
   task_id: string
   file_id: string
@@ -199,6 +200,9 @@ export interface ListProposalsOptions {
 }
 
 export interface ExecuteOptions {
+  scope?: 'all' | 'group' | 'sources'
+  sourceRoots?: string[]
+  groupPath?: string | null
   /** 单批上限（D-03），默认 2000。 */
   limit?: number
 }
@@ -806,7 +810,7 @@ export class TaskService {
 
     const rows = this.db
       .prepare(
-        `SELECT p.*, f.abs_path AS abs_path, f.size AS size, f.mtime_ms AS mtime_ms,
+        `SELECT p.*, p.id IN (SELECT proposal_id FROM execution_items WHERE task_id = ?) AS attempted, f.abs_path AS abs_path, f.size AS size, f.mtime_ms AS mtime_ms,
                 f.file_type AS file_type,
                 substr(f.abs_path, length(f.abs_path) - length(f.rel_path) + 1) AS file_name
          FROM proposals p JOIN files f ON f.id = p.file_id
@@ -815,7 +819,7 @@ export class TaskService {
                   f.abs_path
          LIMIT ? OFFSET ?`,
       )
-      .all(...(params as never[]), limit, offset) as unknown as ProposalRow[]
+      .all(taskId, ...(params as never[]), limit, offset) as unknown as ProposalRow[]
 
     const nextOffset = offset + rows.length
     const nextCursor =
@@ -849,9 +853,10 @@ export class TaskService {
                 f.abs_path AS abs_path, f.size AS size, f.mtime_ms AS mtime_ms
          FROM proposals p JOIN files f ON f.id = p.file_id
          WHERE p.task_id = ? AND p.status IN ('pending', 'confirmed')
+           AND p.id NOT IN (SELECT proposal_id FROM execution_items WHERE task_id = ?)
          ORDER BY f.abs_path`,
       )
-      .all(taskId) as unknown as ConflictProposalRow[]
+      .all(taskId, taskId) as unknown as ConflictProposalRow[]
 
     const unresolvedRows = this.db
       .prepare('SELECT proposal_id FROM conflicts WHERE task_id = ? AND resolved = 0')
@@ -1048,6 +1053,7 @@ export class TaskService {
           .prepare("UPDATE proposals SET status = 'excluded', conflict_id = NULL WHERE id = ?")
           .run(row.proposal_id)
       })
+      this.finishIfSettled(task)
       return mapConflictRow(this.findConflictOrThrow(taskId, conflictId))
     }
 
@@ -1124,11 +1130,14 @@ export class TaskService {
     const scopes = task.rangeRoots.map((scope) => scope.path)
     const rejected: PatchRejection[] = []
     let applied = 0
+    const attempted = new Set(this.db.prepare('SELECT proposal_id FROM execution_items WHERE task_id = ?')
+      .all(taskId).map((row) => row.proposal_id))
 
     withTransaction(this.db, () => {
       for (const operation of operations) {
         for (const proposalId of operation.proposalIds) {
           try {
+            if (attempted.has(proposalId)) throw new DomainError('E_TASK_STATE_INVALID', '已执行的建议不能再编辑')
             const outcome = this.applyOperation(task, scopes, operation, proposalId)
             if (outcome) applied += 1
           } catch (error) {
@@ -1139,7 +1148,23 @@ export class TaskService {
       }
     })
 
+    if (attempted.size && applied) this.finishIfSettled(task)
     return { applied, rejected, counts: this.countProposals(taskId) }
+  }
+
+  // 分目录执行后，最后几项也可能由用户排除或跳过。
+  private finishIfSettled(task: Task): void {
+    if (!task.stats.executed && !task.stats.failed) return
+    if (!this.hasUnfinished(task.id, true)) {
+      this.taskState.completeExecution(task.id, task.stats.failed ? 'partially_failed' : 'completed', task.stats, new Date().toISOString())
+    }
+  }
+
+  private hasUnfinished(taskId: string, includePending: boolean): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM proposals
+      WHERE task_id = ? AND (status = 'confirmed' OR (? AND status IN ('pending', 'conflict')))
+        AND id NOT IN (SELECT proposal_id FROM execution_items WHERE task_id = ?) LIMIT 1`)
+      .get(taskId, Number(includePending), taskId)
   }
 
   private applyOperation(
@@ -1221,7 +1246,9 @@ export class TaskService {
     }
 
     // BR-02：存在未决冲突时显式阻断，避免用户以为整批都执行了（冲突项不会被静默跳过）。
-    const unresolvedConflicts = this.countUnresolvedConflicts(taskId)
+    const bySource = options.scope === 'sources'
+    if (options.sourceRoots !== undefined && !bySource) throw new DomainError('E_INVALID_ARGUMENT', '请指定来源目录执行范围')
+    const unresolvedConflicts = bySource ? 0 : this.countUnresolvedConflicts(taskId)
     if (unresolvedConflicts > 0) {
       throw new DomainError('E_NAME_CONFLICT', '仍有未处理的文件名冲突，请先处理冲突', {
         count: unresolvedConflicts,
@@ -1231,19 +1258,32 @@ export class TaskService {
     // BR-23 / D-03：单批上限来自设置项 maxBatch（100~10000，默认 2000），超限拆批由调用方分批。
     const maxBatch = this.getSettings().maxBatch
     const limit = Math.min(Math.max(options.limit ?? maxBatch, 1), maxBatch)
-    const rows = this.db
-      .prepare(
-        `SELECT p.id AS proposal_id, p.target_path AS target_path, f.abs_path AS from_path
-         FROM proposals p JOIN files f ON f.id = p.file_id
-         WHERE p.task_id = ? AND p.status = 'confirmed'
-           AND NOT EXISTS (
-             SELECT 1 FROM execution_items e
-             WHERE e.task_id = p.task_id AND e.proposal_id = p.id
-           )
-         ORDER BY f.abs_path
-         LIMIT ?`,
-      )
-      .all(taskId, limit) as Array<{ proposal_id: string; target_path: string; from_path: string }>
+    const roots = task.rangeRoots.map(({ path }) => path).sort((a, b) => b.length - a.length)
+    const requested = options.sourceRoots
+    if (bySource && (!Array.isArray(requested) || !requested.length || new Set(requested).size !== requested.length ||
+        requested.some((root) => !roots.includes(root)))) {
+      throw new DomainError('E_INVALID_ARGUMENT', '来源必须是本任务授权的目录')
+    }
+    const selectedRoots = new Set(requested)
+    const candidates = this.db.prepare(
+      `SELECT p.id AS proposal_id, p.target_path, p.status, f.abs_path AS from_path
+       FROM proposals p JOIN files f ON f.id = p.file_id
+       WHERE p.task_id = ? AND (p.status = 'confirmed' OR (? AND p.status IN ('pending', 'conflict')))
+         AND p.id NOT IN (SELECT proposal_id FROM execution_items WHERE task_id = ?)
+       ORDER BY f.abs_path LIMIT ?`,
+    ).all(taskId, Number(bySource), taskId, bySource ? -1 : limit) as Array<{
+      proposal_id: string; target_path: string; from_path: string; status: string
+    }>
+    const rows = []
+    for (const row of candidates) {
+      if (bySource) {
+        const root = roots.find((path) => isWithin(row.from_path, path))
+        if (!root || !selectedRoots.has(root)) continue
+        if (row.status === 'conflict') throw new DomainError('E_NAME_CONFLICT', '所选目录仍有未处理的冲突')
+        if (row.status !== 'confirmed') throw new DomainError('E_TASK_STATE_INVALID', '请先确认或排除所选目录的全部文件')
+      }
+      if (rows.length < limit) rows.push(row)
+    }
 
     if (rows.length === 0) {
       throw new DomainError('E_INVALID_ARGUMENT', '没有已确认的建议，无法执行')
@@ -1300,20 +1340,9 @@ export class TaskService {
       failed: task.stats.failed + failed,
     }
     // D-03：正常拆批只取尚未尝试的建议，失败项交给显式重试，避免阻塞后续目录。
-    const remainingConfirmed = (
-      this.db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM proposals p
-           WHERE p.task_id = ? AND p.status = 'confirmed'
-             AND NOT EXISTS (
-               SELECT 1 FROM execution_items e
-               WHERE e.task_id = p.task_id AND e.proposal_id = p.id
-             )`,
-        )
-        .get(taskId) as { n: number }
-    ).n
-    const taskStatus = remainingConfirmed > 0 ? 'ready' : stats.failed > 0 ? 'partially_failed' : status
-    this.taskState.completeExecution(taskId, taskStatus, stats, remainingConfirmed > 0 ? null : new Date().toISOString())
+    const unfinished = this.hasUnfinished(taskId, bySource)
+    const taskStatus = unfinished ? 'ready' : stats.failed > 0 ? 'partially_failed' : status
+    this.taskState.completeExecution(taskId, taskStatus, stats, unfinished ? null : new Date().toISOString())
 
     return { executionId, taskId, status, counts: { success, failed }, items }
   }
@@ -2970,6 +2999,7 @@ function mapProposalRow(row: ProposalRow): Proposal {
     fromPath: row.abs_path,
     targetPath: row.target_path,
     status: row.status as ProposalStatus,
+    attempted: Boolean(row.attempted),
     confidenceTier: row.confidence_tier as ConfidenceTier,
     keywords: JSON.parse(row.keywords) as string[],
     snippet: row.snippet,

@@ -87,6 +87,7 @@ export interface Proposal {
   fromPath: string
   targetPath: string
   status: ProposalStatus
+  attempted?: boolean
   confidenceTier: ConfidenceTier
   keywords: string[]
   snippet: string

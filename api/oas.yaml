@@ -580,6 +580,7 @@ paths:
         只执行 status=confirmed 的建议；每条执行项必须先写 JournalEntry.prepare 再落盘（BR-01、NFR-R-01）。
         同一 Task 在 executing 状态下再次调用返回 409（BR-10）。
         默认整批执行；limit 用于超上限拆批（D-03）。
+        scope=sources 时只执行指定来源目录，未排除的建议须全部确认。其余来源仍可编辑时任务保持 ready（FR-09）。
       requestBody:
         required: true
         content:
@@ -1395,6 +1396,9 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/ProposalStatus'
+        attempted:
+          type: boolean
+          description: 已有执行记录，不能再编辑或重复执行，失败项通过重试处理
         confidenceTier:
           $ref: '#/components/schemas/ConfidenceTier'
         keywords:
@@ -1635,8 +1639,15 @@ components:
       properties:
         scope:
           type: string
-          enum: [all, group]
+          enum: [all, group, sources]
           default: all
+        sourceRoots:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+          description: scope=sources 时必填，必须为本任务授权的来源根目录，按原文件所属最深根匹配
         groupPath:
           type: string
           nullable: true

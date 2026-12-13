@@ -7,7 +7,7 @@
  * 通道内的动作必须命中下表，未登记的调用一律拒绝（白名单）。
  */
 
-import type { TaskService } from '../domain/service.ts'
+import type { TaskService, ExecuteOptions } from '../domain/service.ts'
 import type { ModelConfig } from '../domain/model.ts'
 import { DomainError } from '../domain/errors.ts'
 import type {
@@ -209,7 +209,7 @@ export const ROUTES: Route[] = [
     path: '/v1/tasks/{taskId}/executions',
     operationId: 'startExecution',
     status: 202,
-    handle: (service, ctx) => service.execute(ctx.params.taskId!, body<{ limit?: number }>(ctx)),
+    handle: (service, ctx) => service.execute(ctx.params.taskId!, body<ExecuteOptions>(ctx)),
   },
   {
     method: 'GET',
