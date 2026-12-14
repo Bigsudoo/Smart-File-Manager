@@ -20,7 +20,7 @@ function readConfirmedLeaves(db: Database, taskId: string, root: string): Confir
       AND e.task_id IN (SELECT task_id FROM scope_items WHERE path = ? COLLATE NOCASE)
       AND instr(p.reason, '文件名由用户指定') = 0
       AND NOT EXISTS (SELECT 1 FROM revert_runs r WHERE r.id = e.execution_id)
-      AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.execution_item_id = e.id AND j.state = 'unknown')
+      AND COALESCE((SELECT j.state FROM journal j WHERE j.execution_item_id = e.id ORDER BY j.seq DESC LIMIT 1), '') <> 'unknown'
       AND e.id NOT IN (
         SELECT r.execution_item_id FROM revert_items r WHERE r.result = 'reverted'
       )

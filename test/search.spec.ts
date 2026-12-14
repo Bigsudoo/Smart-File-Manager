@@ -39,6 +39,30 @@ afterEach(async () => {
 })
 
 describe('索引管理', () => {
+  it('长期排除既阻止新索引读取，也清除已有索引中的命中项', async () => {
+    await touch(root, 'restricted.txt', 'uniquesecrettext')
+    await service.buildIndex({ roots: [root] })
+    service.patchSettings({ exclusionRules: [{ type: 'keyword', value: 'restricted', enabled: true }] })
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM index_docs WHERE name='restricted.txt'").get()?.n, 0)
+    await service.buildIndex({ roots: [root] })
+    assert.deepEqual((await service.search({ query: 'uniquesecrettext', scope: { type: 'index' } })).items, [])
+    assert.equal(service.listIndexes().items[0]?.documentCount, 3)
+  })
+
+  it('命中第 50,001 条及其后的索引记录', async () => {
+    const insert = db.prepare(`INSERT INTO index_docs
+      (id, root, path, name, file_type, size, mtime_ms, updated_at) VALUES (?, ?, ?, ?, 'document', 1, 1, ?)`)
+    db.exec('BEGIN')
+    for (let i = 0; i < 50_001; i++) {
+      const name = i === 50_000 ? 'verydistinctfilename.txt' : `document-${i}.txt`
+      insert.run(String(i), root, join(root, name), name, new Date().toISOString())
+    }
+    db.exec('COMMIT')
+    const file = await touch(root, 'verydistinctfilename.txt', 'x')
+    const result = await service.search({ query: 'verydistinctfilename', scope: { type: 'index', roots: [root] } })
+    assert.deepEqual(result.items.map(({ path }) => path), [file])
+  })
+
   it('建立索引后可查询状态，检索命中文件名与正文片段', async () => {
     const built = await service.buildIndex({ roots: [root] })
     assert.equal(built.items.length, 1)
@@ -87,9 +111,57 @@ describe('索引管理', () => {
   it('未知索引返回 E_TASK_NOT_FOUND', () => {
     assert.throws(() => service.deleteIndex('missing'), { code: 'E_TASK_NOT_FOUND' })
   })
+
+  it('打开和定位重新验证结果 ID、目录范围以及最新排除设置', async () => {
+    await service.buildIndex({ roots: [root] })
+    const scope = { type: 'index', roots: [root] } as const
+    const query = await service.search({ query: '路由配置', scope: { type: 'index', roots: [root] } })
+    const fileId = query.items[0]!.fileId
+    const seen: string[] = []
+    const invoke = createDispatcher(service, {
+      pickDirectory: async () => ({ canceled: true, path: null }),
+      saveTextFile: async () => ({ canceled: true, path: null }),
+      notify: async () => ({ shown: false }),
+      openSearchFile: async (path) => { seen.push(path); return { opened: true } },
+      revealPath: async (path) => { seen.push(path); return { revealed: true } },
+    })
+    assert.equal((await invoke('POST /v1/search/open', { fileId, scope })).status, 200)
+    assert.equal((await invoke('POST /v1/search/reveal', { fileId, scope: { type: 'index', roots: [workDir] } })).status, 404)
+    service.patchSettings({ exclusionRules: [{ type: 'keyword', value: '笔记', enabled: true }] })
+    assert.equal((await invoke('POST /v1/search/reveal', { fileId, scope })).status, 404)
+    assert.deepEqual(seen, [join(root, '笔记.md')])
+  })
 })
 
 describe('检索边界', () => {
+  it('查找记录和已有索引跟随应用内移动、改名和撤销', async () => {
+    const source = await touch(root, 'trackingmarker.txt', 'trackingmarker is in the body')
+    await service.buildIndex({ roots: [root] })
+    const task = await service.createTask({ rangeRoots: [root] })
+    await scanAndWait(service, task.id)
+    const proposal = service.listProposals(task.id).items.find(({ fileName }) => fileName === 'trackingmarker.txt')!
+    const folder = join(root, '目标')
+    service.patchProposals(task.id, [
+      { op: 'setTarget', proposalIds: [proposal.id], targetPath: folder },
+      { op: 'renameFile', proposalIds: [proposal.id], fileStem: '归档记录' },
+      { op: 'confirm', proposalIds: [proposal.id] },
+    ])
+    const execution = await service.execute(task.id)
+    assert.equal(execution.counts.success, 1)
+    const destination = join(folder, '归档记录.txt')
+    for (const type of ['records', 'index'] as const) {
+      const result = await service.search({ query: '归档记录', scope: { type, roots: [root] } })
+      assert.equal(result.items[0]?.path, destination)
+      assert.equal(result.items[0]?.stale, false)
+    }
+    await service.revert(task.id, { executionId: execution.executionId })
+    for (const type of ['records', 'index'] as const) {
+      const result = await service.search({ query: 'trackingmarker', scope: { type, roots: [root] } })
+      assert.equal(result.items[0]?.path, source)
+      assert.equal(result.items[0]?.stale, false)
+    }
+  })
+
   it('空查询返回 E_INVALID_ARGUMENT', async () => {
     await assert.rejects(service.search({ query: '  ', scope: { type: 'records' } }), {
       code: 'E_INVALID_ARGUMENT',

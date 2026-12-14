@@ -59,7 +59,7 @@ export function selectRetryRows(db: Database, taskId: string, executionId: strin
        AND NOT EXISTS (SELECT 1 FROM execution_items done WHERE done.task_id = e.task_id
                        AND done.proposal_id = e.proposal_id
                        AND (done.result = 'success' OR done.error_code IN ('E_SOURCE_CHANGED', 'E_MOVE_STATE_UNKNOWN')
-                         OR EXISTS (SELECT 1 FROM journal j WHERE j.execution_item_id = done.id AND j.state = 'unknown')))
+                         OR (SELECT j.state FROM journal j WHERE j.execution_item_id = done.id ORDER BY j.seq DESC LIMIT 1) = 'unknown'))
        AND NOT EXISTS (SELECT 1 FROM revert_runs r WHERE r.id = e.execution_id)
      ORDER BY f.abs_path LIMIT ?`,
   ).all(taskId, executionId, limit) as unknown as ExecutionRow[]

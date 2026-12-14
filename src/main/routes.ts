@@ -10,12 +10,14 @@
 import type { ExecuteOptions, ListProposalsOptions, TaskService } from '../domain/service.ts'
 import type { ModelConfig } from '../domain/model.ts'
 import { DomainError } from '../domain/errors.ts'
+import type { RecoveryReviewInput } from '../domain/recovery-review.ts'
 import type {
   CreateTaskInput,
   IndexBuildInput,
   ProposalOperation,
   ResolveConflictInput,
   SearchInput,
+  SearchScope,
   SettingsPatch,
   Task,
 } from '../domain/types.ts'
@@ -48,6 +50,8 @@ export interface SystemHooks {
   /** 在资源管理器中定位文件/目录（FR-14）；路径不存在时 revealed=false。 */
   revealPath(path: string): Promise<{ revealed: boolean }>
   openProposalFile?(task: Task, proposalId: string): Promise<{ opened: boolean }>
+  openSearchFile?(path: string): Promise<{ opened: boolean }>
+  clearApplicationLogs?(): Promise<{ removed: string[]; failed: string[] }>
   /** 系统通知（FR-16）；按增量提示设置决定是否展示。 */
   notify(options: { title: string; body?: string }): Promise<{ shown: boolean }>
 }
@@ -294,6 +298,53 @@ export const ROUTES: Route[] = [
     operationId: 'search',
     status: 200,
     handle: (service, ctx) => service.search(body<SearchInput>(ctx)),
+  },
+  {
+    method: 'POST',
+    path: '/v1/search/open',
+    operationId: 'openSearchFile',
+    status: 200,
+    handle: async (service, ctx) => {
+      if (!ctx.system.openSearchFile) throw new DomainError('E_FEATURE_DISABLED', '当前环境没有系统打开文件能力')
+      const { fileId, scope } = body<{ fileId: string; scope: SearchScope }>(ctx)
+      return ctx.system.openSearchFile(await service.searchResultPath(fileId, scope, true))
+    },
+  },
+  {
+    method: 'POST',
+    path: '/v1/search/reveal',
+    operationId: 'revealSearchFile',
+    status: 200,
+    handle: async (service, ctx) => {
+      const { fileId, scope } = body<{ fileId: string; scope: SearchScope }>(ctx)
+      return ctx.system.revealPath(await service.searchResultPath(fileId, scope, false))
+    },
+  },
+  {
+    method: 'GET',
+    path: '/v1/recovery',
+    operationId: 'listRecoveryReview',
+    status: 200,
+    handle: (service) => service.listRecoveryReviews(),
+  },
+  {
+    method: 'POST',
+    path: '/v1/recovery/{executionItemId}',
+    operationId: 'resolveRecoveryReview',
+    status: 200,
+    handle: (service, ctx) => service.confirmRecoveryReview({
+      ...body<Omit<RecoveryReviewInput, 'executionItemId'>>(ctx), executionItemId: ctx.params.executionItemId!,
+    }),
+  },
+  {
+    method: 'DELETE',
+    path: '/v1/settings/application-data',
+    operationId: 'clearApplicationData',
+    status: 200,
+    handle: (service, ctx) => {
+      if (!ctx.system.clearApplicationLogs) throw new DomainError('E_FEATURE_DISABLED', '当前环境无法清除应用日志')
+      return service.clearApplicationData(body<{ confirm: boolean }>(ctx).confirm, ctx.system.clearApplicationLogs)
+    },
   },
   {
     method: 'GET',

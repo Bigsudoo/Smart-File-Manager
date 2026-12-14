@@ -5,7 +5,7 @@ import type { Database } from './db.ts'
 import { DomainError } from './errors.ts'
 import { assertWritableTarget, foldPath } from './paths.ts'
 import type { ProtectedPolicy } from './policy.ts'
-import type { Task } from './types.ts'
+import type { Exclusions, Task } from './types.ts'
 
 const OPENABLE_TYPES = new Set([
   '.pdf', '.txt', '.md', '.rtf', '.csv', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
@@ -27,10 +27,21 @@ export async function resolveProposalOpenPath(db: Database, task: Task, proposal
   if (!row) throw new DomainError('E_INVALID_ARGUMENT', '建议不存在或不属于该任务')
 
   const target = row.moved ?? row.source
-  const scopes = task.rangeRoots.map(({ path }) => path)
-  assertWritableTarget(target, scopes, task.exclusions, policy)
-  if (!OPENABLE_TYPES.has(extname(target).toLowerCase())) {
-    throw new DomainError('E_FEATURE_DISABLED', '分类预览支持打开普通文档、图片、媒体和压缩包')
+  return resolveOpenDocument(target, task.rangeRoots.map(({ path }) => path), task.exclusions, policy)
+}
+
+export function canOpenDocument(path: string): boolean {
+  return OPENABLE_TYPES.has(extname(path).toLowerCase())
+}
+
+export async function resolveOpenDocument(
+  target: string, scopes: string[], exclusions: Exclusions, policy: ProtectedPolicy,
+  requireOpenable = true,
+): Promise<string> {
+  if (policy.failClosed) throw new DomainError('E_PATH_PROTECTED', '保护清单不完整，无法核对文件')
+  assertWritableTarget(target, scopes, exclusions, policy)
+  if (requireOpenable && !canOpenDocument(target)) {
+    throw new DomainError('E_FEATURE_DISABLED', '应用仅支持打开普通文档、图片、媒体和压缩包')
   }
 
   let info: Awaited<ReturnType<typeof lstat>>
@@ -48,6 +59,6 @@ export async function resolveProposalOpenPath(db: Database, task: Task, proposal
     throw new DomainError('E_PATH_OUT_OF_SCOPE', '拒绝打开经由符号链接或目录联接跳转的文件')
   }
   if (!info.isFile()) throw new DomainError('E_INVALID_ARGUMENT', '目标不是普通文件')
-  assertWritableTarget(canonical, scopes, task.exclusions, policy)
+  assertWritableTarget(canonical, scopes, exclusions, policy)
   return canonical
 }

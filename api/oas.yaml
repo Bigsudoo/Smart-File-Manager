@@ -824,6 +824,121 @@ paths:
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
 
+  /v1/search/open:
+    post:
+      tags: [search]
+      operationId: openSearchFile
+      summary: 打开检索结果中的普通文件（FR-14）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchResultRequest'
+      responses:
+        '200':
+          description: 已交给系统默认应用
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
+  /v1/search/reveal:
+    post:
+      tags: [search]
+      operationId: revealSearchFile
+      summary: 在资源管理器中定位仍在授权范围内的检索结果（FR-14）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchResultRequest'
+      responses:
+        '200':
+          description: 已交给资源管理器定位
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
+  /v1/settings/application-data:
+    delete:
+      tags: [settings]
+      operationId: clearApplicationData
+      summary: 清除应用的本地整理记录、索引、缓存及日志（FR-17）
+      description: 保留用户文件、软件设置和模型凭据；活跃作业或未决事务存在时拒绝。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm:
+                  type: boolean
+                  enum: [true]
+      responses:
+        '200':
+          description: 已清除数据库中的应用数据
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationDataClearResult'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/recovery:
+    get:
+      tags: [recovery]
+      operationId: listRecoveryReview
+      summary: 查看待核对的恢复记录（FR-18）
+      responses:
+        '200':
+          description: 待核对记录及核对方式
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RecoveryReviewItem'
+
+  /v1/recovery/{executionItemId}:
+    post:
+      tags: [recovery]
+      operationId: resolveRecoveryReview
+      summary: 核对并确认未决事务结果（FR-18、DC-07）
+      parameters:
+        - name: executionItemId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resolution, expectedSequence]
+              properties:
+                expectedSequence:
+                  type: integer
+                  minimum: 1
+                resolution:
+                  type: string
+                  enum: [committed, rolledBack]
+      responses:
+        '200':
+          description: 已按实际文件状态更新恢复记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryReviewItem'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /v1/settings:
     get:
       tags: [settings]
@@ -1854,6 +1969,60 @@ components:
           items:
             $ref: '#/components/schemas/RevertItem'
 
+    ApplicationDataClearResult:
+      type: object
+      required: [tasksCleared, indexDocumentsCleared, cacheEntriesCleared, journalEntriesCleared, databaseCompacted, walTruncated, logs]
+      properties:
+        tasksCleared: { type: integer }
+        indexDocumentsCleared: { type: integer }
+        cacheEntriesCleared: { type: integer }
+        journalEntriesCleared: { type: integer }
+        databaseCompacted: { type: boolean }
+        walTruncated: { type: boolean }
+        logs:
+          type: object
+          required: [removed, failed]
+          properties:
+            removed: { type: array, items: { type: string } }
+            failed: { type: array, items: { type: string } }
+
+    RecoveryReviewItem:
+      type: object
+      required: [executionItemId, taskId, fromPath, toPath, tmpPath, state, sequence, reason, canResolve]
+      properties:
+        executionItemId: { type: string }
+        taskId: { type: string, nullable: true }
+        fromPath: { type: string }
+        toPath: { type: string }
+        tmpPath: { type: string, nullable: true }
+        state:
+          type: string
+          enum: [prepare, applied, unknown, committed, rolledBack, interrupted]
+        sequence: { type: integer, nullable: true }
+        reason: { type: string }
+        canResolve: { type: boolean }
+
+    SearchScope:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [records, index]
+        roots:
+          type: array
+          items:
+            type: string
+          description: scope.type=index 时的授权目录
+
+    SearchResultRequest:
+      type: object
+      required: [fileId, scope]
+      properties:
+        fileId: { type: string }
+        scope:
+          $ref: '#/components/schemas/SearchScope'
+
     SearchRequest:
       type: object
       required: [query, scope]
@@ -1863,17 +2032,7 @@ components:
           minLength: 1
           maxLength: 200
         scope:
-          type: object
-          required: [type]
-          properties:
-            type:
-              type: string
-              enum: [records, index]
-            roots:
-              type: array
-              items:
-                type: string
-              description: scope.type=index 时的授权目录
+          $ref: '#/components/schemas/SearchScope'
         limit:
           type: integer
           minimum: 1

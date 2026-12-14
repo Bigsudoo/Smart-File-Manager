@@ -23,6 +23,7 @@ import { detectIntegrityLevel } from './integrity.ts'
 import { pruneOldLogs } from './log-retention.ts'
 import { shouldNotify } from './notify-policy.ts'
 import { createAppContext } from './service-factory.ts'
+import { clearApplicationLogs } from './application-logs.ts'
 import { INVOKE_CHANNEL, type SystemHooks } from './routes.ts'
 
 let mainWindow: BrowserWindow | null = null
@@ -122,6 +123,18 @@ async function bootstrap(): Promise<void> {
       const error = await shell.openPath(file)
       if (error) throw new DomainError('E_PERMISSION_DENIED', '系统无法打开此文件，请检查默认应用和访问权限')
       return { opened: true }
+    },
+    async openSearchFile(path) {
+      const error = await shell.openPath(path)
+      if (error) throw new DomainError('E_PERMISSION_DENIED', '系统无法打开此文件，请检查默认应用和访问权限')
+      return { opened: true }
+    },
+    async clearApplicationLogs() {
+      const result = await clearApplicationLogs(app.getPath('userData'))
+      if (logPath && logPath !== join(app.getPath('userData'), 'startup.log')) {
+        result.failed.push('启动日志使用自定义位置')
+      }
+      return result
     },
     async notify(options) {
       const settings = context.service.getSettings()

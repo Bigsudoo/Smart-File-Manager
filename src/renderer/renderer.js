@@ -145,7 +145,10 @@ function showPage(name) {
     $('page-sub').textContent = meta.sub
   }
   $('stepbar').hidden = name !== 'organize'
-  if (name === 'records') void loadRecords()
+  if (name === 'records') {
+    void loadRecords()
+    if ($('recovery-review').open) void loadRecoveryReviews()
+  }
   if (name === 'search') void loadIndexes()
 }
 
@@ -1631,6 +1634,55 @@ async function loadRecords() {
   renderRecords()
 }
 
+async function loadRecoveryReviews() {
+  const host = $('recovery-review-items')
+  const status = $('recovery-review-status')
+  try {
+    const { items } = await invoke('GET /v1/recovery')
+    host.replaceChildren()
+    status.textContent = items.length ? '' : '暂无异常恢复记录。'
+    const labels = { prepare: '待恢复', applied: '待核对', unknown: '结果未知', interrupted: '任务中断', committed: '确认已移动', rolledBack: '确认未移动' }
+    for (const item of items) {
+      const card = el('div', 'list-card')
+      card.append(el('div', 'file-name', labels[item.state] ?? item.state))
+      if (item.fromPath) card.append(el('div', 'path-line', `原位置：${item.fromPath}`))
+      if (item.toPath) card.append(el('div', 'path-line', `目标位置：${item.toPath}`))
+      if (item.tmpPath) card.append(el('div', 'path-line', `临时位置：${item.tmpPath}`))
+      if (item.taskId && !item.fromPath) card.append(el('div', 'path-line', `任务：${item.taskId.slice(0, 8)}`))
+      card.append(el('p', 'hint', item.reason))
+      if (item.canResolve) {
+        const actions = el('div', 'row')
+        for (const [resolution, label] of [['committed', '核对为已移动'], ['rolledBack', '核对为未移动']]) {
+          const button = el('button', 'btn btn-sm', label)
+          button.type = 'button'
+          button.addEventListener('click', () => void confirmRecoveryItem(item, resolution, label))
+          actions.append(button)
+        }
+        card.append(actions)
+      }
+      host.append(card)
+    }
+  } catch (error) {
+    host.replaceChildren()
+    status.textContent = `读取恢复记录失败：${error.message}`
+  }
+}
+
+async function confirmRecoveryItem(item, resolution, label) {
+  if (state.busy) return
+  state.busy = true
+  try {
+    if (!await askConfirm({ title: `${label}？`, lines: ['程序会核对文件内容和位置，仅修正应用记录。'], okText: '核对并确认' })) return
+    await invoke(`POST /v1/recovery/${item.executionItemId}`, { resolution, expectedSequence: item.sequence })
+    await loadRecoveryReviews()
+    await loadRecords()
+  } catch (error) {
+    $('recovery-review-status').textContent = `无法确认：${error.message}`
+  } finally {
+    state.busy = false
+  }
+}
+
 function renderRecords() {
   const host = $('record-list')
   host.replaceChildren()
@@ -1928,24 +1980,23 @@ async function runSearch(strategy = 'keyword') {
   const host = $('search-result')
   const sequence = ++searchSequence
   host.replaceChildren(el('div', 'empty', strategy === 'localModel' ? '本地模型正在解析查询…' : '搜索中…'))
-  const scope = currentScope()
+  const scope = currentScope() === 'index'
+    ? { type: 'index', roots: (state.indexes ?? []).map((item) => item.roots[0]) }
+    : { type: 'records' }
   try {
     const result = await invoke('POST /v1/search', {
       query,
-      scope:
-        scope === 'index'
-          ? { type: 'index', roots: (state.indexes ?? []).map((item) => item.roots[0]) }
-          : { type: 'records' },
+      scope,
       limit: 50,
       strategy,
     })
-    if (sequence === searchSequence) renderSearchResults(result, query)
+    if (sequence === searchSequence) renderSearchResults(result, query, scope)
   } catch (error) {
     if (sequence === searchSequence) host.replaceChildren(el('div', 'empty', `搜索失败：${error.message}`))
   }
 }
 
-function renderSearchResults(result, query) {
+function renderSearchResults(result, query, scope) {
   const host = $('search-result')
   host.replaceChildren()
   const summary = el('div', 'hint')
@@ -1975,13 +2026,76 @@ function renderSearchResults(result, query) {
       ),
     )
     const actions = el('div', 'row')
+    if (item.actions?.includes('open')) {
+      const open = el('button', 'btn btn-sm', '打开文件')
+      open.type = 'button'
+      open.addEventListener('click', async () => {
+        try {
+          await invoke('POST /v1/search/open', { fileId: item.fileId, scope })
+          setStatus('已交给系统默认应用')
+        } catch (error) {
+          setStatus(`打开失败：${error.message}`)
+        }
+      })
+      actions.append(open)
+    }
     const reveal = el('button', 'btn btn-sm', '定位')
     reveal.type = 'button'
     reveal.disabled = item.stale
-    reveal.addEventListener('click', () => void revealPath(item.path))
+    reveal.addEventListener('click', async () => {
+      try {
+        const result = await invoke('POST /v1/search/reveal', { fileId: item.fileId, scope })
+        setStatus(result.revealed ? '已在资源管理器中定位' : '无法定位文件')
+      } catch (error) {
+        setStatus(`定位失败：${error.message}`)
+      }
+    })
     actions.append(reveal)
     card.append(actions)
     host.append(card)
+  }
+}
+
+async function clearApplicationData() {
+  if (state.busy || state.scanning) return
+  const button = $('clear-application-data')
+  const status = $('clear-application-status')
+  state.busy = true
+  button.disabled = true
+  try {
+    const ok = await askConfirm({
+      title: '清除全部整理数据？',
+      lines: ['当前设备的整理记录、撤销记录、查找索引、分类缓存和应用日志将被清除。',
+        '清除后无法从应用内撤销此前的整理。用户文件、软件设置和模型凭据会保留。'],
+      okText: '确认清除整理数据',
+    })
+    if (!ok) return
+    const result = await invoke('DELETE /v1/settings/application-data', { confirm: true })
+    ++searchSequence
+    clearTaskPreview()
+    closeDrawer()
+    state.executionReports = []
+    state.revertedBatchIds.clear()
+    state.records = []
+    state.recordDetail = null
+    state.indexes = []
+    $('record-detail').hidden = true
+    $('record-items').replaceChildren()
+    $('result-items').replaceChildren()
+    $('recovery-review-items').replaceChildren()
+    $('search-result').replaceChildren()
+    renderRecords()
+    renderIndexList()
+    const incomplete = []
+    if (!result.databaseCompacted || !result.walTruncated) incomplete.push('数据库空间尚未完成压缩或清理，可稍后重试')
+    if (result.logs.failed.length) incomplete.push(`未清除日志：${result.logs.failed.join('、')}`)
+    status.textContent = `已清除 ${result.tasksCleared} 次整理和 ${result.indexDocumentsCleared} 条索引。${incomplete.join('。')}`
+  } catch (error) {
+    status.textContent = `清除未完成：${error.message}`
+  } finally {
+    state.busy = false
+    button.disabled = false
+    updatePreviewToolbar()
   }
 }
 
@@ -2125,6 +2239,11 @@ $('search-input').addEventListener('keydown', (event) => {
 })
 $('add-index-root').addEventListener('click', addIndexRoot)
 $('refresh-index').addEventListener('click', () => void loadIndexes())
+$('clear-application-data').addEventListener('click', () => void clearApplicationData())
+$('refresh-recovery-review').addEventListener('click', () => void loadRecoveryReviews())
+$('recovery-review').addEventListener('toggle', () => {
+  if ($('recovery-review').open) void loadRecoveryReviews()
+})
 
 document.querySelectorAll('input[name="search-scope"]').forEach((radio) => {
   radio.addEventListener('change', () => {

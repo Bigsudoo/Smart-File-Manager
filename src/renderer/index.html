@@ -516,6 +516,12 @@
                 <button id="refresh-records" class="btn btn-sm" type="button">刷新</button>
               </div>
               <p id="record-status" class="hint" role="status"></p>
+              <details id="recovery-review" class="note">
+                <summary>异常恢复</summary>
+                <button id="refresh-recovery-review" class="btn btn-sm" type="button">刷新核对记录</button>
+                <p id="recovery-review-status" class="hint" role="status"></p>
+                <div id="recovery-review-items"></div>
+              </details>
               <div id="record-list"></div>
 
               <div id="record-detail" class="card" hidden style="margin-top: 14px">
@@ -654,6 +660,14 @@
                 <button id="reload-settings" class="btn" type="button">重新读取</button>
                 <span id="settings-status" class="hint"></span>
               </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>本地数据</h2>
+              </div>
+              <button id="clear-application-data" class="btn btn-danger" type="button">清除全部整理数据…</button>
+              <p id="clear-application-status" class="hint" role="status"></p>
             </div>
 
             <div class="card">

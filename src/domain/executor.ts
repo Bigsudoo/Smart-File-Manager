@@ -11,7 +11,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { dirname, parse } from 'node:path'
-import type { Database } from './db.ts'
+import { withTransaction, type Database } from './db.ts'
 import { DomainError, isDomainError, type ErrorCode } from './errors.ts'
 import { mapFileAccessError, mapFsError, type FileOps, type FileStat } from './file-ops.ts'
 import type { Journal, JournalMode } from './journal.ts'
@@ -94,15 +94,14 @@ export class MoveTransaction {
     }
     const tmpPath = mode === 'copy' ? this.ops.tempNameFor(input.toPath) : null
 
-    this.journal.append({
-      executionItemId,
-      op: input.op ?? 'move',
-      state: 'prepare',
-      mode,
-      fromPath: input.fromPath,
-      toPath: input.toPath,
-      tmpPath,
-      contentHash,
+    withTransaction(this.db, () => {
+      this.db.prepare(`INSERT INTO execution_items (id, task_id, proposal_id, execution_id, from_path, to_path, result)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending')`)
+        .run(executionItemId, input.taskId, input.proposalId, input.executionId ?? null, input.fromPath, input.toPath)
+      this.journal.append({
+        executionItemId, op: input.op ?? 'move', state: 'prepare', mode,
+        fromPath: input.fromPath, toPath: input.toPath, tmpPath, contentHash,
+      })
     })
 
     if (this.hooks.afterPrepare) {
@@ -291,7 +290,9 @@ export class MoveTransaction {
     this.db
       .prepare(
         `INSERT INTO execution_items (id, task_id, proposal_id, execution_id, from_path, to_path, result, error_code, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET result = excluded.result, error_code = excluded.error_code, finished_at = excluded.finished_at
+         WHERE execution_items.result = 'pending'`,
       )
       .run(
         executionItemId,
