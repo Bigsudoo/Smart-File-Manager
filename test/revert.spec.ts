@@ -115,6 +115,14 @@ describe('撤销成功路径', () => {
 })
 
 describe('BR-09：内容变化与占用', () => {
+  it('历史提交缺少校验值时不允许盲目撤销', async () => {
+    const { taskId, executionId } = await executeAll()
+    db.prepare("UPDATE journal SET content_hash = NULL WHERE state = 'committed'").run()
+    const report = await service.revert(taskId, { executionId })
+    assert.equal(report.items.length, 2)
+    for (const item of report.items) assert.equal(item.code, 'E_UNDO_CONFLICT')
+  })
+
   it('执行后内容被修改：标 notRecoverable，文件不被覆盖', async () => {
     const { taskId, executionId } = await executeAll()
     const target = join(scanRoot, '学术科研', '实验报告', '实验一-实验报告.pdf')

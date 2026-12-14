@@ -105,6 +105,13 @@ export class RecoveryService {
         if (!isOurTempFile(item.tmpPath!)) {
           return await this.markUnknown(item, '临时文件名不属于本应用，拒绝删除')
         }
+        // 临时副本可能已是原内容的唯一副本，清理前先确认原版仍在。
+        const sourceHash = await this.ops.hashFile(item.fromPath).catch(() => null)
+        const current = await this.ops.statFile(item.fromPath)
+        if (!expected || sourceHash !== expected || !current ||
+            current.size !== from.size || current.mtimeMs !== from.mtimeMs) {
+          return await this.markUnknown(item, '源文件已变化或无法核对，保留临时副本待人工复核')
+        }
         try {
           await this.ops.unlink(item.tmpPath!)
           return await this.rollback(item, '复制未完成，已清理临时文件，源保持不变')

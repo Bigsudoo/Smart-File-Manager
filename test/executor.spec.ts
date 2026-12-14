@@ -169,6 +169,20 @@ describe('同卷 rename', () => {
 })
 
 describe('跨卷 copy-verify-delete', () => {
+  it('跨卷复制落位后源文件变化，保留两个版本并进入人工核对', async (t) => {
+    const from = await touch(dir, 'changed.pdf', '原版')
+    const workspace = await mkdtemp(join(process.cwd(), '.test-cross-'))
+    t.after(() => cleanup(workspace))
+    if (parse(from).root.toLowerCase() === parse(workspace).root.toLowerCase()) return t.skip('需要两个卷')
+    const to = join(workspace, 'changed.pdf')
+    const result = await transaction({ beforeDeleteSource: () => writeFile(from, '新版') })
+      .run({ taskId: 't1', proposalId: 'p1', fromPath: from, toPath: to })
+    assert.equal(result.errorCode, 'E_MOVE_STATE_UNKNOWN')
+    assert.equal(journal.latest(result.executionItemId)?.state, 'unknown')
+    assert.equal(await readFile(from, 'utf8'), '新版')
+    assert.equal(await readFile(to, 'utf8'), '原版')
+  })
+
   it('跨卷移动成功后源被删除，日志包含 deleteSource', async () => {
     // 源放系统临时目录（C:），目标放工作区（D:），以触发真实的跨卷分支。
     const sourceDir = await makeTempDir('folio-cross-src-')

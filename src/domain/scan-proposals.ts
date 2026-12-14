@@ -77,7 +77,7 @@ export function prepareScanRecords(db: Database, taskId: string) {
   return {
     writeFile(file: ScannedFile): string {
       const fileId = randomUUID()
-      insertFile.run(fileId, taskId, file.absPath, file.relPath, file.size, Math.round(file.mtimeMs), null, file.fileType, 'parsed')
+      insertFile.run(fileId, taskId, file.absPath, file.relPath, file.size, Math.round(file.mtimeMs), file.contentHash ?? null, file.fileType, 'parsed')
       return fileId
     },
     writeProposal(fileId: string, proposal: ScanProposal, observation?: ProposalObservation): void {

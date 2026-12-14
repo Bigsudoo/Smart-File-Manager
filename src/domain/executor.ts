@@ -44,7 +44,7 @@ export interface ExecuteInput {
   toPath: string
   /** 执行批次标识；撤销产生的执行项写入撤销批次 id。 */
   executionId?: string | null
-  expectedSource?: FileStat
+  expectedSource?: FileStat & { contentHash: string | null }
   /** 事务类型：正向整理为 move，撤销为 revertMove（ADR-002 §5.5）。 */
   op?: 'move' | 'revertMove'
 }
@@ -86,6 +86,9 @@ export class MoveTransaction {
     try {
       await this.checkSource(input)
       contentHash = await this.ops.hashFile(input.fromPath)
+      if (input.expectedSource && input.expectedSource.contentHash !== contentHash) {
+        throw new DomainError('E_SOURCE_CHANGED', '文件内容已变化或缺少扫描哈希，请重新扫描并确认')
+      }
       if (input.expectedSource) await this.checkSource(input)
     } catch (error) {
       const failure = executionFailure(error, input)
@@ -247,6 +250,9 @@ export class MoveTransaction {
     if (this.hooks.beforeDeleteSource) await this.hooks.beforeDeleteSource(input)
 
     try {
+      if (await this.ops.hashFile(input.fromPath) !== hash) {
+        throw new DomainError('E_SOURCE_CHANGED', '复制后源文件已变化，保留两侧文件')
+      }
       if (input.expectedSource) await this.checkSource(input)
       await this.ops.unlink(input.fromPath)
       await this.ops.flushDirectory(parse(input.toPath).dir)

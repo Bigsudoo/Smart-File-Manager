@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { realpath, stat, unlink, writeFile } from 'node:fs/promises'
+import { realpath, utimes, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
@@ -77,6 +77,33 @@ describe('执行拆批（D-03）', () => {
       assert.equal(next.items[0]?.proposalId, ids[1])
       assert.equal(next.counts.success, 1)
       assert.equal(service.getTask(taskId).status, 'partially_failed')
+    })
+  })
+
+  it('旧版任务缺少扫描哈希时要求重新扫描', async () => {
+    await withTwoFiles(async (taskId, paths, ids) => {
+      db.prepare('UPDATE files SET content_hash = NULL WHERE task_id = ?').run(taskId)
+      service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [ids[0]!] }])
+      const result = await service.execute(taskId)
+      assert.equal(result.items[0]?.errorCode, 'E_SOURCE_CHANGED')
+      await stat(paths[0]!)
+    })
+  })
+
+  it('同大小同修改时间的替换文件不能沿用已确认建议（FR-05）', async () => {
+    await withTwoFiles(async (taskId, paths, ids, dest) => {
+      const file = paths[0]!
+      service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [ids[0]!] }])
+      const before = await stat(file)
+      await writeFile(file, '替换内容')
+      await utimes(file, before.atime, Math.round(before.mtimeMs) / 1000)
+      const after = await stat(file)
+      assert.equal(after.size, before.size)
+      assert.equal(Math.round(after.mtimeMs), Math.round(before.mtimeMs))
+      const result = await service.execute(taskId)
+      assert.equal(result.items[0]?.errorCode, 'E_SOURCE_CHANGED')
+      await stat(file)
+      await assert.rejects(stat(join(dest, 'a.txt')), { code: 'ENOENT' })
     })
   })
 

@@ -1,7 +1,7 @@
 import type { Database } from './db.ts'
 import { isDomainError } from './errors.ts'
 import type { MoveTransaction } from './executor.ts'
-import { mapFileAccessError, type FileOps } from './file-ops.ts'
+import { mapFileAccessError, type FileOps, type FileStat } from './file-ops.ts'
 import type { RevertItemDto, RevertOptions } from './service.ts'
 
 export interface RevertExecutionRow {
@@ -30,9 +30,9 @@ export async function revertExecutionItem(
   mode: NonNullable<RevertOptions['mode']>,
 ): Promise<RevertItemDto> {
   try {
-    const blocked = await precheckRevert(db, ops, row)
-    if (blocked) {
-      return { executionItemId: row.id, result: mode === 'recoverableOnly' ? 'skipped' : 'notRecoverable', ...blocked }
+    const check = await precheckRevert(db, ops, row)
+    if ('code' in check) {
+      return { executionItemId: row.id, result: mode === 'recoverableOnly' ? 'skipped' : 'notRecoverable', ...check }
     }
     const outcome = await transaction.run({
       taskId,
@@ -41,7 +41,14 @@ export async function revertExecutionItem(
       toPath: row.from_path,
       executionId: revertId,
       op: 'revertMove',
+      expectedSource: check,
     })
+    if (outcome.errorCode === 'E_SOURCE_CHANGED') {
+      return {
+        executionItemId: row.id, result: mode === 'recoverableOnly' ? 'skipped' : 'notRecoverable',
+        reason: '文件内容在执行后被修改，不可恢复', code: 'E_UNDO_CONFLICT',
+      }
+    }
     return {
       executionItemId: row.id,
       result: outcome.result === 'success' ? 'reverted' : 'failed',
@@ -62,7 +69,7 @@ export async function revertExecutionItem(
 
 async function precheckRevert(
   db: Database, ops: FileOps, row: RevertExecutionRow,
-): Promise<{ reason: string; code: string } | null> {
+): Promise<{ reason: string; code: string } | (FileStat & { contentHash: string })> {
   const current = await ops.statFile(row.to_path)
   if (current === null) {
     return { reason: '目标文件已不存在，无法撤销', code: 'E_TASK_STATE_INVALID' }
@@ -76,11 +83,8 @@ async function precheckRevert(
       "SELECT content_hash FROM journal WHERE execution_item_id = ? AND state = 'committed' ORDER BY seq DESC LIMIT 1",
     )
     .get(row.id) as { content_hash: string | null } | undefined
-  if (committed?.content_hash) {
-    const hash = await ops.hashFile(row.to_path)
-    if (hash !== committed.content_hash) {
-      return { reason: '文件内容在执行后被修改，不可恢复', code: 'E_UNDO_CONFLICT' }
-    }
+  if (!committed?.content_hash) {
+    return { reason: '缺少原始移动校验值，无法安全撤销', code: 'E_UNDO_CONFLICT' }
   }
-  return null
+  return { size: current.size, mtimeMs: Math.round(current.mtimeMs), contentHash: committed.content_hash }
 }

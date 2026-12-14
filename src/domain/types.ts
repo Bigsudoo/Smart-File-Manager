@@ -68,6 +68,7 @@ export interface CreateTaskInput {
 
 /** 扫描到的文件快照（对应 FileRecord）。 */
 export interface ScannedFile {
+  contentHash?: string
   absPath: string
   relPath: string
   size: number

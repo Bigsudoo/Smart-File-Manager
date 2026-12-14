@@ -12,9 +12,10 @@ export interface ExecutionRow {
   from_path: string
   size: number
   mtime_ms: number
+  content_hash: string | null
 }
 
-const COLUMNS = 'p.id AS proposal_id, p.target_path, f.abs_path AS from_path, f.size, f.mtime_ms'
+const COLUMNS = 'p.id AS proposal_id, p.target_path, f.abs_path AS from_path, f.size, f.mtime_ms, f.content_hash'
 export const ATTEMPTED = `EXISTS (
   SELECT 1 FROM execution_items e WHERE e.task_id = p.task_id AND e.proposal_id = p.id
 )`

@@ -2,7 +2,7 @@
  * 扫描器：枚举文件系统元数据并落库。
  *
  * 依据 docs/srs.md：
- * - FR-05：扫描并建立文件快照（路径、大小、修改时间）；
+ * - FR-05：扫描并建立文件快照（路径、大小、修改时间、内容哈希）；
  * - BR-01：扫描阶段只读，不产生任何写入到文件系统的操作；
  * - BR-05 / BR-06：受保护目录与排除项在入口处生效；
  * - DC-07 的前置：不跟随符号链接，避免扫描越界（ADR-003 PT-13）。
@@ -13,6 +13,7 @@
 import { open, readdir } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
+import type { FileOps } from './file-ops.ts'
 import { DomainError } from './errors.ts'
 import { foldPath, matchesExclusion } from './paths.ts'
 import { classifyFileType, detectProjectRoot, isHardProtected, type ProtectedPolicy } from './policy.ts'
@@ -197,7 +198,8 @@ export async function walkRoot(root: string, options: WalkOptions): Promise<Walk
       }
       if (!entry.isFile()) continue
 
-      if (matchesExclusion(absPath, options.exclusions)) {
+      const officeLock = /^~\$.*\.(?:doc[xm]?|dot[xm]?|xls[xmb]?|xlt[xm]?|ppt[xm]?|pps[xm]?|pot[xm]?)$/i.test(entry.name)
+      if (officeLock || matchesExclusion(absPath, options.exclusions)) {
         stats.filesSkippedByExclusion += 1
         continue
       }
@@ -231,6 +233,29 @@ export async function walkRoot(root: string, options: WalkOptions): Promise<Walk
   }
 
   return { files, stats }
+}
+
+/** FR-05：保留枚举顺序，限制同时打开的文件数。读取失败或读期间变化的文件不生成建议。 */
+export async function snapshotFiles(
+  files: ScannedFile[], ops: FileOps, authorize: (path: string) => Promise<string | null>,
+  checkpoint: () => Promise<void>,
+): Promise<ScannedFile[]> {
+  const stable: ScannedFile[] = []
+  for (let i = 0; i < files.length; i += 4) {
+    await checkpoint()
+    const batch = files.slice(i, i + 4)
+    const results = await Promise.all(batch.map(async (file) => {
+      const path = await authorize(file.absPath)
+      if (!path) return null
+      const contentHash = await ops.hashFile(path).catch(() => null)
+      if (!contentHash) return null
+      const current = await ops.statFile(path)
+      if (!current || current.size !== file.size || current.mtimeMs !== file.mtimeMs) return null
+      return { ...file, contentHash }
+    }))
+    for (const result of results) if (result) stable.push(result)
+  }
+  return stable
 }
 
 async function statSafe(path: string): Promise<{ size: number; mtimeMs: number } | null> {

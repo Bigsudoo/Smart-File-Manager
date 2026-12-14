@@ -61,7 +61,7 @@ import {
 } from './model.ts'
 import { ModelSupervisor, modelRequestFailure, type ClassificationClient } from './model-supervisor.ts'
 import { pickEmbeddingModel, planSemanticClassification, type SemanticExample, type SemanticPlan } from './semantic.ts'
-import { ScanAbortError, ScanControl, walkRoot } from './scan.ts'
+import { ScanAbortError, ScanControl, snapshotFiles, walkRoot } from './scan.ts'
 import { planTypeFallbacks, prepareScanRecords, toClassification } from './scan-proposals.ts'
 import { proposalEvidenceLog, runWithProposalEvidence } from './proposal-evidence-log.ts'
 import { NodeFileOps, type FileOps } from './file-ops.ts'
@@ -548,7 +548,10 @@ export class TaskService {
             job.currentPath = currentDir
           },
         })
-        allFiles.push(...result.files)
+        const files = await snapshotFiles(result.files, this.ops,
+          (path) => this.scanReadPath(task, [scope.path], path), () => job.control.checkpoint())
+        job.stats.failed += result.files.length - files.length
+        allFiles.push(...files)
         if (result.stats.truncated) job.truncated = true
         categoryDirs += result.stats.dirsSkippedCategory
         skipped += result.stats.filesSkippedByType + result.stats.filesSkippedByExclusion + result.stats.symlinksSkipped
@@ -556,7 +559,7 @@ export class TaskService {
         job.stats.failed += result.stats.unreadableDirs
         this.db
           .prepare('UPDATE scope_items SET file_count = ? WHERE task_id = ? AND path = ?')
-          .run(result.files.length, taskId, scope.path)
+          .run(files.length, taskId, scope.path)
       }
 
       job.stats.succeeded = allFiles.length
@@ -1293,7 +1296,7 @@ export class TaskService {
     for (const row of rows) {
       const outcome = await transaction.run({
         taskId, proposalId: row.proposal_id, fromPath: row.from_path, toPath: row.target_path, executionId,
-        expectedSource: { size: row.size, mtimeMs: row.mtime_ms },
+        expectedSource: { size: row.size, mtimeMs: row.mtime_ms, contentHash: row.content_hash },
       })
       items.push({
         id: outcome.executionItemId, proposalId: row.proposal_id, fromPath: row.from_path, toPath: row.target_path,

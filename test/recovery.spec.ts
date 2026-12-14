@@ -119,6 +119,18 @@ describe('copy 模式', () => {
     assert.equal(await readFile(from, 'utf8'), 'E')
   })
 
+  it('复制中断后源已被替换，保留可能唯一的原始临时副本', async () => {
+    const from = await touch(dir, 'changed.pdf', '新版')
+    const tmp = await touch(dir, 'dst/.changed.pdf.fm-tmp-0123456789abcdef', '原版')
+    journal.append({
+      executionItemId: 'changed', op: 'move', state: 'prepare', mode: 'copy',
+      fromPath: from, toPath: join(dir, 'dst', 'changed.pdf'), tmpPath: tmp, contentHash: await ops.hashFile(tmp),
+    })
+    assert.equal((await recovery.run()).unknown, 1)
+    assert.equal(await readFile(tmp, 'utf8'), '原版')
+    assert.equal(await readFile(from, 'utf8'), '新版')
+  })
+
   it('临时文件名不属于本应用：拒绝删除，标 unknown', async () => {
     const from = await touch(dir, 'f.pdf', 'F')
     const to = join(dir, 'dst', 'f.pdf')
