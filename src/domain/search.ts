@@ -65,11 +65,11 @@ export async function searchFiles(
 
   const items: SearchItem[] = []
   for (const { row, snapshot, name, evidence } of candidates.sort(order).slice(0, limit)) {
-    const stale = (await ops.statFile(row.path)) === null
+    const stale = await isStale(ops, row, row.path)
     // Rules can change while filesystem checks are in progress.
     if (!availableLocation(snapshot, row.path, readExclusions())) continue
     items.push({
-      fileId: row.id, name, path: row.path, snippet: evidence, type: row.file_type, size: row.size,
+      fileId: row.id, name, path: row.path, snippet: stale ? '' : evidence, type: row.file_type, size: row.size,
       modifiedAt: new Date(row.mtime_ms).toISOString(), stale,
       actions: stale ? [] : canOpenDocument(row.path) ? ['open', 'revealInFolder'] : ['revealInFolder'],
     })
@@ -77,8 +77,13 @@ export async function searchFiles(
   return { items, tookMs: Date.now() - started, staleCount: items.filter((item) => item.stale).length, note }
 }
 
+async function isStale(ops: FileOps, row: SearchRow, path: string): Promise<boolean> {
+  const current = await ops.statFile(path)
+  return !current || current.size !== row.size || Math.round(current.mtimeMs) !== row.mtime_ms
+}
+
 export async function resolveSearchResultPath(
-  db: Database, fileId: string, scope: SearchScope, policy: ProtectedPolicy, exclusions: Exclusions,
+  db: Database, ops: FileOps, fileId: string, scope: SearchScope, policy: ProtectedPolicy, exclusions: Exclusions,
   requireOpenable: boolean,
 ): Promise<string> {
   if (typeof fileId !== 'string' || !fileId || (scope?.type !== 'records' && scope?.type !== 'index')) {
@@ -90,7 +95,11 @@ export async function resolveSearchResultPath(
   if (!availableLocation(row, path, exclusions)) {
     throw new DomainError('E_PATH_EXCLUDED', '检索结果已移出索引范围或被排除')
   }
-  return resolveOpenDocument(path, authorizedRoots(row), exclusions, policy, requireOpenable)
+  const canonical = await resolveOpenDocument(path, authorizedRoots(row), exclusions, policy, requireOpenable)
+  if (await isStale(ops, row, canonical)) {
+    throw new DomainError('E_SOURCE_CHANGED', '文件已变化，请重新扫描或重建索引')
+  }
+  return canonical
 }
 
 function scoreIntent(row: SearchRow, name: string, intent: SearchIntent): { score: number; evidence: string } {

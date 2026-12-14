@@ -2065,7 +2065,7 @@ components:
           format: date-time
         stale:
           type: boolean
-          description: 路径已失效（文件被移动或删除）
+          description: 文件无法访问、大小或修改时间与快照不符，此时隐藏片段并禁用操作
         actions:
           type: array
           items:

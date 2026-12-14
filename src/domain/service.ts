@@ -2398,7 +2398,7 @@ export class TaskService {
   async searchResultPath(fileId: string, scope: SearchScope, requireOpenable: boolean): Promise<string> {
     if (this.maintenance) throw new DomainError('E_TASK_BUSY', '正在维护应用数据')
     const revision = this.dataRevision
-    const path = await resolveSearchResultPath(this.db, fileId, scope, this.policy, this.searchExclusions(), requireOpenable)
+    const path = await resolveSearchResultPath(this.db, this.ops, fileId, scope, this.policy, this.searchExclusions(), requireOpenable)
     if (revision !== this.dataRevision) throw new DomainError('E_TASK_STATE_INVALID', '检索范围已变化，请重新查找')
     return path
   }

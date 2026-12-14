@@ -84,6 +84,33 @@ describe('索引管理', () => {
     assert.ok(byContent.items[0]?.snippet.includes('路由配置'))
   })
 
+  it('外部修改后隐藏过期片段并禁止打开，重建后可正常检索', async () => {
+    const scope = { type: 'index' as const, roots: [root] }
+    await service.buildIndex({ roots: [root] })
+    const query = { scope, query: '笔记' }
+    const id = (await service.search(query)).items[0]!.fileId
+    await touch(root, '笔记.md', '新版正文')
+    await assert.rejects(service.searchResultPath(id, scope, true), { code: 'E_SOURCE_CHANGED' })
+    const stale = (await service.search(query)).items[0]!
+    assert.equal(stale.stale, true)
+    assert.equal(stale.snippet, '')
+    assert.deepEqual(stale.actions, [])
+    await service.buildIndex({ roots: [root] })
+    assert.equal((await service.search({ scope, query: '新版正文' })).items[0]?.stale, false)
+  })
+
+  it('扫描与索引均跳过 Office 锁文件，保留其他波浪号文件', async () => {
+    await touch(root, '~$报告.DOCX', 'temporary')
+    await touch(root, '~$说明.txt', 'normal')
+    await service.buildIndex({ roots: [root] })
+    const task = await service.createTask({ rangeRoots: [root], includeTypes: ['document'] })
+    await scanAndWait(service, task.id)
+    for (const type of ['index', 'records'] as const) {
+      const result = await service.search({ query: '~$', scope: { type } })
+      assert.deepEqual(result.items.map(item => item.name), ['~$说明.txt'])
+    }
+  })
+
   it('索引文件被删除后检索结果标 stale', async () => {
     await service.buildIndex({ roots: [root] })
     await rm(join(root, '笔记.md'))
