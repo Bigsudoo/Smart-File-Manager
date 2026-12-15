@@ -342,6 +342,12 @@
       dialog h2 { margin:0; font-size:17px; }
       dialog p,dialog .list-card { overflow-wrap:anywhere; }
       dialog select { margin-top:8px; }
+      #guide { width:min(500px,92vw); margin:auto auto 4vh; box-shadow:0 12px 60px #0002; }
+      #guide::backdrop { background:rgba(15,23,42,.19); }
+      #guide h2 { margin-top:12px; }
+      #guide p { line-height:1.8; margin-bottom:4px; }
+      #guide-skip { margin-right:auto; }
+      .guide-target { outline:3px solid var(--accent); outline-offset:4px; border-radius:8px; }
       #compare-dialog { width:min(980px,94vw); }
       #compare-files { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
       .compare-file { display:flex; flex-direction:column; align-items:flex-start; gap:10px; padding:16px;
@@ -760,7 +766,7 @@
             <div class="card">
               <div class="card-head">
                 <h2>设置</h2>
-                <span class="hint">模型与通知 · 运行环境</span>
+                <button id="guide-replay" type="button" class="btn btn-sm">重新查看新手引导</button>
               </div>
               <div class="form-grid">
                 <label><span>模型来源</span>
@@ -868,6 +874,18 @@
       </div>
     </div>
 
+    <dialog id="guide" aria-labelledby="guide-title" aria-describedby="guide-text">
+      <div aria-live="polite">
+        <span class="step-chip" id="guide-progress"></span>
+        <h2 id="guide-title"></h2>
+        <p id="guide-text"></p>
+      </div>
+      <footer>
+        <button class="btn" id="guide-skip">跳过引导</button>
+        <button class="btn" id="guide-back">上一步</button>
+        <button class="btn btn-primary" id="guide-next" autofocus>下一步</button>
+      </footer>
+    </dialog>
     <script src="./directory-exclusions.js"></script>
     <script src="./selection-policy.js"></script>
     <script src="./preview-groups.js"></script>
@@ -875,5 +893,6 @@
     <script src="./compare.js"></script>
     <script src="./preview-controls.js"></script>
     <script src="./renderer.js"></script>
+    <script src="./guide.js"></script>
   </body>
 </html>
