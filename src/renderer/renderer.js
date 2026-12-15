@@ -1694,7 +1694,6 @@ async function loadRules() {
     $('set-undoWindowHours').value = String(settings.undoWindowHours)
     $('set-maxBatch').value = String(settings.maxBatch)
     $('set-renameTemplate').value = settings.renameTemplate
-    $('set-protectedDirPolicy').value = settings.protectedDirPolicy
     $('set-logRetentionDays').value = String(settings.logRetentionDays)
     state.exclusionRules = Array.isArray(settings.exclusionRules)
       ? settings.exclusionRules.map((rule) => ({ ...rule, enabled: rule.enabled !== false }))
@@ -1791,7 +1790,6 @@ async function saveRules() {
     maxBatch: Number($('set-maxBatch').value),
     renameTemplate: $('set-renameTemplate').value,
     suggestNamesFromContent: $('set-suggestNamesFromContent').checked,
-    protectedDirPolicy: $('set-protectedDirPolicy').value,
     logRetentionDays: Number($('set-logRetentionDays').value),
     exclusionRules: state.exclusionRules,
   }
