@@ -79,6 +79,7 @@ const state = {
   reviewedConflicts: new Set(),
   notifiedConflicts: new Set(),
   conflictPolicy: 'skip',
+  suggestNamesFromContent: false,
   resultItems: [],
   resultPage: 0,
   resultGroup: null,
@@ -760,6 +761,9 @@ function renderProposalRow(proposal, onSelectionChange = () => {}) {
   const body = el('div')
   const nameLine = el('div', 'file-name')
   nameLine.append(el('span', undefined, proposal.fileName))
+  const plannedName = proposal.targetPath.split(/[\\/]/).pop()
+  const originalName = proposal.fromPath.split(/[\\/]/).pop()
+  if (plannedName !== originalName) nameLine.append(el('strong', 'to', '→ ' + plannedName))
   nameLine.append(el('span', `tag tag-${proposal.status}`, proposal.attempted ? '已执行' : STATUS_LABEL[proposal.status] ?? proposal.status))
   body.append(nameLine)
 
@@ -771,7 +775,7 @@ function renderProposalRow(proposal, onSelectionChange = () => {}) {
 
   if (state.folderTerms.length) body.append(evidenceLine(proposal, state.folderTerms))
   else if (proposal.reason) body.append(el('div', 'reason-line', proposal.reason))
-  const suggested = suggestedStem(proposal)
+  const suggested = state.suggestNamesFromContent && suggestedStem(proposal)
   if (suggested && state.taskStatus === 'ready') {
     body.append(el('div', 'path-line', '正文建议名 · ' + suggested + (proposal.fileName.match(/\.[^.]+$/)?.[0] ?? '')))
   }
@@ -1679,6 +1683,12 @@ async function revertExecution(mode) {
 async function loadRules() {
   try {
     const settings = await invoke('GET /v1/settings')
+    const enabled = settings.suggestNamesFromContent === true
+    $('set-suggestNamesFromContent').checked = enabled
+    if (state.suggestNamesFromContent !== enabled) {
+      state.suggestNamesFromContent = enabled
+      if (state.selectionReady) renderPreview()
+    }
     state.conflictPolicy = settings.conflictPolicy
     $('set-conflictPolicy').value = settings.conflictPolicy
     $('set-undoWindowHours').value = String(settings.undoWindowHours)
@@ -1780,6 +1790,7 @@ async function saveRules() {
     undoWindowHours: Number($('set-undoWindowHours').value),
     maxBatch: Number($('set-maxBatch').value),
     renameTemplate: $('set-renameTemplate').value,
+    suggestNamesFromContent: $('set-suggestNamesFromContent').checked,
     protectedDirPolicy: $('set-protectedDirPolicy').value,
     logRetentionDays: Number($('set-logRetentionDays').value),
     exclusionRules: state.exclusionRules,

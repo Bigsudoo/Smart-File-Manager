@@ -342,6 +342,18 @@
       dialog h2 { margin:0; font-size:17px; }
       dialog p,dialog .list-card { overflow-wrap:anywhere; }
       dialog select { margin-top:8px; }
+      #name-dialog { width:min(920px,94vw); }
+      #name-list { max-height:43vh; overflow:auto; margin-top:10px; }
+      .name-pair { display:grid; grid-template-columns:auto minmax(0,1fr) auto minmax(0,1.4fr) auto; gap:9px; align-items:center; }
+      .name-pair input[type=text] { width:100%; min-width:0; }
+      .name-pair strong { overflow-wrap:anywhere; }
+      #name-dialog footer { flex-wrap:wrap; align-items:center; }
+      #name-status { margin-right:auto; }
+      .name-rule { display:flex; align-items:center; gap:9px; font-weight:600; cursor:pointer; }
+      .name-rule input { appearance:none; width:36px; height:21px; padding:3px; border:0; border-radius:12px; background:var(--muted); cursor:pointer; }
+      .name-rule input::before { content:""; display:block; width:15px; height:15px; border-radius:50%; background:white; }
+      .name-rule input:checked { background:var(--accent); }
+      .name-rule input:checked::before { transform:translateX(15px); }
       #review-conflicts { background:var(--orange-weak); }
       mark { background:#ffec9c; color:#492e00; border-radius:3px; }
       .folder-link { margin-right:8px; }
@@ -512,9 +524,21 @@
               </dialog>
               <dialog id="name-dialog" aria-label="正文改名建议">
                 <h2>根据正文建议文件名</h2>
-                <p>逐项核对后采纳，扩展名保持不变。确认执行前不会改动原文件。</p>
+                <p>勾选要采纳的建议，可直接编辑新名称。扩展名固定，确认执行前不会改动文件。</p>
+                <div class="row">
+                  <select id="name-scope" aria-label="改名范围"></select>
+                  <button id="name-all" class="btn btn-sm">全选所有页</button>
+                  <button id="name-none" class="btn btn-sm">全不选</button>
+                  <button id="name-prev" class="btn btn-sm">上一页</button>
+                  <span id="name-page" class="hint"></span>
+                  <button id="name-next" class="btn btn-sm">下一页</button>
+                </div>
                 <div id="name-list"></div>
-                <footer><button class="btn" data-close>关闭</button></footer>
+                <footer>
+                  <span id="name-status" class="hint" role="status"></span>
+                  <button id="name-cancel" class="btn" data-close>取消</button>
+                  <button id="name-apply" class="btn btn-primary">采纳所选</button>
+                </footer>
               </dialog>
               <dialog id="duplicate-section" aria-label="内容重复">
                 <h2>内容重复检测</h2>
@@ -675,13 +699,17 @@
                 </label>
               </div>
               <div class="row" style="margin-top: 18px">
+                <label class="name-rule"><input type="checkbox" role="switch" id="set-suggestNamesFromContent">根据正文关键词自动生成文件名</label>
+                <span class="hint">仅为编号、通用名等含义模糊的文件生成建议。采纳后仍须确认执行，关闭开关不会撤销已采纳的名称。</span>
+              </div>
+              <div class="row" style="margin-top: 16px">
                 <button id="save-rules" class="btn btn-primary" type="button">保存规则</button>
                 <button id="bulk-auto-rename" class="btn" type="button">批量改名保留同名文件</button>
                 <button id="reload-rules" class="btn" type="button">重新读取</button>
                 <span id="rules-status" class="hint"></span>
               </div>
               <div class="note">
-                批量改名会为待整理任务中的同名文件添加序号，并开启后续自动改名。更新后的建议仍需确认。
+                “批量改名保留同名文件”仅为同名冲突添加序号。正文改名请在整理预览中点击“批量采纳改名”。
               </div>
 
               <div class="card-head" style="margin: 20px 0 4px">

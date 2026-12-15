@@ -6,7 +6,46 @@ import { join } from 'node:path'
 import { openDatabase } from '../src/domain/db.ts'
 import { resolveProposalOpenPath } from '../src/domain/open-proposal.ts'
 import { TaskService } from '../src/domain/service.ts'
-import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
+import { cleanup, fakePolicy, makeTempDir, scanAndWait, snapshotTree, touch } from './helpers.ts'
+
+it('BR-01/02：批量采纳仅更新建议，同名须处理，单独修改后确认执行并撤销', async () => {
+  const root = await makeTempDir('folio-batch-rename-')
+  const db = openDatabase(':memory:')
+  const service = new TaskService(db, fakePolicy())
+  try {
+    service.patchSettings({ suggestNamesFromContent: true })
+    await touch(root, '001.txt', '学院会议纪要 预算')
+    await touch(root, '002.txt', '学院会议纪要 招生')
+    const before = await snapshotTree(root)
+    const task = await service.createTask({ rangeRoots: [root] })
+    await scanAndWait(service, task.id)
+    const ids = service.listProposals(task.id).items.map((p) => p.id)
+    assert.equal(ids.length, 2)
+    const targetPath = join(root, '会议')
+    service.patchProposals(task.id, [{ op: 'setTarget', proposalIds: ids, targetPath }])
+    const edit = service.patchProposals(task.id, ids.map((id) => ({
+      op: 'renameFile', proposalIds: [id], fileStem: '学院会议纪要',
+    })))
+    assert.equal(edit.applied, 2)
+    assert.equal(edit.counts.confirmed, 0)
+    assert.equal((await service.detectConflicts(task.id)).unresolved, 1)
+    await assert.rejects(service.execute(task.id), { code: 'E_NAME_CONFLICT' })
+    const conflict = service.listConflicts(task.id).items[0]!
+    service.patchProposals(task.id, [{ op: 'renameFile', proposalIds: [conflict.proposalId], fileStem: '学院会议纪要补充' }])
+    assert.equal((await service.detectConflicts(task.id)).unresolved, 0)
+    await assert.rejects(service.execute(task.id), { code: 'E_INVALID_ARGUMENT' })
+    assert.deepEqual(await snapshotTree(root), before)
+    service.patchProposals(task.id, [{ op: 'confirm', proposalIds: ids }])
+    const report = await service.execute(task.id)
+    assert.equal(report.counts.success, 2)
+    for (const stem of ['学院会议纪要', '学院会议纪要补充']) assert.ok(existsSync(join(targetPath, stem + '.txt')))
+    assert.equal((await service.revert(task.id, { executionId: report.executionId })).result, 'completed')
+    for (const name of ['001.txt', '002.txt']) assert.ok(existsSync(join(root, name)))
+  } finally {
+    db.close()
+    await cleanup(root)
+  }
+})
 
 it('打开分类建议时使用实际文件位置，并拒绝不属于任务的建议', async () => {
   const root = await makeTempDir('folio-open-proposal-')

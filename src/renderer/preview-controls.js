@@ -81,39 +81,148 @@ function enterFolder(group) {
   window.scrollTo(0, 0)
 }
 
-function nameSuggestions() {
+function nameSuggestions(items) {
+  if (!state.suggestNamesFromContent || state.taskStatus !== 'ready') return []
   const suggestions = []
-  for (const item of state.visibleItems) {
+  for (const item of items) {
     const stem = suggestedStem(item)
-    if (stem) suggestions.push({ item, stem })
+    if (stem) suggestions.push({ item, stem, selected: true })
   }
   return suggestions
 }
 
 function reviewNames() {
+  if (state.busy) return
+  const drafts = nameSuggestions(state.proposals)
+  if (!drafts.length) return
+  const taskId = state.taskId
+  const visible = new Set(state.visibleItems.map((item) => item.id))
+  const local = drafts.filter(({ item }) => visible.has(item.id))
   const dialog = $('name-dialog')
   const host = $('name-list')
-  host.replaceChildren()
-  for (const { item, stem } of nameSuggestions()) {
-    const card = el('div', 'list-card')
-    const ext = item.fileName.match(/\.[^.]+$/)?.[0] ?? ''
-    const apply = el('button', 'btn btn-sm btn-primary', '采纳此名称')
-    card.append(el('strong', undefined, item.fileName + ' → ' + stem + ext),
-      el('div', 'path-line', item.fromPath), el('p', undefined, item.snippet), apply)
-    apply.onclick = async () => {
-      apply.disabled = true
-      const result = await patchProposals([{ op: 'renameFile', proposalIds: [item.id], fileStem: stem }])
-      if (result?.applied) {
-        card.remove()
-        if (!host.childElementCount || pendingCollisions().length) dialog.close()
-      } else {
-        apply.disabled = false
-        card.append(el('p', undefined, $('status').textContent))
-      }
-    }
-    host.append(card)
+  const scope = $('name-scope')
+  const apply = $('name-apply')
+  const status = $('name-status')
+  const size = 40
+  let page = 0
+  let saving = false
+  let list = local.length ? local : drafts
+  scope.replaceChildren(new Option('当前列表（' + local.length + '）', 'local'),
+    new Option('本次任务所有目录（' + drafts.length + '）', 'task'))
+  scope.value = local.length ? 'local' : 'task'
+  scope.hidden = local.length === drafts.length
+  scope.options[0].disabled = !local.length
+  function update() {
+    const count = list.filter((draft) => draft.selected).length
+    status.textContent = (list === local ? '当前列表' : '整个任务') + '已选 ' + count + ' / ' + list.length + ' 项，仅更新预览'
+    apply.textContent = '采纳所选（' + count + '）'
+    apply.disabled = !count
+    $('name-prev').disabled = !page
+    $('name-next').disabled = (page + 1) * size >= list.length
+    $('name-page').textContent = (page + 1) + ' / ' + Math.ceil(list.length / size)
   }
-  if (host.childElementCount) dialog.showModal()
+  function render() {
+    host.replaceChildren()
+    for (const draft of list.slice(page * size, (page + 1) * size)) {
+      const { item } = draft
+      const card = el('div', 'list-card')
+      const pair = el('div', 'name-pair')
+      const check = el('input')
+      check.type = 'checkbox'
+      check.checked = draft.selected
+      check.setAttribute('aria-label', '采纳 ' + item.fileName)
+      check.onchange = () => { draft.selected = check.checked; update() }
+      const input = el('input')
+      input.type = 'text'
+      input.value = draft.stem
+      input.setAttribute('aria-label', item.fileName + ' 的新文件名')
+      input.oninput = () => {
+        draft.stem = input.value
+        check.checked = draft.selected = true
+        update()
+      }
+      const ext = item.fileName.match(/\.[^.]+$/)?.[0] ?? ''
+      input.onchange = () => {
+        if (ext && input.value.toLowerCase().endsWith(ext.toLowerCase())) {
+          draft.stem = input.value = input.value.slice(0, -ext.length)
+        }
+      }
+      input.maxLength = 255 - ext.length
+      pair.append(check, el('strong', undefined, item.fileName), el('span', undefined, '→'), input, el('span', undefined, ext))
+      card.append(pair, el('div', 'path-line', item.fromPath), el('div', 'reason-line', item.snippet))
+      host.append(card)
+    }
+    host.scrollTop = 0
+    update()
+  }
+  scope.onchange = () => {
+    list = scope.value === 'local' ? local : drafts
+    page = 0
+    render()
+  }
+  $('name-prev').onclick = () => { page--; render() }
+  $('name-next').onclick = () => { page++; render() }
+  for (const id of ['name-all', 'name-none']) {
+    $(id).onclick = () => {
+      for (const draft of list) draft.selected = id === 'name-all'
+      render()
+    }
+  }
+  dialog.oncancel = (event) => { if (saving) event.preventDefault() }
+  apply.onclick = async () => {
+    if (saving || state.busy || taskId !== state.taskId) return
+    const selected = list.filter((draft) => draft.selected)
+    const invalid = selected.find((draft) => !draft.stem.trim() || /[<>:"/\\|?*]/u.test(draft.stem))
+    if (invalid) {
+      page = Math.floor(list.indexOf(invalid) / size)
+      render()
+      host.querySelectorAll('input[type=text]')[list.indexOf(invalid) % size].focus()
+      status.textContent = '请填写有效的文件名，不能包含路径或非法字符。'
+      return
+    }
+    saving = state.busy = true
+    updatePreviewToolbar()
+    for (const control of dialog.querySelectorAll('button, input, select')) control.disabled = true
+    let applied = 0
+    const rejected = []
+    let errorText = ''
+    try {
+      for (let offset = 0; offset < selected.length; offset += 500) {
+        const operations = selected.slice(offset, offset + 500).map(({ item, stem }) => ({
+          op: 'renameFile', proposalIds: [item.id], fileStem: stem.trim(),
+        }))
+        status.textContent = '正在更新第 ' + (offset + 1) + ' 至 ' + (offset + operations.length) + ' 项，共 ' + selected.length + ' 项'
+        const result = await invoke(`PATCH /v1/tasks/${taskId}/proposals`, { operations })
+        applied += result.applied
+        rejected.push(...(result.rejected ?? []))
+      }
+    } catch (error) {
+      errorText = '提交中断：' + error.message
+    }
+    try {
+      await loadPreview(taskId)
+    } catch (error) {
+      errorText += ' 预览更新失败，请刷新后核对：' + error.message
+    } finally {
+      saving = state.busy = false
+      for (const control of dialog.querySelectorAll('button, input, select')) control.disabled = false
+      dialog.close()
+      updatePreviewToolbar()
+    }
+    const errors = rejected.slice(0, 3).map((issue) => {
+      const name = selected.find((draft) => draft.item.id === issue.proposalId)?.item.fileName
+      return name + '（' + issue.code + '）' + issue.message
+    })
+    setStatus(['已更新 ' + applied + ' 个文件名建议，尚未移动文件。', rejected.length ?
+      rejected.length + ' 项未采纳：' + errors.join('；') : '', errorText].join(' '))
+  }
+  dialog.onclose = () => {
+    host.replaceChildren()
+    for (const control of dialog.querySelectorAll('button:not([data-close]), select')) control.onclick = null
+    scope.onchange = dialog.oncancel = dialog.onclose = null
+  }
+  render()
+  dialog.showModal()
 }
 
 // 自动避让的目标仍只是建议。用户可以接受该名称或跳过，不覆盖已有文件。
@@ -130,11 +239,11 @@ function pendingCollisions() {
 
 function renderReviews() {
   const collisions = pendingCollisions()
-  const names = nameSuggestions()
+  const names = nameSuggestions(state.proposals)
   $('review-conflicts').hidden = !collisions.length || state.taskStatus !== 'ready'
   $('review-conflicts').textContent = '处理同名文件（' + collisions.length + '）'
   $('review-names').hidden = !names.length || state.taskStatus !== 'ready'
-  $('review-names').textContent = '正文改名建议（' + names.length + '）'
+  $('review-names').textContent = '批量采纳改名（' + names.length + '）'
   promptConflicts()
 }
 

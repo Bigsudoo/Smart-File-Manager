@@ -18,7 +18,7 @@ function matchFile(terms, proposal, item) {
     (term.parts.length > 0 && term.parts.every((part) => text.includes(part))))
 }
 
-// C-05：只生成单文件候选名。关键词必须能从原文中核对，保留手动名称和避让重名的结果。
+// FR-07：按文件生成可编辑候选名。关键词必须能从原文中核对，保留手动名称和避让重名的结果。
 function suggestedStem(item) {
   if (!item.snippet || item.attempted || item.status !== 'pending') return ''
   const name = item.fromPath.split(/[\\/]/).pop()
