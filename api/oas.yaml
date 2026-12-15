@@ -1921,6 +1921,10 @@ components:
     Settings:
       type: object
       properties:
+        suggestNamesFromContent:
+          type: boolean
+          default: false
+          description: 自动为含义不明的文件生成正文改名建议，采纳只更新预览，执行前仍需确认。
         modelMode:
           type: string
           enum: [local, cloud]
@@ -1963,6 +1967,9 @@ components:
     SettingsPatch:
       type: object
       properties:
+        suggestNamesFromContent:
+          type: boolean
+          description: 开关正文改名建议，不影响同名冲突策略或已采纳的名称。
         modelMode:
           type: string
           enum: [local, cloud]

@@ -35,6 +35,17 @@ async function withScanRoot(files: string[]): Promise<string> {
 }
 
 describe('设置默认值与持久化', () => {
+  it('FR-17：正文改名建议默认关闭，独立于同名处理并校验开关类型', () => {
+    assert.equal(service.getSettings().suggestNamesFromContent, false)
+    service.patchSettings({ suggestNamesFromContent: true })
+    const reopened = new TaskService(db, fakePolicy())
+    assert.equal(reopened.getSettings().suggestNamesFromContent, true)
+    assert.equal(reopened.getSettings().conflictPolicy, 'skip')
+    assert.throws(() => reopened.patchSettings({ suggestNamesFromContent: 'false' as unknown as boolean }),
+      { code: 'E_INVALID_ARGUMENT' })
+    assert.equal(reopened.patchSettings({ suggestNamesFromContent: false }).suggestNamesFromContent, false)
+  })
+
   it('默认值符合 SRS 6.2', () => {
     const settings = service.getSettings()
     assert.equal(settings.undoWindowHours, 24)

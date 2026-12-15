@@ -2616,6 +2616,12 @@ export class TaskService {
       next.conflictPolicy = patch.conflictPolicy
     }
 
+    if (patch.suggestNamesFromContent !== undefined) {
+      if (typeof patch.suggestNamesFromContent !== 'boolean') {
+        throw new DomainError('E_INVALID_ARGUMENT', '正文改名建议开关必须为布尔值')
+      }
+      next.suggestNamesFromContent = patch.suggestNamesFromContent
+    }
     if (patch.renameTemplate !== undefined) {
       const template = String(patch.renameTemplate)
       if (!template.includes('{name}') || !template.includes('{n}') || !template.includes('{ext}')) {

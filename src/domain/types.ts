@@ -215,6 +215,7 @@ export interface Settings {
   conflictPolicy: ConflictPolicy
   /** BR-21 命名模板，占位符：{name} {n} {ext}，必须保留 {n} 与 {ext}。 */
   renameTemplate: string
+  suggestNamesFromContent: boolean
   undoWindowHours: number
   maxBatch: number
   protectedDirPolicy: ProtectedDirPolicy
@@ -229,6 +230,7 @@ export interface SettingsPatch {
   cloudConsent?: boolean
   conflictPolicy?: ConflictPolicy
   renameTemplate?: string
+  suggestNamesFromContent?: boolean
   undoWindowHours?: number
   maxBatch?: number
   protectedDirPolicy?: ProtectedDirPolicy
@@ -245,6 +247,7 @@ export const DEFAULT_SETTINGS: Settings = {
   modelMode: 'local',
   conflictPolicy: 'skip',
   renameTemplate: '{name} ({n}){ext}',
+  suggestNamesFromContent: false,
   undoWindowHours: 24,
   maxBatch: 2000,
   protectedDirPolicy: 'skip',
