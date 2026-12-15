@@ -153,6 +153,7 @@ interface ConflictProposalRow {
 
 /** 冲突查询的联表行（conflicts ⋈ proposals ⋈ files）。 */
 interface ConflictJoinRow {
+  original_target_path: string | null
   id: string
   proposal_id: string
   target_path: string
@@ -167,7 +168,7 @@ interface ConflictJoinRow {
 
 const CONFLICT_SELECT = `
   SELECT c.id AS id, c.proposal_id AS proposal_id, c.target_path AS target_path,
-         c.existing_size AS existing_size, c.existing_mtime_ms AS existing_mtime_ms,
+         c.original_target_path, c.existing_size AS existing_size, c.existing_mtime_ms AS existing_mtime_ms,
          c.strategy AS strategy, c.resolved AS resolved,
          f.abs_path AS abs_path, f.size AS size, f.mtime_ms AS mtime_ms
   FROM conflicts c
@@ -913,8 +914,8 @@ export class TaskService {
 
     const insertConflict = this.db.prepare(
       `INSERT INTO conflicts
-       (id, task_id, proposal_id, target_path, existing_size, existing_mtime_ms, strategy, resolved, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?)`,
+       (id, task_id, proposal_id, target_path, original_target_path, existing_size, existing_mtime_ms, strategy, resolved, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)`,
     )
     const linkConflict = this.db.prepare("UPDATE proposals SET status = 'conflict', conflict_id = ? WHERE id = ?")
     const createdAt = new Date().toISOString()
@@ -934,6 +935,7 @@ export class TaskService {
           conflictId,
           taskId,
           row.proposal_id,
+          row.target_path,
           row.target_path,
           existing?.size ?? null,
           existing === null ? null : Math.round(existing.mtimeMs),
@@ -3047,6 +3049,7 @@ function mapConflictRow(row: ConflictJoinRow): ConflictItem {
     fileName: basename(row.abs_path),
     fromPath: row.abs_path,
     targetPath: row.target_path,
+    originalTargetPath: row.original_target_path,
     existing:
       row.existing_size === null
         ? null

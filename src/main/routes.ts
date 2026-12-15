@@ -47,7 +47,7 @@ export interface SystemHooks {
   }): Promise<{ canceled: boolean; path: string | null }>
   /** 在资源管理器中定位文件/目录（FR-14）；路径不存在时 revealed=false。 */
   revealPath(path: string): Promise<{ revealed: boolean }>
-  openProposalFile?(task: Task, proposalId: string): Promise<{ opened: boolean }>
+  openProposalFile?(task: Task, proposalId: string, existingConflictId?: string): Promise<{ opened: boolean }>
   /** 系统通知（FR-16）；按增量提示设置决定是否展示。 */
   notify(options: { title: string; body?: string }): Promise<{ shown: boolean }>
 }
@@ -76,7 +76,9 @@ export const ROUTES: Route[] = [
     status: 200,
     handle: (service, ctx) => {
       if (!ctx.system.openProposalFile) throw new DomainError('E_FEATURE_DISABLED', '当前环境未提供打开文件能力')
-      return ctx.system.openProposalFile(service.getTask(ctx.params.taskId!), ctx.params.proposalId!)
+      const id = (ctx.payload as { existingConflictId?: unknown } | null)?.existingConflictId
+      if (id !== undefined && (typeof id !== 'string' || !id)) throw new DomainError('E_INVALID_ARGUMENT', '冲突编号无效')
+      return ctx.system.openProposalFile(service.getTask(ctx.params.taskId!), ctx.params.proposalId!, id)
     },
   },
   {

@@ -342,6 +342,15 @@
       dialog h2 { margin:0; font-size:17px; }
       dialog p,dialog .list-card { overflow-wrap:anywhere; }
       dialog select { margin-top:8px; }
+      #compare-dialog { width:min(980px,94vw); }
+      #compare-files { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+      .compare-file { display:flex; flex-direction:column; align-items:flex-start; gap:10px; padding:16px;
+        background:var(--surface-2); border:1px solid var(--border); border-radius:12px; overflow-wrap:anywhere; }
+      .compare-text { width:100%; white-space:pre-wrap; flex:1 1 auto; max-height:28vh; overflow:auto; line-height:1.75;
+        background:var(--surface); border-radius:8px; padding:12px; }
+      #compare-switch { margin-right:auto; }
+      #conflict-list .row { margin-top:10px; }
+      #conflict-list select { margin:0; }
       #name-dialog { width:min(920px,94vw); }
       #name-list { max-height:43vh; overflow:auto; margin-top:10px; }
       .name-pair { display:grid; grid-template-columns:auto minmax(0,1fr) auto minmax(0,1.4fr) auto; gap:9px; align-items:center; }
@@ -521,6 +530,19 @@
                 <p>目标位置发生重名，文件内容可能不同。保留两份会按规则生成新名称，跳过会把文件留在原处。</p>
                 <div id="conflict-list"></div>
                 <footer><button class="btn" data-close>稍后处理</button><button id="apply-conflicts" class="btn btn-primary">应用选择</button></footer>
+              </dialog>
+              <dialog id="compare-dialog" aria-labelledby="compare-title">
+                <h2 id="compare-title">同名文件对比</h2>
+                <p class="hint">下方显示扫描时的正文片段。打开文件可核对完整内容。</p>
+                <div id="compare-files"></div>
+                <footer>
+                  <div class="row" id="compare-switch">
+                    <button id="compare-prev" class="btn" aria-label="上一份对比文件">‹</button>
+                    <span id="compare-count" aria-live="polite"></span>
+                    <button id="compare-next" class="btn" aria-label="下一份对比文件">›</button>
+                  </div>
+                  <button class="btn btn-primary" data-close>返回处理</button>
+                </footer>
               </dialog>
               <dialog id="name-dialog" aria-label="正文改名建议">
                 <h2>根据正文建议文件名</h2>
@@ -850,6 +872,7 @@
     <script src="./selection-policy.js"></script>
     <script src="./preview-groups.js"></script>
     <script src="./preview-tools.js"></script>
+    <script src="./compare.js"></script>
     <script src="./preview-controls.js"></script>
     <script src="./renderer.js"></script>
   </body>

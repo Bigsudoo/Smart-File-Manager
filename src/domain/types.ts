@@ -146,6 +146,7 @@ export interface ConflictFileInfo {
 }
 
 export interface ConflictItem {
+  originalTargetPath: string | null
   id: string
   proposalId: string
   fileName: string

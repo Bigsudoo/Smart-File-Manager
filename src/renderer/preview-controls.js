@@ -269,6 +269,11 @@ function promptConflicts(force = false) {
       : state.conflictPolicy === 'skip' ? 'skipFile' : ''
     card.append(el('strong', undefined, row.fileName), el('div', 'path-line', row.fromPath),
       el('div', 'path-line', (row.resolved ? '已建议改为 ' : '冲突位置 ') + row.targetPath), select)
+    const compare = el('button', 'btn btn-sm', '对比预览')
+    compare.onclick = () => compareConflict(row, rows)
+    const actions = el('div', 'row')
+    actions.append(select, compare)
+    card.append(actions)
     choices.push({ row, select })
     host.append(card)
   }

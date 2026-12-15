@@ -8,6 +8,34 @@ import { resolveProposalOpenPath } from '../src/domain/open-proposal.ts'
 import { TaskService } from '../src/domain/service.ts'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, snapshotTree, touch } from './helpers.ts'
 
+it('FR-08：自动避让后仍可核对原目标，拒绝错误关联及已变化的目标', async () => {
+  const root = await makeTempDir('folio-compare-')
+  const db = openDatabase(':memory:')
+  const policy = fakePolicy()
+  const service = new TaskService(db, policy)
+  try {
+    service.patchSettings({ conflictPolicy: 'rename' })
+    await touch(root, '报告.txt', '实验报告')
+    const task = await service.createTask({ rangeRoots: [root] })
+    await scanAndWait(service, task.id)
+    const proposal = service.listProposals(task.id).items[0]!
+    const file = await touch(root, join('目标', '报告.txt'), '之前的报告')
+    service.patchProposals(task.id, [{ op: 'setTarget', proposalIds: [proposal.id], targetPath: join(root, '目标') }])
+    await service.detectConflicts(task.id)
+    const row = service.listConflicts(task.id).items[0]!
+    assert.equal(row.originalTargetPath, file)
+    assert.notEqual(row.targetPath, file)
+    const resolve = (id: string) => resolveProposalOpenPath(db, task, proposal.id, policy, id)
+    assert.equal(await resolve(row.id), file)
+    await assert.rejects(resolve('missing'), { code: 'E_INVALID_ARGUMENT' })
+    await touch(root, join('目标', '报告.txt'), '文件已经被修改过')
+    await assert.rejects(resolve(row.id), { code: 'E_INVALID_ARGUMENT' })
+  } finally {
+    db.close()
+    await cleanup(root)
+  }
+})
+
 it('BR-01/02：批量采纳仅更新建议，同名须处理，单独修改后确认执行并撤销', async () => {
   const root = await makeTempDir('folio-batch-rename-')
   const db = openDatabase(':memory:')

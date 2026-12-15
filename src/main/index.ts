@@ -117,8 +117,8 @@ async function bootstrap(): Promise<void> {
         return { revealed: false }
       }
     },
-    async openProposalFile(task, proposalId) {
-      const file = await resolveProposalOpenPath(context.db, task, proposalId, context.policy)
+    async openProposalFile(task, proposalId, existingConflictId) {
+      const file = await resolveProposalOpenPath(context.db, task, proposalId, context.policy, existingConflictId)
       const error = await shell.openPath(file)
       if (error) throw new DomainError('E_PERMISSION_DENIED', '系统无法打开此文件，请检查默认应用和访问权限')
       return { opened: true }

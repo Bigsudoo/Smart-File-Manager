@@ -329,6 +329,16 @@ paths:
     post:
       tags: [proposals]
       operationId: openProposalFile
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                existingConflictId:
+                  type: string
+                  minLength: 1
+                  description: 指定时打开该建议冲突时目标位置已有的文件，校验大小及修改时间。
       summary: 用系统默认应用打开分类建议对应的文件
       description: 主进程按任务和建议查找实际路径并校验授权范围。只打开支持的普通文件，不执行建议。
       responses:
@@ -1577,6 +1587,10 @@ components:
           type: string
         targetPath:
           type: string
+        originalTargetPath:
+          type: string
+          nullable: true
+          description: 避让改名前的同名目标路径，旧版已改名记录可能缺失。
         existing:
           type: object
           properties:

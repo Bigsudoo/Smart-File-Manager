@@ -21,6 +21,21 @@ describe('openDatabase', () => {
     }
   })
 
+  it('v5 升级后保留冲突原始路径字段', async () => {
+    const dir = await makeTempDir('folio-v5-')
+    try {
+      const file = join(dir, 'folio.db')
+      const first = openDatabase(file)
+      first.exec('ALTER TABLE conflicts DROP COLUMN original_target_path; PRAGMA user_version = 5')
+      first.close()
+      const db = openDatabase(file)
+      assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('conflicts') WHERE name='original_target_path'").get())
+      db.close()
+    } finally {
+      await cleanup(dir)
+    }
+  })
+
   it('重复打开不会重建表', async () => {
     const dir = await makeTempDir('folio-db-')
     try {

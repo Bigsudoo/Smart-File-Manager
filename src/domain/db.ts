@@ -12,7 +12,7 @@ import { DomainError } from './errors.ts'
 
 export type Database = DatabaseSync
 
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS conflicts (
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   proposal_id TEXT NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
   target_path TEXT NOT NULL,
+  original_target_path TEXT,
   existing_size INTEGER,
   existing_mtime_ms INTEGER,
   strategy TEXT,
@@ -274,6 +275,15 @@ function migrate(db: Database): void {
       `)
     }, 5)
     version = 5
+  }
+  if (version === 5) {
+    runInMigration(db, () => {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('conflicts') WHERE name = 'original_target_path'").get()) {
+        db.exec('ALTER TABLE conflicts ADD COLUMN original_target_path TEXT')
+      }
+      db.exec("UPDATE conflicts SET original_target_path = target_path WHERE resolved = 0 OR strategy = 'skipFile'")
+    }, 6)
+    version = 6
   }
   if (version !== SCHEMA_VERSION) {
     throw new DomainError('E_INTERNAL', `数据库版本不匹配：期望 ${SCHEMA_VERSION}，实际 ${version}`)

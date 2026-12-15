@@ -13,7 +13,7 @@ const OPENABLE_TYPES = new Set([
   '.mp4', '.mkv', '.mov', '.avi', '.webm', '.mp3', '.wav', '.flac', '.zip', '.rar', '.7z', '.gz', '.tar',
 ])
 
-export async function resolveProposalOpenPath(db: Database, task: Task, proposalId: string, policy: ProtectedPolicy): Promise<string> {
+export async function resolveProposalOpenPath(db: Database, task: Task, proposalId: string, policy: ProtectedPolicy, existingConflictId?: string): Promise<string> {
   const row = db.prepare(`
     SELECT f.abs_path AS source, (
       SELECT e.to_path FROM execution_items e
@@ -26,7 +26,15 @@ export async function resolveProposalOpenPath(db: Database, task: Task, proposal
   `).get(task.id, proposalId) as { source: string; moved: string | null } | undefined
   if (!row) throw new DomainError('E_INVALID_ARGUMENT', '建议不存在或不属于该任务')
 
-  const target = row.moved ?? row.source
+  const existing = existingConflictId === undefined ? undefined : db.prepare(`
+    SELECT original_target_path, existing_size, existing_mtime_ms FROM conflicts
+    WHERE task_id = ? AND proposal_id = ? AND id = ? AND existing_size IS NOT NULL
+  `).get(task.id, proposalId, existingConflictId) as
+    { original_target_path: string | null; existing_size: number; existing_mtime_ms: number } | undefined
+  if (existingConflictId !== undefined && !existing?.original_target_path) {
+    throw new DomainError('E_INVALID_ARGUMENT', '无法确认原冲突文件，请重新扫描')
+  }
+  const target = existing?.original_target_path ?? row.moved ?? row.source
   const scopes = task.rangeRoots.map(({ path }) => path)
   assertWritableTarget(target, scopes, task.exclusions, policy)
   if (!OPENABLE_TYPES.has(extname(target).toLowerCase())) {
@@ -49,5 +57,8 @@ export async function resolveProposalOpenPath(db: Database, task: Task, proposal
   }
   if (!info.isFile()) throw new DomainError('E_INVALID_ARGUMENT', '目标不是普通文件')
   assertWritableTarget(canonical, scopes, task.exclusions, policy)
+  if (existing && (info.size !== existing.existing_size || Math.round(info.mtimeMs) !== existing.existing_mtime_ms)) {
+    throw new DomainError('E_INVALID_ARGUMENT', '目标文件已变化，请重新扫描后核对')
+  }
   return canonical
 }
