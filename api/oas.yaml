@@ -314,6 +314,38 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
 
+  /v1/tasks/{taskId}/proposals/{proposalId}/preview:
+    parameters:
+      - { name: taskId, in: path, required: true, schema: { type: string } }
+      - { name: proposalId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [proposals]
+      operationId: previewProposalFile
+      summary: 只读预览已授权文件，按建议或关联冲突定位，不保存预览内容
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                existingConflictId: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: 本地预览，PDF 和图片使用 base64，其余使用纯文本
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [format, content, note]
+                properties:
+                  format: { type: string, enum: [pdf, png, jpg, jpeg, webp, gif, bmp, text, sheet] }
+                  content: { type: string }
+                  note: { type: string, nullable: true }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /v1/tasks/{taskId}/proposals/{proposalId}/open:
     parameters:
       - name: taskId

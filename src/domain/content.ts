@@ -52,6 +52,15 @@ function runSnippetWorker(
   }).catch(() => ({ snippet: '', note: `${label}未解析（无法启动本机解析进程）` }))
 }
 
+export async function readPreview(path: string) {
+  const ext = extname(path).slice(1).toLowerCase()
+  const format = ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp', 'pdf'].includes(ext) ? ext
+    : ext === 'xlsx' || ext === 'csv' ? 'sheet' : 'text'
+  const result = ['doc', 'xls'].includes(ext) ? await extractSnippet(path)
+    : await runSnippetWorker('preview-worker.mjs', '文件预览', 6000, { path, maxBytes: 24 * 1024 * 1024 })
+  return { format, content: result.snippet, note: result.note }
+}
+
 export function extractPdfText(path: string, timeout: number): Promise<SnippetResult & { needsOcr?: boolean }> {
   return runSnippetWorker('pdf-text-worker.mjs', 'PDF 正文', timeout, { path, maxBytes: PDF_MAX_BYTES })
 }

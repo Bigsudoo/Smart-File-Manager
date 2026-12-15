@@ -68,7 +68,20 @@ function body<T>(ctx: RouteContext): T {
   return (ctx.payload ?? {}) as T
 }
 
+function conflictReference(payload: unknown) {
+  const id = (payload as { existingConflictId?: unknown } | null)?.existingConflictId
+  if (id !== undefined && (typeof id !== 'string' || !id)) throw new DomainError('E_INVALID_ARGUMENT', '冲突编号无效')
+  return id
+}
+
 export const ROUTES: Route[] = [
+  {
+    method: 'POST',
+    path: '/v1/tasks/{taskId}/proposals/{proposalId}/preview',
+    operationId: 'previewProposalFile',
+    status: 200,
+    handle: (service, ctx) => service.previewProposalFile(ctx.params.taskId!, ctx.params.proposalId!, conflictReference(ctx.payload)),
+  },
   {
     method: 'POST',
     path: '/v1/tasks/{taskId}/proposals/{proposalId}/open',
@@ -76,8 +89,7 @@ export const ROUTES: Route[] = [
     status: 200,
     handle: (service, ctx) => {
       if (!ctx.system.openProposalFile) throw new DomainError('E_FEATURE_DISABLED', '当前环境未提供打开文件能力')
-      const id = (ctx.payload as { existingConflictId?: unknown } | null)?.existingConflictId
-      if (id !== undefined && (typeof id !== 'string' || !id)) throw new DomainError('E_INVALID_ARGUMENT', '冲突编号无效')
+      const id = conflictReference(ctx.payload)
       return ctx.system.openProposalFile(service.getTask(ctx.params.taskId!), ctx.params.proposalId!, id)
     },
   },

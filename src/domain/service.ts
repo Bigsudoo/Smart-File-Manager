@@ -24,6 +24,8 @@ import type { ConfirmedLeafCache } from './category-memory.ts'
 import { placeCategory, resolveLocalTopic, type CategoryPlacement, type CategoryPlacementInput } from './category-placement.ts'
 import { deriveCategoryRoots, pickScopeRoot } from './category-roots.ts'
 import { canonicalLeaf, categoryTreeDegradation, chooseCategoryDirectory, guardModelTopic, indexCategoryGroupings, isBroadCategoryLeaf, isConcreteTopic, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
+import { resolveProposalOpenPath } from './open-proposal.ts'
+import { readPreview } from './content.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
 import { editProposalDestination, type ProposalDestinationRow } from './proposal-destination.ts'
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
@@ -2947,6 +2949,11 @@ export class TaskService {
       db,
       model: { mode: config.mode, status, detail, hasKey },
     }
+  }
+
+  async previewProposalFile(taskId: string, id: string, conflictId?: string) {
+    const path = await resolveProposalOpenPath(this.db, this.getTask(taskId), id, this.policy, conflictId)
+    return readPreview(path)
   }
 
   getTask(taskId: string): Task {

@@ -13,7 +13,7 @@ import { basename, join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
-import { extractSnippet } from '../src/domain/content.ts'
+import { extractSnippet, readPreview } from '../src/domain/content.ts'
 import { assessPdfText, extractText } from '../src/shared/text-extract.mjs'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
 
@@ -109,6 +109,24 @@ afterEach(async () => {
 })
 
 describe('extractText', () => {
+  it('并排预览读取文档段落、表格列、幻灯片和 PDF 原页数据', async () => {
+    const doc = join(dir, '预览.docx')
+    await writeFile(doc, makeZip({'word/document.xml':'<w:p><w:t>标题</w:t></w:p><w:p><w:t>下一段</w:t></w:p>'}))
+    assert.equal((await readPreview(doc)).content, '标题\n下一段')
+    const sheet = join(dir, '预览.xlsx')
+    await writeFile(sheet, makeZip({
+      'xl/sharedStrings.xml':'<si><t>预算</t></si>',
+      'xl/worksheets/sheet1.xml':'<row><c r="A1" t="s"><v>0</v></c><c r="C1"><v>300</v></c></row>',
+    }))
+    assert.match((await readPreview(sheet)).content, /预算\t\t300/)
+    const slides = join(dir, '预览.pptx')
+    await writeFile(slides, makeZip({'ppt/slides/slide1.xml':'<a:p><a:t>第一页</a:t></a:p>'}))
+    assert.match((await readPreview(slides)).content, /第一页/)
+    const pdf = makeTextPdf('preview')
+    const path = await touch(dir, '原页.pdf', pdf)
+    assert.equal(Buffer.from((await readPreview(path)).content, 'base64').toString(), pdf)
+  })
+
   it('文本文件抽取正文片段', async () => {
     const file = join(dir, 'a.txt')
     await writeFile(file, '第一行\n第二行 路由配置', 'utf8')

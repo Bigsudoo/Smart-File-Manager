@@ -23,7 +23,7 @@ export function isTextLike(name) {
 }
 
 /** 极简 ZIP 读取：按中心目录定位条目，支持 stored / deflate。 */
-function readZip(buffer, accepts) {
+export function readZip(buffer, accepts) {
   let eocd = -1
   for (let index = buffer.length - 22; index >= 0; index -= 1) {
     if (buffer.readUInt32LE(index) === 0x06054b50) {
@@ -70,7 +70,7 @@ function readZip(buffer, accepts) {
   return entries
 }
 
-function stripXml(xml) {
+export function stripXml(xml) {
   return xml
     .replace(/<w:p[ >]/g, '\n<w:p ')
     .replace(/<w:tab\/>/g, '\t')
