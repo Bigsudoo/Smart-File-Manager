@@ -348,6 +348,14 @@
       #guide p { line-height:1.8; margin-bottom:4px; }
       #guide-skip { margin-right:auto; }
       .guide-target { outline:4px solid #ff6518; outline-offset:5px; box-shadow:0 0 0 10px #ffcc3377; border-radius:8px; }
+      #guide-page { position:fixed; pointer-events:none; border-radius:10px; outline:3px solid #2563eb; box-shadow:0 0 0 6px #93c5fd66; }
+      .guide-number { display:inline-grid; place-items:center; width:22px; height:22px; border-radius:50%;
+        color:white; background:#1d4ed8; font-size:14px; font-weight:700; line-height:1; box-shadow:0 0 0 2px white; }
+      .guide-number.action { background:#cf4100; }
+      #guide-page .guide-number { position:absolute; left:-8px; top:-8px; }
+      #guide-action { position:fixed; pointer-events:none; }
+      #guide-route { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; font-weight:600; }
+      #guide-route .step-chip { margin-left:auto; }
       #guide-arrow { position:fixed; pointer-events:none; width:60px; height:48px; color:#ff4d00;
         filter:drop-shadow(0 2px 1px #fff) drop-shadow(0 0 5px #ffb800); }
       #compare-dialog { width:96vw; max-width:96vw; max-height:96vh; padding:16px; }
@@ -883,10 +891,17 @@
       </div>
       <div id="compare-files"></div>
     </dialog>
-    <dialog id="guide" aria-labelledby="guide-title" aria-describedby="guide-text">
+    <dialog id="guide" aria-labelledby="guide-title" aria-describedby="guide-route guide-text">
+      <span id="guide-page" aria-hidden="true"><span class="guide-number">1</span></span>
       <svg id="guide-arrow" viewBox="0 0 60 48" aria-hidden="true"><path fill="currentColor" stroke="white" stroke-width="3" d="M3 24 30 3v12h27v18H30v12Z"/></svg>
+      <span id="guide-action" class="guide-number action" aria-hidden="true">2</span>
       <div aria-live="polite">
-        <span class="step-chip" id="guide-progress"></span>
+        <div id="guide-route">
+          <span class="guide-number">1</span><span id="guide-page-name"></span>
+          <span aria-hidden="true">›</span>
+          <span class="guide-number action">2</span><span id="guide-control-name"></span>
+          <span class="step-chip" id="guide-progress"></span>
+        </div>
         <h2 id="guide-title"></h2>
         <p id="guide-text"></p>
       </div>
