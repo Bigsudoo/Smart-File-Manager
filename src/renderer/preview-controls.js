@@ -23,6 +23,7 @@ function updateExplorer() {
   const active = !$('stepbar').hidden && state.step === 3
   $('explorer').hidden = !active
   $('global-search').parentElement.hidden = active || (!$('stepbar').hidden && state.step === 4)
+  if (!$('conflict-list').closest('.page').hidden) $('global-search').parentElement.hidden = true
   if (active) promptConflicts()
 }
 
@@ -244,68 +245,155 @@ function renderReviews() {
   $('review-conflicts').textContent = '处理同名文件（' + collisions.length + '）'
   $('review-names').hidden = !names.length || state.taskStatus !== 'ready'
   $('review-names').textContent = '批量采纳改名（' + names.length + '）'
+  $('review-tools').hidden = $('review-names').hidden && $('review-conflicts').hidden
   promptConflicts()
 }
+
+const collisionDrafts = new Map()
 
 function promptConflicts(force = false) {
   if (state.step !== 3 || $('stepbar').hidden || state.taskStatus !== 'ready' ||
       document.querySelector('dialog[open], .modal:not([hidden])')) return
   const rows = pendingCollisions()
-  if (!rows.length || (!force && rows.every((row) => state.notifiedConflicts.has(row.id)))) return
-  const dialog = $('conflict-dialog')
+  if (!rows.length || (!force && rows.every(row => state.notifiedConflicts.has(row.id)))) return
+  showPage('collisions')
+  renderCollisions(rows)
+}
+
+function renderCollisions(rows) {
   const host = $('conflict-list')
   host.replaceChildren()
+  const apply = $('apply-conflicts')
+  const all = $('collision-all')
+  const policy = $('collision-policy')
+  const status = $('collision-status')
+  const back = $('collision-back')
+  status.textContent = policy.value = ''
+  $('collision-title').textContent = '待处理 · ' + rows.length + ' 个同名文件'
   const choices = []
-  $('collision-title').textContent = '发现 ' + rows.length + ' 个同名文件'
+  function update() {
+    const count = choices.filter(c => c.draft.checked).length
+    all.checked = count === choices.length
+    all.indeterminate = count > 0 && !all.checked
+    $('collision-count').textContent = '已选 ' + count + ' 项'
+    policy.disabled = !count
+    apply.disabled = !choices.some(c => c.draft.checked && c.draft.strategy)
+  }
   for (const row of rows) {
     state.notifiedConflicts.add(row.id)
+    const draft = collisionDrafts.get(row.id) || {
+      checked:true, custom:false, stem:row.targetPath.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''),
+      strategy:row.resolved || state.conflictPolicy === 'rename' ? 'keepBoth' : state.conflictPolicy === 'skip' ? 'skipFile' : '',
+    }
+    collisionDrafts.set(row.id, draft)
     const card = el('div', 'list-card')
-    const select = el('select')
-    select.setAttribute('aria-label', row.fileName + ' 的处理方式')
-    select.add(new Option('稍后决定', ''))
-    select.add(new Option('跳过，留在原处', 'skipFile'))
-    select.add(new Option('保留两份并改名', 'keepBoth'))
-    select.value = row.resolved || state.conflictPolicy === 'rename' ? 'keepBoth'
-      : state.conflictPolicy === 'skip' ? 'skipFile' : ''
-    card.append(el('strong', undefined, row.fileName), el('div', 'path-line', row.fromPath),
-      el('div', 'path-line', (row.resolved ? '已建议改为 ' : '冲突位置 ') + row.targetPath), select)
-    const compare = el('button', 'btn btn-sm', '对比预览')
+    const head = el('div','row')
+    const check = el('input')
+    check.type = 'checkbox'
+    check.setAttribute('aria-label','选择 ' + row.fromPath)
+    check.checked = draft.checked
+    check.onchange = () => { draft.checked = check.checked; update() }
+    const compare = el('button','btn btn-sm','对比预览')
     compare.onclick = () => compareConflict(row, rows)
-    const actions = el('div', 'row')
-    actions.append(select, compare)
-    card.append(actions)
-    choices.push({ row, select })
+    head.append(check, el('strong','',row.fileName), compare)
+    const controls = el('div','row')
+    const select = el('select')
+    select.setAttribute('aria-label',row.fileName + ' 的处理方式')
+    select.add(new Option('稍后决定',''))
+    select.add(new Option('跳过，留在原处','skipFile'))
+    select.add(new Option('保留两份并改名','keepBoth'))
+    select.value = draft.strategy
+    const edit = el('button','btn btn-sm')
+    const input = el('input')
+    input.type = 'text'
+    input.value = draft.stem
+    input.setAttribute('aria-label',row.fileName + ' 的新名称')
+    input.oninput = () => { draft.stem = input.value }
+    const suffix = el('span','hint',row.fileName.match(/\.[^.]+$/)?.[0] || '')
+    const hint = el('span','hint',row.resolved ? '建议名 ' + row.targetPath.split(/[\\/]/).pop() : '按规则自动编号')
+    function refresh() {
+      draft.strategy = select.value
+      edit.hidden = draft.strategy !== 'keepBoth'
+      edit.textContent = draft.custom ? '恢复自动编号' : '自定义重命名'
+      input.hidden = suffix.hidden = edit.hidden || !draft.custom
+      hint.hidden = edit.hidden || draft.custom
+    }
+    edit.onclick = () => {
+      draft.custom = !draft.custom
+      refresh()
+      if (draft.custom) { input.focus(); input.select() }
+    }
+    select.onchange = () => { refresh(); update() }
+    controls.append(select,edit,hint,input,suffix)
+    card.append(head,el('div','path-line','来源 ' + row.fromPath),
+      el('div','path-line','目标 ' + (row.originalTargetPath || row.targetPath)),controls)
+    choices.push({row,draft,check,select,refresh,input})
+    refresh()
     host.append(card)
   }
-  const apply = $('apply-conflicts')
+  all.onchange = () => {
+    for (const c of choices) c.check.checked = c.draft.checked = all.checked
+    update()
+  }
+  policy.onchange = () => {
+    for (const c of choices) if (c.draft.checked) {
+      c.select.value = policy.value === 'later' ? '' : policy.value
+      if (policy.value === 'keepBoth') c.draft.custom = false
+      c.refresh()
+    }
+    policy.value = ''
+    update()
+  }
+  back.onclick = () => showPage('organize')
+  update()
   apply.onclick = async () => {
-    apply.disabled = true
+    if (state.busy) return
+    const selected = choices.filter(c => c.draft.checked && c.draft.strategy)
+    for (const {draft,input,row} of selected) {
+      if (draft.strategy !== 'keepBoth' || !draft.custom) continue
+      const original = (row.originalTargetPath || row.targetPath).split(/[\\/]/).pop().replace(/\.[^.]+$/, '')
+      if (!draft.stem.trim() || draft.stem.trim().toLowerCase() === original.toLowerCase()) {
+        status.textContent = '请输入不同于冲突名称的新文件名。'
+        input.focus()
+        return
+      }
+    }
     const taskId = state.taskId
+    const page = host.closest('.page')
     state.busy = true
-    updatePreviewToolbar()
-    dialog.close()
+    page.inert = $('nav').inert = true
+    let errorText = ''
     try {
-      const exclude = []
-      for (const { row, select } of choices) {
-        const strategy = select.value
-        if (!strategy) continue
-        if (!row.resolved) await invoke(`POST /v1/tasks/${taskId}/conflicts/${row.id}`, { strategy })
-        else if (strategy === 'skipFile') exclude.push(row.proposalId)
+      let done = 0
+      for (const { row,draft } of selected) {
+        status.textContent = '正在应用 ' + (++done) + ' / ' + selected.length
+        const custom = draft.strategy === 'keepBoth' && draft.custom
+        if (custom || (row.resolved && draft.strategy === 'skipFile')) {
+          const operation = custom ? {op:'renameFile',fileStem:draft.stem.trim()} : {op:'exclude'}
+          const result = await invoke('PATCH /v1/tasks/' + taskId + '/proposals',
+            {operations:[{...operation,proposalIds:[row.proposalId]}]})
+          if (result.rejected?.length) throw new Error(result.rejected[0].message)
+        } else if (!row.resolved) {
+          await invoke('POST /v1/tasks/' + taskId + '/conflicts/' + row.id, {strategy:draft.strategy})
+        }
         state.reviewedConflicts.add(row.id)
+        collisionDrafts.delete(row.id)
       }
-      if (exclude.length) {
-        const result = await invoke(`PATCH /v1/tasks/${taskId}/proposals`, { operations: [{ op: 'exclude', proposalIds: exclude }] })
-        if (result.rejected?.length) throw new Error(result.rejected[0].message)
+    } catch (error) { errorText = error.message }
+    try {
+      await loadPreview(taskId)
+      const remaining = pendingCollisions()
+      if (remaining.length) {
+        renderCollisions(remaining)
+        status.textContent = errorText || '其余项目仍待处理。'
+      } else {
+        showPage('organize')
+        setStatus(errorText || '同名处理完成，请核对整理建议后确认执行。')
       }
-      setStatus('已更新同名文件处理方式，请核对预览。')
-    } catch (error) {
-      setStatus('处理同名文件失败：' + error.message)
-    } finally {
-      try { await loadPreview(taskId) } catch (error) { setStatus(error.message) }
-      state.busy = false
-      apply.disabled = false
+    } catch (error) { status.textContent = error.message }
+    finally {
+      state.busy = page.inert = $('nav').inert = false
       updatePreviewToolbar()
     }
   }
-  dialog.showModal()
 }

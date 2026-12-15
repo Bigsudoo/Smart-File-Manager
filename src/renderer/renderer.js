@@ -9,6 +9,7 @@
 const $ = (id) => document.getElementById(id)
 
 const PAGE_META = {
+  collisions: { title: '处理同名文件', sub: '对比内容后选择处理方式，确认执行前文件保持原位' },
   organize: { title: '整理', sub: '授权目录 → 扫描 → 预览 → 执行 → 撤销' },
   search: { title: '查找', sub: '已整理记录 / 已授权索引目录 · 本地检索' },
   records: { title: '记录', sub: '任务历史 · 变更清单 · 就地撤销' },
@@ -144,7 +145,7 @@ function setSettingsStatus(text) {
 function showPage(name) {
   window.scrollTo(0, 0)
   for (const item of document.querySelectorAll('#nav .nav-item[data-page]')) {
-    item.classList.toggle('is-active', item.dataset.page === name)
+    item.classList.toggle('is-active', item.dataset.page === (name === 'collisions' ? 'organize' : name))
   }
   for (const page of document.querySelectorAll('.page')) {
     page.hidden = page.dataset.page !== name
@@ -406,6 +407,7 @@ function clearTaskPreview() {
   state.selected.clear()
   $('preview-groups').replaceChildren()
   resetFolderSearch()
+  collisionDrafts.clear()
   state.reviewedConflicts.clear()
   state.notifiedConflicts.clear()
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close()
@@ -576,57 +578,6 @@ function updatePreviewToolbar() {
   $('refresh-preview').disabled = state.busy
   $('review-names').disabled = state.busy
   $('review-conflicts').disabled = state.busy
-  $('find-duplicates').disabled = state.busy || state.proposals.length === 0
-}
-
-/** P1 重复检测：只读 + 只出建议（BR-03）。 */
-async function findDuplicates() {
-  if (!state.taskId || state.busy) return
-  const section = $('duplicate-section')
-  const host = $('duplicate-list')
-  section.showModal()
-  $('duplicate-summary').textContent = ''
-  host.replaceChildren(el('div', 'empty', '正在计算哈希…'))
-  try {
-    const page = await invoke(`GET /v1/tasks/${state.taskId}/duplicates`)
-    renderDuplicates(page)
-    $('duplicate-section').scrollTop = 0
-  } catch (error) {
-    host.replaceChildren(el('div', 'empty', `检测失败：${error.message}`))
-  }
-}
-
-function renderDuplicates(page) {
-  const summary = $('duplicate-summary')
-  const host = $('duplicate-list')
-  host.replaceChildren()
-  summary.textContent =
-    `扫描 ${page.scannedFiles} 个文件 · 哈希 ${page.hashedFiles} 个候选 · 发现 ${page.groups.length} 组重复`
-  if (page.groups.length === 0) {
-    host.append(el('div', 'empty', '没有发现内容相同的文件。'))
-    return
-  }
-  for (const group of page.groups) {
-    const card = el('div', 'list-card')
-    const head = el('div', 'file-name')
-    head.append(el('span', undefined, `重复组 · ${formatBytes(group.size)} × ${group.files.length}`))
-    head.append(el('span', 'tag tag-pending', `共 ${formatBytes(group.totalBytes)}`))
-    card.append(head)
-    for (const file of group.files) {
-      const row = el('div', 'result-row')
-      const info = el('div')
-      info.append(el('div', 'file-name', file.name))
-      info.append(el('div', 'path-line', file.path))
-      const actions = el('div', 'row')
-      const reveal = el('button', 'btn btn-sm', '定位')
-      reveal.type = 'button'
-      reveal.addEventListener('click', () => void revealPath(file.path))
-      actions.append(reveal)
-      row.append(info, actions)
-      card.append(row)
-    }
-    host.append(card)
-  }
 }
 
 function formatBytes(bytes) {
@@ -1012,8 +963,7 @@ function renderPreview() {
   }
   const terms = searchTerms($('folder-query').value)
   state.folderTerms = terms
-  const visible = scoped.filter((proposal) => {
-    if (!matchFile(terms, proposal)) return false
+  const visible = rankedFiles(scoped, terms).filter((proposal) => {
     if (filter === 'all') return true
     if (filter === 'review') return proposal.confidenceTier === 'low'
     return proposal.status === filter
@@ -1034,7 +984,7 @@ function renderPreview() {
   renderCategories(categories, groups, visible.length)
   const host = $('preview-groups')
   host.replaceChildren()
-  const nested = Boolean(active?.children.size)
+  const nested = !terms.length && Boolean(active?.children.size)
   $('collapse-preview-groups').hidden = !nested
   $('expand-preview-groups').hidden = !nested
   state.visibleItems = state.category ? [] : visible
@@ -1046,7 +996,11 @@ function renderPreview() {
     collectItems(active)
   }
   const rows = document.createDocumentFragment()
-  const files = active?.items ?? state.visibleItems
+  if (terms.length && active) {
+    const included = new Set(state.visibleItems)
+    state.visibleItems = visible.filter(item => included.has(item))
+  }
+  const files = terms.length ? state.visibleItems : active?.items ?? state.visibleItems
   const more = el('button', 'btn btn-sm')
   let shown = 0
   function appendPage() {
@@ -1060,7 +1014,7 @@ function renderPreview() {
   rows.append(more)
   more.onclick = appendPage
   appendPage()
-  if (active) {
+  if (nested) {
     for (const child of active.children.values()) rows.append(renderPreviewGroup(child))
   }
   if (!state.visibleItems.length) rows.append(el('div', 'empty', '当前列表没有文件。'))
@@ -1140,7 +1094,6 @@ async function loadPreview(taskId) {
   state.conflicts = conflicts.items
   state.taskStatus = task.status
   state.previewScopeRoots = task.rangeRoots.map((scope) => scope.path)
-  if ($('duplicate-section').open) $('duplicate-section').close()
 
   if (!state.selectionReady) {
     state.category = null
@@ -1356,9 +1309,9 @@ function renderResultList(page = 0) {
     rows = state.resultItems.filter((item) => {
       if (filter && filter !== item.result) return false
       if (state.resultGroup && resultGroup(item) !== state.resultGroup) return false
-      if (!words.length) return true
-      return matchFile(words, item.evidence, item)
+      return true
     })
+    rows = rankedFiles(rows, words, true)
     $('result-caption').textContent = (state.resultGroup ?? '本次整理') + ' · 匹配 ' + rows.length + ' 个文件' +
       (words.length && !rows.length ? '。请尝试更短的关键词，未提取正文的文件只能按名称、路径和分类依据查找。' : '')
   }
@@ -2438,11 +2391,9 @@ $('drawer-close').addEventListener('click', closeDrawer)
 for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
   const activate = () => {
     const next = chip.dataset.filter ?? 'all'
+    if (next === 'conflict' && pendingCollisions().length) return promptConflicts(true)
     state.filter = state.filter === next ? 'all' : next
     renderPreview()
-    if (state.filter === 'conflict') {
-      promptConflicts(true)
-    }
   }
   chip.addEventListener('click', activate)
   chip.addEventListener('keydown', (event) => {
@@ -2467,7 +2418,7 @@ $('refresh-preview').addEventListener('click', () => {
     .then(() => setStatus('预览已更新。未重新扫描目录。'))
     .catch((error) => setStatus(`刷新失败：${error.message}`))
 })
-$('find-duplicates').addEventListener('click', () => void findDuplicates())
+
 $('delete-preview-task').addEventListener('click', () => {
   if (state.taskId) void deleteTaskRecord(state.taskId, setStatus)
 })

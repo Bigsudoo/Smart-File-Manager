@@ -2,7 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; worker-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'" />
     <title>FolioMind</title>
     <style>
       :root {
@@ -347,16 +347,25 @@
       #guide h2 { margin-top:12px; }
       #guide p { line-height:1.8; margin-bottom:4px; }
       #guide-skip { margin-right:auto; }
-      .guide-target { outline:3px solid var(--accent); outline-offset:4px; border-radius:8px; }
-      #compare-dialog { width:min(980px,94vw); }
-      #compare-files { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
-      .compare-file { display:flex; flex-direction:column; align-items:flex-start; gap:10px; padding:16px;
+      .guide-target { outline:4px solid #ff6518; outline-offset:5px; box-shadow:0 0 0 10px #ffcc3377; border-radius:8px; }
+      #guide-arrow { position:fixed; pointer-events:none; width:60px; height:48px; color:#ff4d00;
+        filter:drop-shadow(0 2px 1px #fff) drop-shadow(0 0 5px #ffb800); }
+      #compare-dialog { width:96vw; max-width:96vw; max-height:96vh; padding:16px; }
+      #compare-files { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:12px; }
+      .compare-file { display:flex; flex-direction:column; align-items:flex-start; gap:6px; padding:12px;
         background:var(--surface-2); border:1px solid var(--border); border-radius:12px; overflow-wrap:anywhere; }
-      .compare-text { width:100%; white-space:pre-wrap; flex:1 1 auto; max-height:28vh; overflow:auto; line-height:1.75;
-        background:var(--surface); border-radius:8px; padding:12px; }
-      #compare-switch { margin-right:auto; }
+      .compare-text { width:100%; white-space:pre-wrap; height:56vh; overflow:auto; line-height:1.8;
+        background:var(--surface); border-radius:8px; padding:12px; user-select:text; }
+      .compare-text img,.compare-text canvas { width:100%; height:auto; }
+      .compare-text table { border-collapse:collapse; white-space:nowrap; }
+      .compare-text td { border:1px solid var(--border); padding:4px 8px; }
+      .compare-text tr:nth-child(odd) { background:var(--surface-2); }
+      #collision-tools { position:sticky; top:134px; z-index:3; background:var(--surface); padding:12px 0; border-bottom:1px solid var(--border); }
       #conflict-list .row { margin-top:10px; }
-      #conflict-list select { margin:0; }
+      #conflict-list input[type=text] { flex:1; min-width:160px; }
+      #conflict-list .path-line { overflow-wrap:anywhere; }
+      #conflict-list .list-card { padding:14px; }
+      #conflict-list strong { overflow-wrap:anywhere; }
       #name-dialog { width:min(920px,94vw); }
       #name-list { max-height:43vh; overflow:auto; margin-top:10px; }
       .name-pair { display:grid; grid-template-columns:auto minmax(0,1fr) auto minmax(0,1.4fr) auto; gap:9px; align-items:center; }
@@ -430,6 +439,27 @@
         </div>
 
         <div class="content" id="content">
+          <section class="page" data-page="collisions" hidden>
+            <div class="card">
+              <div class="card-head">
+                <h2 id="collision-title"></h2>
+              </div>
+              <div class="row" id="collision-tools">
+                <button class="btn" id="collision-back">← 返回整理预览</button>
+                <label><input type="checkbox" id="collision-all" checked> 全选</label>
+                <span id="collision-count" class="hint"></span>
+                <select id="collision-policy" aria-label="批量处理策略">
+                  <option value="">批量选择策略</option>
+                  <option value="keepBoth">保留两份并改名</option>
+                  <option value="skipFile">跳过，留在原处</option>
+                  <option value="later">稍后决定</option>
+                </select>
+                <button class="btn btn-primary" id="apply-conflicts">应用勾选项</button>
+                <span class="hint" role="status" id="collision-status"></span>
+              </div>
+              <div id="conflict-list"></div>
+            </div>
+          </section>
           <section class="page" data-page="organize">
             <div class="card" id="auth-card">
               <div class="card-head">
@@ -516,8 +546,7 @@
                 <button id="exclude-selected" class="btn btn-sm" type="button" disabled>排除所选</button>
                 <button id="retarget-selected" class="btn btn-sm btn-soft" type="button" disabled>批量改目录…</button>
               </div>
-              <div class="toolbar"><strong>检查</strong>
-                <button id="find-duplicates" class="btn btn-sm" type="button">检测内容重复</button>
+              <div class="toolbar" id="review-tools"><strong>检查</strong>
                 <button id="review-names" class="btn btn-sm" hidden></button>
                 <button id="review-conflicts" class="btn btn-sm btn-danger" hidden></button>
               </div>
@@ -531,25 +560,6 @@
               <p id="preview-execute-note" class="hint" style="margin: 0 0 8px; color: #b45309; font-weight: 600" role="status" hidden></p>
               <div id="preview-groups"></div>
 
-              <dialog id="conflict-dialog" aria-labelledby="collision-title">
-                <h2 id="collision-title">发现同名文件</h2>
-                <p>目标位置发生重名，文件内容可能不同。保留两份会按规则生成新名称，跳过会把文件留在原处。</p>
-                <div id="conflict-list"></div>
-                <footer><button class="btn" data-close>稍后处理</button><button id="apply-conflicts" class="btn btn-primary">应用选择</button></footer>
-              </dialog>
-              <dialog id="compare-dialog" aria-labelledby="compare-title">
-                <h2 id="compare-title">同名文件对比</h2>
-                <p class="hint">下方显示扫描时的正文片段。打开文件可核对完整内容。</p>
-                <div id="compare-files"></div>
-                <footer>
-                  <div class="row" id="compare-switch">
-                    <button id="compare-prev" class="btn" aria-label="上一份对比文件">‹</button>
-                    <span id="compare-count" aria-live="polite"></span>
-                    <button id="compare-next" class="btn" aria-label="下一份对比文件">›</button>
-                  </div>
-                  <button class="btn btn-primary" data-close>返回处理</button>
-                </footer>
-              </dialog>
               <dialog id="name-dialog" aria-label="正文改名建议">
                 <h2>根据正文建议文件名</h2>
                 <p>勾选要采纳的建议，可直接编辑新名称。扩展名固定，确认执行前不会改动文件。</p>
@@ -567,13 +577,6 @@
                   <button id="name-cancel" class="btn" data-close>取消</button>
                   <button id="name-apply" class="btn btn-primary">采纳所选</button>
                 </footer>
-              </dialog>
-              <dialog id="duplicate-section" aria-label="内容重复">
-                <h2>内容重复检测</h2>
-                <p>这些文件的内容相同，名称和位置可能不同。只提供定位，不会删除或合并。</p>
-                <div id="duplicate-summary" class="hint"></div>
-                <div id="duplicate-list"></div>
-                <footer><button class="btn" data-close>返回预览</button></footer>
               </dialog>
             </div>
 
@@ -868,7 +871,20 @@
       </div>
     </div>
 
+    <dialog id="compare-dialog" aria-labelledby="compare-title">
+      <div class="row">
+        <h2 id="compare-title">同名文件对比</h2>
+        <div class="row" id="compare-switch">
+          <button id="compare-prev" class="btn" aria-label="上一份对比文件">‹</button>
+          <span id="compare-count" aria-live="polite"></span>
+          <button id="compare-next" class="btn" aria-label="下一份对比文件">›</button>
+        </div>
+        <button class="btn btn-primary" style="margin-left:auto" data-close>返回处理</button>
+      </div>
+      <div id="compare-files"></div>
+    </dialog>
     <dialog id="guide" aria-labelledby="guide-title" aria-describedby="guide-text">
+      <svg id="guide-arrow" viewBox="0 0 60 48" aria-hidden="true"><path fill="currentColor" stroke="white" stroke-width="3" d="M3 24 30 3v12h27v18H30v12Z"/></svg>
       <div aria-live="polite">
         <span class="step-chip" id="guide-progress"></span>
         <h2 id="guide-title"></h2>
