@@ -288,7 +288,7 @@
         gap: 18px; padding-right: 20px; align-items: start;
       }
       #categories {
-        position: sticky; top: 136px; height: calc(100vh - 136px); overflow: auto;
+        position: sticky; top: 188px; height: calc(100vh - 188px); overflow: auto;
         background: var(--surface); border-right: 1px solid var(--border); padding: 18px 12px;
       }
       #categories h2 { margin: 0 10px 14px; font-size: 14px; }
@@ -325,6 +325,26 @@
       #result-card .result-row { grid-template-columns: minmax(0, 1fr) auto auto; overflow-wrap: anywhere; }
       #result-pages { margin-top: 14px; justify-content: center; }
       #revert-details summary { cursor: pointer; }
+      #explorer { display:flex; gap:14px; align-items:center; padding:9px 24px; background:var(--surface); border-bottom:1px solid var(--border); position:sticky; top:134px; z-index:4; }
+      #breadcrumbs { display:flex; align-items:center; flex:1; min-width:0; overflow:auto; gap:7px; color:var(--muted); }
+      #breadcrumbs button { border:none; background:none; white-space:nowrap; padding:6px; color:var(--accent-strong); }
+      #breadcrumbs button:last-child { color:var(--text); font-weight:600; }
+      #explorer .searchbox { border-radius:7px; }
+      #explorer input { width:clamp(180px,25vw,400px); color:var(--text); }
+
+      #preview-card .toolbar { padding:8px 0; gap:8px; border-top:1px solid var(--border); }
+      #preview-card .toolbar strong { color:var(--muted); font-size:12px; margin-right:6px; }
+      #preview-card .toolbar .spacer { flex:1; }
+      .toolbar svg { display:block; }
+      dialog { width:min(700px,90vw); max-height:80vh; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:20px 24px 0; }
+      dialog::backdrop { background:rgba(15,23,42,.42); }
+      dialog footer { display:flex; gap:10px; justify-content:flex-end; position:sticky; bottom:0; background:var(--surface); padding:14px 0; }
+      dialog h2 { margin:0; font-size:17px; }
+      dialog p,dialog .list-card { overflow-wrap:anywhere; }
+      dialog select { margin-top:8px; }
+      #review-conflicts { background:var(--orange-weak); }
+      mark { background:#ffec9c; color:#492e00; border-radius:3px; }
+      .folder-link { margin-right:8px; }
     </style>
   </head>
   <body>
@@ -377,6 +397,10 @@
             </div>
           </div>
         </header>
+        <div id="explorer" hidden>
+          <nav aria-label="预览路径" id="breadcrumbs"></nav>
+          <label class="searchbox"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg><input type="search" id="folder-query" aria-label="搜索当前分类及子目录" /></label>
+        </div>
 
         <div class="content" id="content">
           <section class="page" data-page="organize">
@@ -446,48 +470,59 @@
                 <h2><span class="step-chip">STEP 3</span> 整理预览</h2>
                 <span id="preview-summary" class="hint"></span>
               </div>
-              <div class="toolbar">
-                <button id="collapse-preview-groups" class="btn btn-sm" type="button">全部折叠</button>
-                <button id="expand-preview-groups" class="btn btn-sm" type="button">全部展开</button>
+              <div class="toolbar"><strong>筛选</strong>
                 <span class="count-chip" data-filter="pending" role="button" tabindex="0" title="只看待确认">待确认 <b id="count-pending">0</b></span>
                 <span class="count-chip" data-filter="confirmed" role="button" tabindex="0" title="只看已确认">已确认 <b id="count-confirmed">0</b></span>
                 <span class="count-chip" data-filter="conflict" role="button" tabindex="0" title="只看冲突">冲突 <b id="count-conflict">0</b></span>
                 <span class="count-chip" data-filter="review" role="button" tabindex="0" title="只看需复核">需复核 <b id="count-review">0</b></span>
                 <span class="spacer"></span>
-                <button id="refresh-preview" class="btn btn-sm" type="button">刷新</button>
-                <button id="load-more" class="btn btn-sm" type="button" hidden>加载更多</button>
-                <button id="find-duplicates" class="btn btn-sm" type="button">检测重复</button>
-                <button id="select-all-pending" class="btn btn-sm" type="button" title="全选当前列表的待确认项" disabled>全选</button>
-                <button id="clear-preview-selection" class="btn btn-sm" type="button" disabled>全不选</button>
+                <button id="collapse-preview-groups" class="btn btn-sm" type="button">全部折叠</button>
+                <button id="expand-preview-groups" class="btn btn-sm" type="button">全部展开</button>
+                <button id="refresh-preview" class="btn btn-sm" type="button" title="重新检查同名冲突并更新预览" aria-label="重新检查同名冲突并更新预览"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg></button>
+              </div>
+              <div class="toolbar"><strong>选择</strong>
+                <button id="select-all-pending" class="btn btn-sm" type="button" disabled title="全选当前列表待确认项" aria-label="全选当前列表待确认项"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z M7 12l3 3 7-7"/></svg></button>
+                <button id="clear-preview-selection" class="btn btn-sm" type="button" disabled title="取消当前列表勾选" aria-label="取消当前列表勾选"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z"/></svg></button>
                 <button id="confirm-selected" class="btn btn-sm btn-primary" type="button" disabled>确认所选</button>
                 <button id="confirm-across" class="btn btn-sm btn-soft" type="button" hidden>确认所有目录勾选项</button>
-                <button id="exclude-selected" class="btn btn-sm" type="button" disabled>排除所选</button>
                 <button id="unconfirm-selected" class="btn btn-sm" type="button" disabled>取消确认</button>
+                <button id="exclude-selected" class="btn btn-sm" type="button" disabled>排除所选</button>
                 <button id="retarget-selected" class="btn btn-sm btn-soft" type="button" disabled>批量改目录…</button>
+              </div>
+              <div class="toolbar"><strong>检查</strong>
+                <button id="find-duplicates" class="btn btn-sm" type="button">检测内容重复</button>
+                <button id="review-names" class="btn btn-sm" hidden></button>
+                <button id="review-conflicts" class="btn btn-sm btn-danger" hidden></button>
+              </div>
+              <div class="toolbar"><strong>整理</strong>
                 <button id="execute-confirmed" class="btn btn-sm btn-primary" type="button" disabled>执行全部已确认项</button>
+                <span class="spacer"></span>
                 <button id="delete-preview-task" class="btn btn-sm btn-danger" type="button" hidden>删除本次整理</button>
               </div>
               <p id="preview-selection-summary" class="hint" role="status"></p>
-              <p class="hint" style="margin: 8px 0 4px">勾选与确认只改数据库；执行前会再次确认（BR-01、NFR-U-06）。</p>
+              <p class="hint" style="margin: 8px 0 4px">筛选与搜索仅影响当前列表。执行范围以最终确认框为准。</p>
               <p id="preview-execute-note" class="hint" style="margin: 0 0 8px; color: #b45309; font-weight: 600" role="status" hidden></p>
               <div id="preview-groups"></div>
 
-              <div id="conflict-section" hidden>
-                <div class="card-head" style="margin: 18px 0 4px">
-                  <h2>同名冲突</h2>
-                  <span class="hint">默认跳过；保留两份按 BR-21 生成新文件名</span>
-                </div>
+              <dialog id="conflict-dialog" aria-labelledby="collision-title">
+                <h2 id="collision-title">发现同名文件</h2>
+                <p>目标位置发生重名，文件内容可能不同。保留两份会按规则生成新名称，跳过会把文件留在原处。</p>
                 <div id="conflict-list"></div>
-              </div>
-
-              <div id="duplicate-section" hidden>
-                <div class="card-head" style="margin: 18px 0 4px">
-                  <h2>重复候选</h2>
-                  <span class="hint">只出建议，不会自动删除或合并（BR-03）</span>
-                </div>
+                <footer><button class="btn" data-close>稍后处理</button><button id="apply-conflicts" class="btn btn-primary">应用选择</button></footer>
+              </dialog>
+              <dialog id="name-dialog" aria-label="正文改名建议">
+                <h2>根据正文建议文件名</h2>
+                <p>逐项核对后采纳，扩展名保持不变。确认执行前不会改动原文件。</p>
+                <div id="name-list"></div>
+                <footer><button class="btn" data-close>关闭</button></footer>
+              </dialog>
+              <dialog id="duplicate-section" aria-label="内容重复">
+                <h2>内容重复检测</h2>
+                <p>这些文件的内容相同，名称和位置可能不同。只提供定位，不会删除或合并。</p>
                 <div id="duplicate-summary" class="hint"></div>
                 <div id="duplicate-list"></div>
-              </div>
+                <footer><button class="btn" data-close>返回预览</button></footer>
+              </dialog>
             </div>
 
             <div class="card" id="result-card" hidden>
@@ -505,7 +540,7 @@
                   <option value="failed">失败</option><option value="skipped">跳过</option>
                   <option value="reverted">已撤销</option>
                 </select>
-                <button id="result-reset" class="btn btn-sm" type="button">返回汇总</button>
+                <button id="result-reset" class="btn btn-sm" type="button">清除筛选</button>
               </div>
               <p class="hint" id="result-caption" role="status"></p>
               <div id="result-items"></div>
@@ -613,11 +648,11 @@
                 <span class="hint">FR-17 · BR-20 ~ BR-27 · 跨任务生效</span>
               </div>
               <div class="form-grid">
-                <label><span>冲突策略</span>
+                <label><span>目标重名时的默认选择</span>
                   <select id="set-conflictPolicy">
                     <option value="skip">跳过并事后清算（默认）</option>
-                    <option value="rename">自动改名保留两份</option>
-                    <option value="ask">暂停并询问（未接入，等同跳过）</option>
+                    <option value="rename">按模板改名保留两份</option>
+                    <option value="ask">暂停并询问</option>
                   </select>
                 </label>
                 <label><span>撤销窗口（小时，1–168）</span>
@@ -786,6 +821,8 @@
     <script src="./directory-exclusions.js"></script>
     <script src="./selection-policy.js"></script>
     <script src="./preview-groups.js"></script>
+    <script src="./preview-tools.js"></script>
+    <script src="./preview-controls.js"></script>
     <script src="./renderer.js"></script>
   </body>
 </html>

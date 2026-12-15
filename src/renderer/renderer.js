@@ -73,6 +73,12 @@ const state = {
   step: 1,
   hasResult: false,
   sourceRoot: null,
+  folderTrail: [],
+  folderTerms: [],
+  categoryTree: null,
+  reviewedConflicts: new Set(),
+  notifiedConflicts: new Set(),
+  conflictPolicy: 'skip',
   resultItems: [],
   resultPage: 0,
   resultGroup: null,
@@ -80,7 +86,6 @@ const state = {
   visibleItems: [],
   previewGroupsCollapsed: false,
   previewGroupOverrides: new Set(),
-  proposalCursor: null,
   recordItemFilter: 'all',
   recordDetail: null,
   scanJobStatus: null,
@@ -149,6 +154,7 @@ function showPage(name) {
     $('page-sub').textContent = meta.sub
   }
   $('stepbar').hidden = name !== 'organize'
+  updateExplorer()
   if (name === 'records') void loadRecords()
   if (name === 'search') void loadIndexes()
 }
@@ -183,6 +189,7 @@ function updateStepbar() {
     node.classList.toggle('is-active', index + 1 === step)
     node.classList.toggle('is-done', available[index] && index + 1 < step)
   })
+  updateExplorer()
   $('task-status').textContent = state.taskStatus ? TASK_LABEL[state.taskStatus] ?? state.taskStatus : '—'
 }
 
@@ -390,7 +397,6 @@ function clearTaskPreview() {
   state.taskId = null
   state.taskStatus = null
   state.lastExecutionId = null
-  state.proposalCursor = null
   state.proposals = []
   state.previewScopeRoots = []
   state.counts = null
@@ -398,8 +404,10 @@ function clearTaskPreview() {
   state.selectionReady = false
   state.selected.clear()
   $('preview-groups').replaceChildren()
-  $('conflict-section').hidden = true
-  $('duplicate-section').hidden = true
+  resetFolderSearch()
+  state.reviewedConflicts.clear()
+  state.notifiedConflicts.clear()
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close()
   state.hasResult = false
   state.sourceRoot = null
   state.resultItems = []
@@ -525,6 +533,7 @@ function updatePreviewToolbar() {
   if (confirmedOnly) $('preview-selection-summary').textContent = '当前列表已勾选 ' + checkedConfirmed + ' / ' + state.visibleItems.length + ' 条已确认建议'
   const selectAll = $('select-all-pending')
   selectAll.title = confirmedOnly ? '全选当前列表的已确认项' : '全选当前列表的待确认项'
+  selectAll.setAttribute('aria-label', selectAll.title)
   selectAll.disabled = state.busy || (confirmedOnly ? checkedConfirmed === state.visibleItems.filter((item) => !item.attempted).length : ids.length === pending)
   $('clear-preview-selection').disabled = !state.visibleItems.some((item) => state.selected.has(item.id)) || state.busy
   $('confirm-selected').disabled = ids.length === 0 || state.busy
@@ -564,35 +573,9 @@ function updatePreviewToolbar() {
   $('revert-all').disabled = !canRevert
   $('revert-recoverable').disabled = !canRevert
   $('refresh-preview').disabled = state.busy
+  $('review-names').disabled = state.busy
+  $('review-conflicts').disabled = state.busy
   $('find-duplicates').disabled = state.busy || state.proposals.length === 0
-  $('load-more').hidden = !state.proposalCursor || state.busy
-}
-
-/** 分页加载更多建议（10k 级任务不再只显示前 1000 条）。 */
-async function loadMoreProposals() {
-  if (!state.taskId || !state.proposalCursor || state.busy) return
-  state.busy = true
-  updatePreviewToolbar()
-  try {
-    const page = await invoke(`GET /v1/tasks/${state.taskId}/proposals`, {
-      limit: 1000,
-      cursor: state.proposalCursor,
-    })
-    const existing = new Set(state.proposals.map((item) => item.id))
-    for (const item of page.items) {
-      if (existing.has(item.id)) continue
-      state.proposals.push(item)
-      if (globalThis.isSelectedByDefault(item)) state.selected.add(item.id)
-    }
-    state.proposalCursor = page.nextCursor
-    renderPreview()
-    setStatus(`已加载 ${state.proposals.length} 条建议`)
-  } catch (error) {
-    setStatus(`加载更多失败：${error.message}`)
-  } finally {
-    state.busy = false
-    updatePreviewToolbar()
-  }
 }
 
 /** P1 重复检测：只读 + 只出建议（BR-03）。 */
@@ -600,12 +583,13 @@ async function findDuplicates() {
   if (!state.taskId || state.busy) return
   const section = $('duplicate-section')
   const host = $('duplicate-list')
-  section.hidden = false
+  section.showModal()
+  $('duplicate-summary').textContent = ''
   host.replaceChildren(el('div', 'empty', '正在计算哈希…'))
   try {
     const page = await invoke(`GET /v1/tasks/${state.taskId}/duplicates`)
     renderDuplicates(page)
-    $('duplicate-section').scrollIntoView({ behavior: 'smooth', block: 'start' })
+    $('duplicate-section').scrollTop = 0
   } catch (error) {
     host.replaceChildren(el('div', 'empty', `检测失败：${error.message}`))
   }
@@ -785,7 +769,12 @@ function renderProposalRow(proposal, onSelectionChange = () => {}) {
   paths.append(el('span', 'to', proposal.targetPath))
   body.append(paths)
 
-  if (proposal.reason) body.append(el('div', 'reason-line', proposal.reason))
+  if (state.folderTerms.length) body.append(evidenceLine(proposal, state.folderTerms))
+  else if (proposal.reason) body.append(el('div', 'reason-line', proposal.reason))
+  const suggested = suggestedStem(proposal)
+  if (suggested && state.taskStatus === 'ready') {
+    body.append(el('div', 'path-line', '正文建议名 · ' + suggested + (proposal.fileName.match(/\.[^.]+$/)?.[0] ?? '')))
+  }
 
   const actions = el('div', 'row-actions')
   if (!proposal.attempted && proposal.status !== 'excluded' && state.taskStatus === 'ready') {
@@ -888,7 +877,9 @@ function renderPreviewGroup(entry, onSelectionChange = () => {}) {
     renderBody()
   })
   toggle.append(caret, el('b', undefined, label), el('span', undefined, `${count} 条`))
-  title.append(toggle, groupCheck)
+  const enter = el('button', 'btn btn-sm folder-link', '进入目录')
+  enter.onclick = () => enterFolder(entry)
+  title.append(toggle, enter, groupCheck)
   group.append(title, body)
   updateGroupCheck()
   renderBody()
@@ -948,6 +939,7 @@ function readySources() {
 }
 
 function continueSources() {
+  resetFolderSearch()
   const next = [...sourceBuckets(state.proposals)].find(([, items]) =>
     items.some((item) => !item.attempted && item.status !== 'excluded'))
   if (next) state.sourceRoot = next[0]
@@ -978,6 +970,7 @@ function sourceItems() {
     tab.classList.toggle('is-active', root === state.sourceRoot)
     tab.setAttribute('aria-pressed', String(root === state.sourceRoot))
     tab.onclick = () => {
+      resetFolderSearch()
       state.sourceRoot = root
       state.filter = 'all'
       state.category = null
@@ -993,7 +986,7 @@ function sourceItems() {
 
 function renderPreview() {
   const counts = state.counts ?? { total: 0, pending: 0, confirmed: 0, excluded: 0, conflict: 0, needReview: 0 }
-  $('preview-summary').textContent = `共 ${counts.total} 条 · 已加载 ${state.proposals.length} · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
+  $('preview-summary').textContent = `共 ${counts.total} 条 · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
   $('preview-summary').append(state.previewScopeRoots.length > 1
     ? '。每个目录确认或排除完即可执行，其余目录保留进度。'
     : '。未归类项可改目标，或确认后移入「未归类」。')
@@ -1013,7 +1006,10 @@ function renderPreview() {
     }
     $('count-review').textContent = String(scoped.filter((item) => item.confidenceTier === 'low').length)
   }
+  const terms = searchTerms($('folder-query').value)
+  state.folderTerms = terms
   const visible = scoped.filter((proposal) => {
+    if (!matchFile(terms, proposal)) return false
     if (filter === 'all') return true
     if (filter === 'review') return proposal.confidenceTier === 'low'
     return proposal.status === filter
@@ -1025,16 +1021,18 @@ function renderPreview() {
 
   const groups = collectPreviewGroups(visible, state.previewScopeRoots)
   // 状态筛选后保留空分类，避免批量操作范围意外扩大到全部文件。
-  const categories = filter === 'all' ? groups : collectPreviewGroups(scoped, state.previewScopeRoots)
+  const categories = filter === 'all' && !terms.length ? groups : collectPreviewGroups(scoped, state.previewScopeRoots)
   if (!categories.has(state.category)) state.category = null
-  const active = groups.get(state.category)
+  renderLocation(categories)
+  state.categoryTree = categories.get(state.category)
+  let active = groups.get(state.category)
+  for (const key of state.folderTrail) active = active?.children.get(key)
   renderCategories(categories, groups, visible.length)
   const host = $('preview-groups')
   host.replaceChildren()
   const nested = Boolean(active?.children.size)
   $('collapse-preview-groups').hidden = !nested
   $('expand-preview-groups').hidden = !nested
-  if (state.category) $('preview-summary').append(' · ' + categories.get(state.category).path)
   state.visibleItems = state.category ? [] : visible
   if (active) {
     function collectItems(group) {
@@ -1063,7 +1061,8 @@ function renderPreview() {
   }
   if (!state.visibleItems.length) rows.append(el('div', 'empty', '当前列表没有文件。'))
   host.append(rows)
-  renderConflicts()
+  if (terms.length) $('preview-summary').append(' · 本目录匹配 ' + state.visibleItems.length + ' 个文件')
+  renderReviews()
   updatePreviewToolbar()
 }
 
@@ -1078,6 +1077,7 @@ function renderCategories(categories, groups, total) {
     button.setAttribute('aria-pressed', String(key === state.category))
     button.append(el('span', undefined, name), el('small', undefined, String(count)))
     button.addEventListener('click', () => {
+      resetFolderSearch()
       state.category = key
       state.previewGroupsCollapsed = false
       state.previewGroupOverrides.clear()
@@ -1103,40 +1103,6 @@ function renderCategories(categories, groups, total) {
   $('categories').scrollTop = scroll
 }
 
-function renderConflicts() {
-  const section = $('conflict-section')
-  const host = $('conflict-list')
-  host.replaceChildren()
-  const local = state.previewScopeRoots.length > 1 ? new Set(state.visibleItems.map((item) => item.id)) : null
-  const items = state.conflicts.filter((item) => !item.resolved && (!local || local.has(item.proposalId)))
-  // 冲突清单只在「全部」或「冲突」筛选下显示；点待确认/已确认时不应混入冲突内容。
-  const visible = state.filter === 'all' || state.filter === 'conflict'
-  section.hidden = items.length === 0 || !visible
-  if (items.length === 0 || !visible) return
-
-  for (const conflict of items) {
-    const card = el('div', 'conflict-item')
-    card.append(el('div', 'meta', `${conflict.fileName} → ${conflict.targetPath}`))
-    const existing = conflict.existing
-      ? `既有 ${conflict.existing.size} B（${new Date(conflict.existing.modifiedAt).toLocaleString()}）`
-      : '同批另一条建议已占用此目标路径'
-    const incoming = `待移入 ${conflict.incoming.size} B（${new Date(conflict.incoming.modifiedAt).toLocaleString()}）`
-    card.append(el('div', 'hint', `${existing} · ${incoming}`))
-
-    const actions = el('div', 'row')
-    actions.style.marginTop = '8px'
-    const skip = el('button', 'btn btn-sm', '跳过该文件')
-    skip.type = 'button'
-    skip.addEventListener('click', () => resolveConflict(conflict.id, 'skipFile'))
-    const keep = el('button', 'btn btn-sm btn-soft', '保留两份并改名')
-    keep.type = 'button'
-    keep.addEventListener('click', () => resolveConflict(conflict.id, 'keepBoth'))
-    actions.append(skip, keep)
-    card.append(actions)
-    host.append(card)
-  }
-}
-
 async function resolveConflict(conflictId, strategy) {
   try {
     await invoke(`POST /v1/tasks/${state.taskId}/conflicts/${conflictId}`, { strategy })
@@ -1159,20 +1125,18 @@ async function loadPreview(taskId) {
   const conflicts = await invoke(`GET /v1/tasks/${taskId}/conflicts`)
   const task = await invoke(`GET /v1/tasks/${taskId}`)
   // 按置信度排序的首屏可能完全不含后一个目录，跨目录操作必须覆盖所有页。
-  const required = task.rangeRoots.length > 1 ? Infinity : state.proposals.length
-  while (page.nextCursor && page.items.length < required) {
+  while (page.nextCursor) {
     const next = await invoke(`GET /v1/tasks/${taskId}/proposals`, { limit: 1000, cursor: page.nextCursor })
     page.items.push(...next.items)
     page.nextCursor = next.nextCursor
   }
   if (taskId !== state.taskId) return
   state.proposals = page.items
-  state.proposalCursor = page.nextCursor
   state.counts = page.counts
   state.conflicts = conflicts.items
   state.taskStatus = task.status
   state.previewScopeRoots = task.rangeRoots.map((scope) => scope.path)
-  $('duplicate-section').hidden = true
+  if ($('duplicate-section').open) $('duplicate-section').close()
 
   if (!state.selectionReady) {
     state.category = null
@@ -1363,6 +1327,7 @@ function resultGroup(item) {
 
 function resetResultView() {
   $('result-query').value = ''
+  $('result-query').placeholder = '搜索本次整理的关键词、正文片段、原名、新名或目录'
   $('result-filter').value = ''
   state.resultGroup = null
   renderResultList()
@@ -1372,7 +1337,7 @@ function renderResultList(page = 0) {
   const host = $('result-items')
   host.replaceChildren()
   const filter = $('result-filter').value
-  const words = $('result-query').value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const words = searchTerms($('result-query').value)
   const summary = !words.length && !filter && !state.resultGroup
   let rows
   if (summary) {
@@ -1382,18 +1347,16 @@ function renderResultList(page = 0) {
       groups.set(key, (groups.get(key) ?? 0) + 1)
     }
     rows = [...groups].sort((a, b) => b[1] - a[1])
-    $('result-caption').textContent = '按目录和异常原因汇总，共 ' + rows.length + ' 组。可输入多个关键词查找文件。'
+    $('result-caption').textContent = '共 ' + rows.length + ' 组。可搜索原名、新名、目录、分类关键词和已提取的正文片段，多个词用空格分开。'
   } else {
     rows = state.resultItems.filter((item) => {
       if (filter && filter !== item.result) return false
       if (state.resultGroup && resultGroup(item) !== state.resultGroup) return false
       if (!words.length) return true
-      const p = item.evidence
-      const text = [item.fromPath, item.toPath, item.errorCode, item.message, p?.topic,
-        p?.reason, p?.snippet, p?.keywords?.join(' ')].join(' ').toLowerCase()
-      return words.every((word) => text.includes(word))
+      return matchFile(words, item.evidence, item)
     })
-    $('result-caption').textContent = (state.resultGroup ?? '本次整理') + ' · 匹配 ' + rows.length + ' 个文件'
+    $('result-caption').textContent = (state.resultGroup ?? '本次整理') + ' · 匹配 ' + rows.length + ' 个文件' +
+      (words.length && !rows.length ? '。请尝试更短的关键词，未提取正文的文件只能按名称、路径和分类依据查找。' : '')
   }
   const size = 20
   const pages = Math.max(1, Math.ceil(rows.length / size))
@@ -1410,6 +1373,8 @@ function renderResultList(page = 0) {
       const open = el('button', 'btn btn-sm', '查看明细')
       open.onclick = () => {
         state.resultGroup = key
+        $('result-query').placeholder = '在当前分组搜索正文、关键词或文件名'
+        $('result-query').focus()
         renderResultList()
       }
       row.append(el('span', undefined, key), el('strong', undefined, count + ' 个文件'), open)
@@ -1421,7 +1386,7 @@ function renderResultList(page = 0) {
       if (item.errorCode) info.append(el('div', 'reason-line', [item.errorCode, explainError(item.errorCode), item.message].join(' ')))
       if (words.length && item.evidence) {
         const p = item.evidence
-        info.append(el('div', 'reason-line', [p.keywords?.join('、'), p.snippet || p.reason].filter(Boolean).join(' · ')))
+        info.append(evidenceLine(p, words))
       }
       const reveal = el('button', 'btn btn-sm', '定位')
       reveal.onclick = () => void revealPath(resultPath(item))
@@ -1448,6 +1413,7 @@ function renderExecution(report) {
     tile.append(el('b', undefined, String(count)), el('span', undefined, label))
     tile.onclick = () => {
       state.resultGroup = null
+      $('result-query').placeholder = '搜索本次整理的关键词、正文片段、原名、新名或目录'
       $('result-filter').value = key
       renderResultList()
     }
@@ -1565,18 +1531,7 @@ async function executeConfirmed() {
   }
   // FR-10：执行确认和结果检索需覆盖全部分页，不能只依据当前预览页。
   const evidence = new Map(state.proposals.map((item) => [item.id, item]))
-  let cursor = state.proposalCursor
   const taskId = state.taskId
-  try {
-    while (cursor) {
-      const page = await invoke(`GET /v1/tasks/${taskId}/proposals`, { limit: 1000, cursor })
-      for (const item of page.items) evidence.set(item.id, item)
-      cursor = page.nextCursor
-    }
-  } catch (error) {
-    return setStatus('读取完整清单失败：' + error.message)
-  }
-  if (taskId !== state.taskId || state.busy) return
   const ready = multi ? readySources() : []
   const sourceRoots = ready.map(([root]) => root)
   const eligible = multi ? ready.flatMap(([, items]) => items) : [...evidence.values()]
@@ -1724,6 +1679,7 @@ async function revertExecution(mode) {
 async function loadRules() {
   try {
     const settings = await invoke('GET /v1/settings')
+    state.conflictPolicy = settings.conflictPolicy
     $('set-conflictPolicy').value = settings.conflictPolicy
     $('set-undoWindowHours').value = String(settings.undoWindowHours)
     $('set-maxBatch').value = String(settings.maxBatch)
@@ -1831,6 +1787,7 @@ async function saveRules() {
   try {
     const saved = await invoke('PATCH /v1/settings', patch)
     await loadRules()
+    state.conflictPolicy = saved.conflictPolicy
     setRulesStatus(`已保存：撤销窗口 ${saved.undoWindowHours}h · 单批 ${saved.maxBatch} · 冲突 ${saved.conflictPolicy}`)
   } catch (error) {
     setRulesStatus(`保存失败：${error.message}`)
@@ -1843,6 +1800,7 @@ async function enableAutoRenameConflicts() {
   setRulesStatus('正在处理同名冲突…')
   try {
     const { tasks, renamed, remaining } = await invoke('POST /v1/settings/conflicts/auto-rename')
+    state.conflictPolicy = 'rename'
     $('set-conflictPolicy').value = 'rename'
     $('set-renameTemplate').value = '{name}_{n}{ext}'
     setRulesStatus(`已检查 ${tasks} 个任务，已改名 ${renamed} 项，剩余 ${remaining} 条冲突`)
@@ -2418,7 +2376,10 @@ $('cancel-scan').addEventListener('click', cancelScan)
 $('refresh').addEventListener('click', checkHealth)
 for (const id of ['result-query', 'result-filter']) {
   $(id).addEventListener('input', () => {
-    state.resultGroup = null
+    if (id === 'result-filter') {
+      state.resultGroup = null
+      $('result-query').placeholder = '搜索本次整理的关键词、正文片段、原名、新名或目录'
+    }
     renderResultList()
   })
 }
@@ -2471,7 +2432,7 @@ for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
     state.filter = state.filter === next ? 'all' : next
     renderPreview()
     if (state.filter === 'conflict') {
-      $('conflict-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      promptConflicts(true)
     }
   }
   chip.addEventListener('click', activate)
@@ -2483,14 +2444,24 @@ for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
   })
 }
 
+$('folder-query').addEventListener('input', renderPreview)
+$('review-conflicts').onclick = () => promptConflicts(true)
+$('review-names').onclick = reviewNames
+for (const button of document.querySelectorAll('[data-close]')) {
+  button.onclick = () => button.closest('dialog').close()
+}
+$('name-dialog').addEventListener('close', () => promptConflicts())
 $('refresh-preview').addEventListener('click', () => {
-  if (state.taskId) void loadPreview(state.taskId).catch((error) => setStatus(`刷新失败：${error.message}`))
+  if (!state.taskId || state.busy) return
+  setStatus('正在更新预览…')
+  void loadPreview(state.taskId)
+    .then(() => setStatus('预览已更新。未重新扫描目录。'))
+    .catch((error) => setStatus(`刷新失败：${error.message}`))
 })
 $('find-duplicates').addEventListener('click', () => void findDuplicates())
 $('delete-preview-task').addEventListener('click', () => {
   if (state.taskId) void deleteTaskRecord(state.taskId, setStatus)
 })
-$('load-more').addEventListener('click', () => void loadMoreProposals())
 $('refresh-records').addEventListener('click', () => void loadRecords())
 
 $('record-tabs').addEventListener('click', (event) => {
