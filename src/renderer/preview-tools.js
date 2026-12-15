@@ -8,14 +8,35 @@ function searchTerms(query) {
   })
 }
 
+// 完整词优先；分词补召回放在完整命中之后。每个词都必须匹配。
+function matchRank(terms, proposal, item) {
+  if (!terms.length) return 0
+  const paths = [proposal?.fromPath, proposal?.targetPath, item?.fromPath, item?.toPath].filter(Boolean)
+  const fields = [
+    [proposal?.fileName, ...paths.map(path => path.split(/[\\/]/).pop())],
+    proposal?.keywords || [],
+    [proposal?.snippet],
+    [...paths, proposal?.topic, proposal?.reason, item?.errorCode, item?.message],
+  ].map(group => group.join(' ').normalize('NFKC').toLowerCase())
+  const text = fields.join(' ')
+  let score = 0
+  for (const term of terms) {
+    const rank = fields.findIndex(field => field.includes(term.text))
+    if (rank >= 0) score += rank
+    else if (term.parts.length && term.parts.every(part => text.includes(part))) score += 4 * terms.length
+    else return Infinity
+  }
+  return score
+}
+
 function matchFile(terms, proposal, item) {
-  if (!terms.length) return true
-  const fields = [proposal?.fileName, proposal?.fromPath, proposal?.targetPath, proposal?.topic,
-    proposal?.keywords?.join(' '), proposal?.snippet, proposal?.reason,
-    item?.fromPath, item?.toPath, item?.errorCode, item?.message]
-  const text = fields.join(' ').normalize('NFKC').toLowerCase()
-  return terms.every((term) => text.includes(term.text) ||
-    (term.parts.length > 0 && term.parts.every((part) => text.includes(part))))
+  return Number.isFinite(matchRank(terms, proposal, item))
+}
+
+function rankedFiles(items, terms, results = false) {
+  if (!terms.length) return items
+  return items.map(file => ({file, score: results ? matchRank(terms, file.evidence, file) : matchRank(terms,file)}))
+    .filter(row => Number.isFinite(row.score)).sort((a,b) => a.score - b.score).map(row => row.file)
 }
 
 // FR-07：按文件生成可编辑候选名。关键词必须能从原文中核对，保留手动名称和避让重名的结果。

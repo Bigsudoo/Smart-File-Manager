@@ -39,6 +39,13 @@ afterEach(async () => {
 })
 
 describe('索引管理', () => {
+  it('完整文件名命中排在正文命中之前', async () => {
+    await touch(root, '路由配置.txt', '说明')
+    await service.buildIndex({ roots: [root] })
+    const result = await service.search({ query: '路由配置', scope: { type:'index', roots:[root] } })
+    assert.deepEqual(result.items.map(item => item.name), ['路由配置.txt', '笔记.md'])
+  })
+
   it('建立索引后可查询状态，检索命中文件名与正文片段', async () => {
     const built = await service.buildIndex({ roots: [root] })
     assert.equal(built.items.length, 1)

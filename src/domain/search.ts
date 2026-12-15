@@ -72,7 +72,7 @@ export async function searchFiles(
   for (const row of rows) {
     const name = row.name ?? basename(row.path)
     const result = intent ? scoreIntent(row, name, intent) : {
-      score: scoreText(`${name} ${row.path} ${row.rel_path ?? ''} ${row.tokens ?? ''} ${row.snippet ?? ''} ${row.reason ?? ''}`, tokens),
+      score: scoreText(row, name, query.toLowerCase(), tokens),
       evidence: row.snippet || row.reason || '',
     }
     if (result.score > 0) candidates.push({ row, name, ...result })
@@ -100,8 +100,9 @@ function scoreIntent(row: SearchRow, name: string, intent: SearchIntent): { scor
   // 只匹配用户范围内已保存的数据。主主题命中优先，名称、正文的权重高于目录和旧分类理由。
   const fields = [
     { text: name, weight: 8 },
+    { text: basename(row.rel_path || ''), weight: 8 },
+    { text: row.root ? '' : row.tokens ?? '', weight: 6 },
     { text: row.snippet ?? '', weight: 5 },
-    { text: row.tokens ?? '', weight: 4 },
     { text: row.path, weight: 2 },
     { text: row.rel_path ?? (row.root ? relative(row.root, row.path) : ''), weight: 3 },
     { text: row.reason ?? '', weight: 1 },
@@ -144,7 +145,11 @@ function tokenizeQuery(text: string): string[] {
   return [...tokens].slice(0, 20)
 }
 
-function scoreText(text: string, tokens: string[]): number {
-  const haystack = text.toLowerCase()
-  return tokens.reduce((score, token) => score + Number(haystack.includes(token)), 0)
+function scoreText(row: SearchRow, name: string, query: string, tokens: string[]): number {
+  // 索引的 tokens 是名称和正文拼接，不能当作独立关键词。
+  const fields = [name, basename(row.rel_path || ''), row.root ? '' : row.tokens,
+    row.snippet, row.path, row.rel_path, row.reason].map(value => value?.toLowerCase() ?? '')
+  const weights = [4, 4, 3, 2, 1, 1, 1]
+  const weight = (term: string) => weights[fields.findIndex(field => field.includes(term))] ?? 0
+  return weight(query) * (4 * tokens.length + 1) + tokens.reduce((score, token) => score + weight(token), 0)
 }
