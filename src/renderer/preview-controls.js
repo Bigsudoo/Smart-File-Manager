@@ -25,7 +25,7 @@ function updateExplorer() {
   $('result-explorer').hidden = $('stepbar').hidden || state.step !== 4
   $('result-categories').hidden = state.step !== 4
   $('global-search').parentElement.hidden = active || (!$('stepbar').hidden && state.step === 4)
-  if (!$('conflict-list').closest('.page').hidden) $('global-search').parentElement.hidden = true
+  if (!$('conflict-list').closest('.page').hidden || !$('search-result').closest('.page').hidden) $('global-search').parentElement.hidden = true
   if (active) promptConflicts()
 }
 

@@ -2243,6 +2243,7 @@ function renderIndexList() {
       if (!ok) return
       try {
         await invoke(`DELETE /v1/indexes/${info.indexId}`)
+        if (currentScope() === 'index') resetSearchChat()
         await loadIndexes()
         setStatus('索引已清除')
       } catch (error) {
@@ -2260,6 +2261,7 @@ async function addIndexRoot() {
     const path = await pickDirectory('选择要建立索引的目录')
     if (!path) return
     const page = await invoke('POST /v1/indexes', { roots: [path], rebuild: true })
+    if (currentScope() === 'index') resetSearchChat()
     await loadIndexes()
     setStatus(`索引已建立：${page.items.map((item) => `${item.roots[0]}（${item.documentCount}）`).join('、')}`)
   } catch (error) {
@@ -2268,48 +2270,64 @@ async function addIndexRoot() {
 }
 
 let searchSequence = 0
+let searchHistory = []
 
-async function runSearch(strategy = 'keyword') {
-  const query = $('search-input').value.trim()
-  if (!query) return setStatus('请输入搜索词')
+function resetSearchChat() {
+  ++searchSequence
+  searchHistory = []
+  $('search-result').replaceChildren()
+  $('search-input').value = ''
+  $('search-btn').disabled = false
+}
+
+async function runSearch(strategy = 'localModel') {
+  const input = $('search-input')
+  const query = input.value.trim()
+  if (!query || $('search-btn').disabled) return
   const host = $('search-result')
   const sequence = ++searchSequence
-  host.replaceChildren(el('div', 'empty', strategy === 'localModel' ? '本地模型正在解析查询…' : '搜索中…'))
+  const answer = el('div', 'search-answer', strategy === 'localModel' ? '正在理解问题并查找本地文件…' : '正在查找…')
+  const question = el('div', 'search-question', query)
+  host.append(question, answer)
+  host.scrollTop = host.scrollHeight
+  input.value = ''
+  input.focus()
+  $('search-btn').disabled = true
   const scope = currentScope() === 'index'
-    ? { type: 'index', roots: (state.indexes ?? []).map((item) => item.roots[0]) }
+    ? { type: 'index', roots: (state.indexes ?? []).map(item => item.roots[0]) }
     : { type: 'records' }
   try {
     const result = await invoke('POST /v1/search', {
-      query,
-      scope,
-      limit: 50,
-      strategy,
+      query, scope, limit: 50, strategy,
+      ...(strategy === 'localModel' ? { history: searchHistory } : {}),
     })
-    if (sequence === searchSequence) renderSearchResults(result, query, scope)
+    if (sequence !== searchSequence) return
+    searchHistory = [...searchHistory, query].slice(-6)
+    renderSearchResults(answer, result, scope)
   } catch (error) {
-    if (sequence === searchSequence) host.replaceChildren(el('div', 'empty', `搜索失败：${error.message}`))
+    if (sequence === searchSequence) answer.textContent = '查找失败：' + error.message
+  } finally {
+    if (sequence === searchSequence) {
+      $('search-btn').disabled = false
+      host.scrollTop = question.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop - 12
+    }
   }
 }
 
-function renderSearchResults(result, query, scope) {
-  const host = $('search-result')
-  host.replaceChildren()
-  const summary = el('div', 'hint')
-  summary.textContent =
-    `${result.items.length} 条结果 · 用时 ${result.tookMs} ms · ${result.note}` +
-    (result.staleCount > 0 ? ` · ${result.staleCount} 条路径已失效` : '')
-  host.append(summary)
-
-  if (result.items.length === 0) {
-    host.append(el('div', 'empty', '没有结果：可扩大范围、重建索引，或换一个说法。'))
-    return
-  }
-
-  for (const item of result.items) {
+function renderSearchResults(host, result, scope) {
+  const items = result.items.filter(item => !item.stale)
+  const first = items[0]
+  const count = result.items.length === 50 ? '本次显示 ' : '找到 '
+  host.replaceChildren(el('div', '', first
+    ? count + items.length + ' 份可用文件，最匹配的是「' + first.name + '」。'
+    : '当前范围内没有找到可用文件。可以换个关键词，或检查目录索引。'))
+  host.append(el('div', 'hint', result.note + (result.staleCount ? ' · 已忽略 ' + result.staleCount + ' 条失效记录' : '')))
+  const more = el('details')
+  if (items.length > 3) more.append(el('summary', '', '查看其余 ' + (items.length - 3) + ' 份文件'))
+  for (const [index, item] of items.entries()) {
     const card = el('div', 'list-card')
     const head = el('div', 'file-name')
     head.append(el('span', undefined, item.name))
-    if (item.stale) head.append(el('span', 'tag tag-failed', '文件已移动或删除'))
     card.append(head)
     card.append(el('div', 'path-line', item.path))
     if (item.snippet) card.append(el('div', 'reason-line', `匹配片段：${item.snippet}`))
@@ -2317,7 +2335,7 @@ function renderSearchResults(result, query, scope) {
       el(
         'div',
         'path-line',
-        `${item.type} · ${item.size} B · ${new Date(item.modifiedAt).toLocaleString()} · 关键词「${query}」`,
+        `${item.type} · ${item.size} B · ${new Date(item.modifiedAt).toLocaleString()}`,
       ),
     )
     const actions = el('div', 'row')
@@ -2334,9 +2352,9 @@ function renderSearchResults(result, query, scope) {
       })
       actions.append(open)
     }
-    const reveal = el('button', 'btn btn-sm', '定位')
+    const reveal = el('button', 'btn btn-sm', '在文件夹中显示')
     reveal.type = 'button'
-    reveal.disabled = item.stale
+    reveal.disabled = !item.actions?.includes('revealInFolder')
     reveal.addEventListener('click', async () => {
       try {
         const result = await invoke('POST /v1/search/reveal', { fileId: item.fileId, scope })
@@ -2347,8 +2365,10 @@ function renderSearchResults(result, query, scope) {
     })
     actions.append(reveal)
     card.append(actions)
-    host.append(card)
+    const target = index < 3 ? host : more
+    target.append(card)
   }
+  if (items.length > 3) host.append(more)
 }
 
 async function clearApplicationData() {
@@ -2366,7 +2386,7 @@ async function clearApplicationData() {
     })
     if (!ok) return
     const result = await invoke('DELETE /v1/settings/application-data', { confirm: true })
-    ++searchSequence
+    resetSearchChat()
     clearTaskPreview()
     closeDrawer()
     state.records = []
@@ -2376,7 +2396,6 @@ async function clearApplicationData() {
     $('record-items').replaceChildren()
     $('result-items').replaceChildren()
     $('recovery-review-items').replaceChildren()
-    $('search-result').replaceChildren()
     renderRecords()
     renderIndexList()
     const incomplete = []
@@ -2557,9 +2576,9 @@ $('record-item-tabs').addEventListener('click', (event) => {
 })
 
 $('search-btn').addEventListener('click', () => void runSearch())
-$('smart-search-btn').addEventListener('click', () => void runSearch('localModel'))
+$('new-search').onclick = () => { resetSearchChat(); $('search-input').focus() }
 $('search-input').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') void runSearch()
+  if (event.key === 'Enter' && !event.isComposing) void runSearch()
 })
 $('add-index-root').addEventListener('click', addIndexRoot)
 $('refresh-index').addEventListener('click', () => void loadIndexes())
@@ -2571,6 +2590,7 @@ $('recovery-review').addEventListener('toggle', () => {
 
 document.querySelectorAll('input[name="search-scope"]').forEach((radio) => {
   radio.addEventListener('change', () => {
+    resetSearchChat()
     $('index-panel').hidden = currentScope() !== 'index'
     if (currentScope() === 'index') void loadIndexes()
   })
@@ -2580,8 +2600,9 @@ $('global-search').addEventListener('keydown', (event) => {
   if (event.key !== 'Enter') return
   const query = event.target.value.trim()
   showPage('search')
+  resetSearchChat()
   $('search-input').value = query
-  if (query) void runSearch()
+  if (query) void runSearch('keyword')
 })
 
 document.querySelectorAll('#nav .nav-item[data-page]').forEach((item) => {

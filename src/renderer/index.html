@@ -330,6 +330,13 @@
         border-bottom:1px solid var(--border); position:sticky; top:134px; z-index:4; }
       #result-explorer .searchbox { border-radius:7px; }
       #result-query { width:clamp(180px,25vw,400px); color:var(--text); }
+      #search-result { height:clamp(240px, 48vh, 640px); overflow:auto; padding:8px 12px 12px 0; margin:16px 0; border-block:1px solid var(--border); overflow-wrap:anywhere; }
+      #search-result:empty::before { display:block; padding:24px 0; color:var(--muted); content:'想找哪份文件？试试「帮我找一份和演出安排有关的文件」，再追问「只看 PDF」。'; }
+      .search-question { margin:14px 0 14px auto; width:fit-content; max-width:80%; background:var(--accent-weak); padding:10px 14px; border-radius:14px 14px 3px 14px; }
+      .search-answer { max-width:90%; line-height:1.7; }
+      .search-answer summary { cursor:pointer; color:var(--accent); margin-top:10px; }
+      .search-answer .row { margin-top:8px; }
+      .search-compose input { flex:1; min-width:0; }
       .result-directory { width:100%; background:transparent; color:inherit; font:inherit; border:0; text-align:left; cursor:pointer; }
       .result-directory:hover, .result-directory:focus { background:var(--accent-weak); }
       .result-directory:focus { outline:1px solid var(--accent); outline-offset:-1px; }
@@ -664,15 +671,10 @@
           <section class="page" data-page="search" hidden>
             <div class="card">
               <div class="card-head">
-                <h2>查找</h2>
-                <span class="hint">FR-13 · 自然语言或关键词，结果附路径与匹配片段</span>
+                <h2>本地文件助手</h2>
+                <button class="btn btn-sm" id="new-search" type="button">新对话</button>
               </div>
               <div class="row">
-                <input id="search-input" type="text" placeholder="例如：上学期网络实验关于路由的报告" style="flex: 1; min-width: 320px" />
-                <button id="search-btn" class="btn btn-primary" type="button">搜索</button>
-                <button id="smart-search-btn" class="btn btn-sm" type="button">智能查找</button>
-              </div>
-              <div class="row" style="margin-top: 10px">
                 <span class="hint">范围</span>
                 <label class="type-toggle"><input type="radio" name="search-scope" value="records" checked /> 已整理记录</label>
                 <label class="type-toggle"><input type="radio" name="search-scope" value="index" /> 已授权索引目录</label>
@@ -688,7 +690,12 @@
                 <div id="index-list"></div>
               </div>
 
-              <div id="search-result" style="margin-top: 16px"></div>
+              <div id="search-result" role="log" aria-label="文件查找对话"></div>
+              <div class="row search-compose">
+                <input id="search-input" type="text" maxlength="200" aria-label="描述要查找的文件" placeholder="描述文件内容，或继续追问…" />
+                <button id="search-btn" class="btn btn-primary" type="button">发送</button>
+              </div>
+              <p class="hint">本机模型可结合最近 6 条提问理解追问。模型不可用时，仅按本次输入的关键词查找。</p>
             </div>
           </section>
 
