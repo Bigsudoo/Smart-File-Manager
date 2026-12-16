@@ -746,6 +746,37 @@ describe('使用小类映射确定大类（FR-06）', () => {
 })
 
 describe('本机模型归纳目录树', () => {
+  it('D-01：归纳改动小类后按最终小类重新定档，正文支持最终小类时仍可给高档', async () => {
+    await touch(scanRoot, '笔记.md', '本文件为笔记。')
+    await touch(scanRoot, '工作总结.md', '阅读说明。'.repeat(90) + '\n本文件为工作成果。')
+    const grouped: string[] = []
+    const service = createService(async categories => categories.map(({ subdir }, index) => {
+      grouped.push(subdir)
+      return { categoryIndex: index + 1, topic: '办公与项目', subdir: '工作成果' }
+    }), [], () => '阶段笔记')
+    const local = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, local.id)).status, 'completed')
+    assert.deepEqual(new Set(grouped), new Set(['笔记', '阶段笔记']))
+    const localRows = new Map(service.listProposals(local.id).items.map(item => [item.fileName, item]))
+    const note = localRows.get('笔记.md')!
+    assert.equal(note.targetPath, join(scanRoot, '办公与项目', '工作成果', '笔记.md'))
+    assert.equal(note.confidenceTier, 'low')
+    assert.equal(note.confidenceEvidence?.code, 'unsupported')
+    assert.equal(note.confidenceEvidence?.fileNameClue, undefined)
+    assert.match(note.confidenceEvidence!.ruleReason, /按最终小类「工作成果」核验/)
+    const summary = localRows.get('工作总结.md')!
+    assert.equal(summary.targetPath, join(scanRoot, '办公与项目', '工作成果', '工作总结.md'))
+    assert.equal(summary.confidenceTier, 'high')
+    assert.equal(summary.confidenceEvidence?.fileNameClue, '工作总结')
+    assert.match(summary.confidenceEvidence!.excerpts[0]!.text, /本文件为工作成果/)
+
+    service.patchModelConfig({ mode: 'rules' })
+    const rules = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, rules.id)).status, 'completed')
+    const ruleRows = new Map(service.listProposals(rules.id).items.map(item => [item.fileName, item]))
+    assert.equal(ruleRows.get('笔记.md')?.confidenceTier, 'high')
+    assert.equal(ruleRows.get('工作总结.md')?.confidenceTier, summary.confidenceTier)
+  })
   it('具体大类优先采用两级目录，组合目标被排除时回落到大类下的其他资料', async () => {
     const name = '设备采购合同.txt'
     await touch(scanRoot, name, '双方确认设备数量、交付日期和验收流程。')

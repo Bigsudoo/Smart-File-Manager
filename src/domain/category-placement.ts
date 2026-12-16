@@ -11,6 +11,7 @@ type LocalTopicSource = 'user' | 'dominant' | 'mapped'
 export interface CategoryPlacement {
   targetDir: string
   topic: string
+  leaf: string | null
   broadLeaf?: boolean
   compacted?: boolean
   reusedLeaf?: boolean
@@ -105,7 +106,8 @@ export async function placeCategory(
     const placedLeaf = targetDir !== join(root, parent)
     if ((!modelGrouping && !explicit || inferred && inferred !== 'mapped') && !placedLeaf && !genericReport) continue
     return {
-      targetDir, topic: parent, broadLeaf, reusedLeaf: confirmed && placedLeaf, topicSource: inferred,
+      targetDir, topic: parent, leaf: placedLeaf ? usableLeaf : null,
+      broadLeaf, reusedLeaf: confirmed && placedLeaf, topicSource: inferred,
       fallback: inferred ? undefined : confirmed ? 'history' : parent === topic ? undefined : 'default',
     }
   }

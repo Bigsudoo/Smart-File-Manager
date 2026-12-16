@@ -745,26 +745,32 @@ export class TaskService {
       const leaf = canonicalLeaf(classification.subdir)
       const placementKey = foldFilesystemPath(resolveTargetPath(scopeRoot, classification))
       const placement = classification.modelReviewDirectory ? undefined : categoryTree?.placements.get(placementKey)
-      const snapshot = parsed?.evidenceText ?? parsed?.snippet ?? ''
       const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(canonicalLeaf(candidate.subdir))
+      let finalDir = classification.modelReviewDirectory ?? placement?.targetDir ?? join(scopeRoot, broadLeaf ? UNCLASSIFIED_GROUP : leaf)
+      let topic = placement?.topic ??
+        (broadLeaf && !classification.modelReviewDirectory ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))
+      const finalLeaf = placement ? placement.leaf
+        : classification.modelReviewDirectory
+          ? (topic && foldFilesystemPath(finalDir) === foldFilesystemPath(join(scopeRoot, topic)) ? null : basename(finalDir))
+          : broadLeaf ? null : leaf
+      const evidenceLeaf = finalLeaf === null ? UNCLASSIFIED_GROUP : canonicalLeaf(finalLeaf)
+      const snapshot = parsed?.evidenceText ?? parsed?.snippet ?? ''
       const fromModel = Boolean(modelMap?.has(file.absPath))
       const named = analyzeRuleMatches(file)
       const titleLeaf = canonicalLeaf(named.classification.subdir)
       const clue = named.classification.keywords[0]
       const titleMatch = named.matchedSubdirs.length === 1 && titleLeaf !== UNCLASSIFIED_GROUP && clue &&
         (clue !== 'ppt' || /ppt/iu.test(parse(file.absPath).name)) ? { leaf: titleLeaf, clue } : undefined
-      const evidenceInput = { leaf: broadLeaf ? UNCLASSIFIED_GROUP : leaf, snapshot, fileType: file.fileType, titleMatch,
+      const evidenceInput = { leaf: evidenceLeaf, snapshot, fileType: file.fileType, titleMatch,
         fromModel,
         modelReason: classification.modelReason, trigger: classification.modelTrigger }
-      const original = titleLeaf !== leaf && titleLeaf !== UNCLASSIFIED_GROUP
+      const original = titleLeaf !== evidenceLeaf && titleLeaf !== UNCLASSIFIED_GROUP
         ? assessBodyConfidence({ ...evidenceInput, leaf: titleLeaf }) : null
-      const assessment = original?.evidence.code === 'conflict' ? original : assessBodyConfidence(evidenceInput)
-      let finalDir = classification.modelReviewDirectory ?? placement?.targetDir ?? join(scopeRoot, broadLeaf ? UNCLASSIFIED_GROUP : leaf)
+      const finalAssessment = assessBodyConfidence(evidenceInput)
+      const assessment = original?.evidence.code === 'conflict' ? original : finalAssessment
       let finalTier = assessment.tier
-      let topic = placement?.topic ??
-        (broadLeaf && !classification.modelReviewDirectory ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))
       const alternativeForConflict = fromModel && original?.evidence.code === 'conflict' &&
-        assessBodyConfidence(evidenceInput).tier !== 'low'
+        finalAssessment.tier !== 'low'
       if (assessment.evidence.code === 'conflict' && !alternativeForConflict) {
         finalDir = join(scopeRoot, UNCLASSIFIED_GROUP)
         topic = UNCLASSIFIED_GROUP
@@ -799,11 +805,14 @@ export class TaskService {
         assessment.evidence.code = 'targetInvalid'
         assessment.evidence.ruleReason += '；目标目录未通过校验'
       }
+      if (evidenceLeaf !== leaf && evidenceLeaf !== UNCLASSIFIED_GROUP) {
+        assessment.evidence.ruleReason += `；按最终小类「${evidenceLeaf}」核验`
+      }
       writeProposal(fileId, {
         targetPath: join(finalDir, basename(file.absPath)),
         keywords: classification.keywords, confidenceEvidence: assessment.evidence,
         snippet: parsed?.snippet ?? classification.snippet, confidenceTier: finalTier, status: 'pending', reason, topic,
-      }, evidence?.forPlacement({ candidate, leaf, fromModel: Boolean(modelMap?.has(file.absPath)), broad: broadLeaf, unplaced, placement }))
+      }, evidence?.forPlacement({ candidate, leaf: evidenceLeaf, fromModel, broad: broadLeaf, unplaced, placement }))
     }
 
     return batch.length
@@ -2403,7 +2412,7 @@ export class TaskService {
         for (const { sourceKeys } of family) {
           for (const key of sourceKeys) {
             const placement = placements.get(key)!
-            if (!placement.reusedLeaf && !placement.topicSource) placements.set(key, { ...placement, targetDir, compacted: true })
+            if (!placement.reusedLeaf && !placement.topicSource) placements.set(key, { ...placement, targetDir, leaf, compacted: true })
           }
         }
       }
