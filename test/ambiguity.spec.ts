@@ -82,7 +82,7 @@ beforeEach(async () => {
   db = openDatabase(join(workDir, 'folio.db'))
 
   // 非歧义：两项不同的正文字段共同支持实验报告。
-  await touch(scanRoot, '实验报告.txt', '实验目的与实验结果，数据采集与结论整理')
+  await touch(scanRoot, '实验报告.txt', '实验步骤：使用量具记录四组读数。实验结果：测得 3.2 kg。')
   // 歧义：未命中任何规则
   await touch(scanRoot, '苹果.txt', '水果的营养价值')
 })
@@ -106,7 +106,7 @@ describe('歧义闸门：只送歧义子集', () => {
     const names = rec.calls.flat().map((file) => file.fileName)
     assert.ok(names.includes('课堂实验任务书.txt'))
     const taskBook = proposalOf(service, taskId, '课堂实验任务书.txt')
-    assert.equal(taskBook.confidenceTier, 'medium')
+    assert.equal(taskBook.confidenceTier, 'low')
     assert.equal(taskBook.status, 'pending')
     assert.equal(proposalOf(service, taskId, '问题讨论.pdf').confidenceTier, 'low')
   })
@@ -133,7 +133,7 @@ describe('歧义闸门：只送歧义子集', () => {
     const seeded = suggestions.filter((item) => !item.reason.includes('语义分组'))
     assert.equal(seeded.length, 2)
     assert.ok(seeded.every((item) => item.reason.includes(item.fileName)), '模型乱序回传仍按编号对齐')
-    assert.ok(suggestions.every((item) => item.topic === '通行告示' && item.confidenceTier === 'medium' && item.status === 'pending'))
+    assert.ok(suggestions.every((item) => item.topic === '通行告示' && item.confidenceTier === 'low' && item.status === 'pending'))
 
     disagree = true
     rec.calls.length = 0
@@ -161,7 +161,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.ok(rec.calls.every((batch) => batch.length <= 20))
     const customs = service.listProposals(taskId).items.filter((proposal) => proposal.topic === '通行告示')
     assert.equal(customs.length, 65)
-    assert.ok(customs.every((proposal) => proposal.confidenceTier === 'medium' && proposal.status === 'pending'))
+    assert.ok(customs.every((proposal) => proposal.confidenceTier === 'low' && proposal.status === 'pending'))
     assert.equal(existsSync(join(scanRoot, '通行告示')), false)
   })
 
@@ -174,7 +174,7 @@ describe('歧义闸门：只送歧义子集', () => {
     const apple = proposalOf(service, taskId, '苹果.txt')
     assert.equal(apple.targetPath, join(scanRoot, '通行告示', '苹果.txt'))
     assert.equal(apple.status, 'pending')
-    assert.equal(apple.confidenceTier, 'medium')
+    assert.equal(apple.confidenceTier, 'low')
     assert.equal(service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [apple.id] }]).applied, 1)
     await symlink(workDir, join(scanRoot, '通行告示'), process.platform === 'win32' ? 'junction' : 'dir')
     const report = await service.execute(taskId)
@@ -222,6 +222,25 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(rec.calls.flat().find(entry => entry.fileName === name)?.bodyOnly, true)
   })
 
+  it('裸模型 low 和模型理由均不能覆盖可核验的正文定档', async () => {
+    const name = '实验样本整理.txt'
+    const text = '实验材料。' + '阅读说明。'.repeat(90) +
+      '\n实验步骤：使用量具记录四组读数。\n实验结果：测得 3.2 kg。'
+    await touch(scanRoot, name, text)
+    const rec = recorder(files => files.map(({ fileName }) => ({
+      fileName, subdir: '实验报告', topic: '实验报告', keywords: ['不存在的实验结果'],
+      confidenceTier: 'low', reason: '建议复核，没有给出原文',
+    })))
+    const service = await newService(rec.factory)
+    const item = proposalOf(service, await scanNewTask(service), name)
+    assert.ok(rec.calls.flat().some(file => file.fileName === name))
+    assert.equal(item.confidenceTier, 'high')
+    assert.equal(item.confidenceEvidence?.modelReason, '建议复核，没有给出原文')
+    assert.equal(item.confidenceEvidence?.excerpts.length, 2)
+    assert.ok(item.confidenceEvidence?.excerpts.every(excerpt =>
+      item.confidenceEvidence?.snapshot.slice(excerpt.start, excerpt.end) === excerpt.text))
+  })
+
   it('文件名与正文冲突时模型、预览和缓存命中共用扫描片段，模型高档仍需复核', async context => {
     const sends = context.mock.method(Worker.prototype, 'postMessage')
     const name = '财务报表.md'
@@ -259,7 +278,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(item.confidenceTier, 'low')
     assert.match(item.reason, /财务报表.*求职材料.*冲突/)
     assert.ok(!rec.calls.flat().some(file => file.fileName === '季度财务报表.md'))
-    assert.equal(proposalOf(service, id, '季度财务报表.md').confidenceTier, 'medium')
+    assert.equal(proposalOf(service, id, '季度财务报表.md').confidenceTier, 'low')
   })
 
   it('非歧义文件不发请求，模型只收到未命中的文件', async () => {
@@ -277,7 +296,7 @@ describe('歧义闸门：只送歧义子集', () => {
 
     const apple = proposalOf(service, taskId, '苹果.txt')
     assert.ok(dirname(apple.targetPath).endsWith('笔记'), '模型结果应进入建议层')
-    assert.equal(apple.confidenceTier, 'medium')
+    assert.equal(apple.confidenceTier, 'low')
 
     const experiment = proposalOf(service, taskId, '实验报告.txt')
     assert.ok(dirname(experiment.targetPath).endsWith('实验报告'), '非歧义文件保持本地规则结果')
@@ -309,7 +328,7 @@ describe('模型结果缓存：键 = 模型输入摘要', () => {
 
     const apple = proposalOf(service, second, '苹果.txt')
     assert.ok(dirname(apple.targetPath).endsWith('笔记'), '缓存结果仍进入建议层')
-    assert.equal(apple.confidenceTier, 'medium')
+    assert.equal(apple.confidenceTier, 'low')
     assert.ok(first)
   })
 
@@ -362,7 +381,7 @@ describe('E06：模型失败不阻塞扫描', () => {
 
     const apple = proposalOf(service, taskId, '苹果.txt')
     assert.ok(dirname(apple.targetPath).endsWith('笔记'), '模型回填应落到对应文件')
-    assert.equal(apple.confidenceTier, 'medium')
+    assert.equal(apple.confidenceTier, 'low')
 
     const banana = proposalOf(service, taskId, '香蕉.txt')
     assert.ok(dirname(banana.targetPath).endsWith('未归类'), '漏掉的条目应回退规则分类')

@@ -8,7 +8,8 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { PURPOSES, titlePurposes } from '../src/domain/category-catalog.ts'
-import { correctModelTopic, modelCategoryEvidenceText, reviewModelLeaf } from '../src/domain/category-confidence.ts'
+import { assessBodyConfidence } from '../src/domain/body-confidence.ts'
+import { correctModelTopic } from '../src/domain/category-confidence.ts'
 import { canonicalLeaf, isBroadCategoryLeaf, isConcreteTopic, LEAF_EVIDENCE, LEAF_TOPICS } from '../src/domain/category-topics.ts'
 import { CLASSIFICATION_SUBDIRS, RuleBasedAdapter, UNCLASSIFIED_GROUP, analyzeRuleMatches } from '../src/domain/classify.ts'
 import type { FileType, ScannedFile } from '../src/domain/types.ts'
@@ -30,8 +31,6 @@ describe('文件名与模型理由的小类证据（FR-06）', () => {
     }
     const banned = new Set(['记录', '文件', '材料', '文档', '管理'])
     for (const terms of LEAF_EVIDENCE.values()) assert.ok(terms.every((term) => !banned.has(term)))
-    assert.equal(reviewModelLeaf('文档.txt', '技术文档', '整理文档')?.confidenceTier, 'low')
-    assert.equal(reviewModelLeaf('资料.txt', '考试资料', '整理资料')?.confidenceTier, 'low')
   })
 
   it('A：大类误填走大类修正，有唯一标题用途时补全小类', () => {
@@ -40,73 +39,30 @@ describe('文件名与模型理由的小类证据（FR-06）', () => {
     })
     assert.deepEqual(correctModelTopic('交接.txt', '文书档案'), { topic: '文书档案', leaf: null })
     assert.equal(correctModelTopic('一层大厅周五起.md', '通知公告'), undefined)
-    assert.equal(reviewModelLeaf('交接.txt', '文书档案', '整理交接内容'), undefined)
-    assert.equal(reviewModelLeaf('交接.txt', '未归类', '用途不明'), undefined)
   })
 
-  it('B：证据文本去掉扩展名和包装前缀，保留文件名与理由之间的换行', () => {
-    assert.equal(modelCategoryEvidenceText('场馆往返.TXT', '模型建议：交通费用记录'), '场馆往返\n交通费用记录')
-    assert.equal(modelCategoryEvidenceText('一层大厅周五起.md', '模型建议（仅依据文件名和相对路径）：暂停窗口办理通知'),
-      '一层大厅周五起\n暂停窗口办理通知')
-    assert.equal(modelCategoryEvidenceText('介绍.TXT', '模型建议（仅依据文件名和相对路径）'), '介绍\n')
-  })
-
-  for (const [name, reason] of [
-    ['一层大厅周五起.md', '暂停窗口办理通知'], ['冬令时段更新.md', '调整开放时段通知'],
-    ['北区门口12月起.txt', '增设访客核验台通知'], ['南广场11月18日.txt', '地面清洗通知'],
-  ] as const) {
-    it(`B：保留「${name}」对应的通知公告并记录「通知」`, () => {
-      assert.deepEqual(reviewModelLeaf(name, '通知公告', reason), {
-        reasonSuffix: '（依据：通知）',
-      })
-    })
-  }
-
-  it('B：理由能支持物品管理，英文和数字只接受整词命中', () => {
-    assert.deepEqual(reviewModelLeaf('三楼靠窗小室.md', '物品管理', '物品管理与交接'), {
-      reasonSuffix: '（依据：物品）',
-    })
-    assert.equal(reviewModelLeaf('API部署.txt', 'API手册', '接口说明')?.reasonSuffix, '（依据：api）')
-    assert.equal(reviewModelLeaf('CAPITAL.txt', 'API手册', '接口说明')?.confidenceTier, 'low')
-    assert.equal(reviewModelLeaf('ISO-9001.txt', 'ISO 9001', '标准参考')?.reasonSuffix, '（依据：iso）')
-    assert.equal(reviewModelLeaf('190010.txt', '9001', '标准参考')?.confidenceTier, 'low')
-  })
-
-  it('B：专项汇总和容器启动顺序用类目词表确认小类', () => {
-    assert.deepEqual(reviewModelLeaf('专项汇总.pdf', '实验报告', '模型建议：恒温箱重复性'), {
-      reasonSuffix: '（依据：重复性）',
-    })
-    assert.deepEqual(reviewModelLeaf('容器启动顺序.md', '技术文档', '模型建议：容器启动顺序'), {
-      reasonSuffix: '（依据：容器启动）',
-    })
-  })
-
-  it('小类证据不足只降档，有证据保留原档，两者都保持原落位', () => {
-    const input = {
-      subdir: '考试资料', topic: '教学相关', targetPath: 'D:\\课程资料\\教学相关\\考试资料\\场馆往返.txt',
-      confidenceTier: 'medium',
-    }
-    assert.deepEqual({ ...input, ...reviewModelLeaf('场馆往返.txt', input.subdir, '交通费用记录') }, {
-      ...input, confidenceTier: 'low', reasonSuffix: '；小类名缺少可核验证据，建议复核（不影响落位）',
-    })
-    assert.deepEqual({ ...input, ...reviewModelLeaf('考试须知.txt', input.subdir, '相关事项') }, {
-      ...input, reasonSuffix: '（依据：考试）',
-    })
-    assert.equal(reviewModelLeaf('周四行程.txt', '站点规划', '往返交通')?.confidenceTier, 'low')
-  })
-
-  it('E：申请先归一为申请材料并核验理由，其他两字泛词仍受原判定', () => {
+  it('申请别名归一为申请材料，泛词仍按目录规则处理', () => {
     assert.equal(canonicalLeaf('申请'), '申请材料')
     assert.equal(isBroadCategoryLeaf(canonicalLeaf('申请')), false)
     assert.equal(isBroadCategoryLeaf(canonicalLeaf('记录')), true)
-    assert.deepEqual(reviewModelLeaf('申请材料-共享工作室使用申请.xlsx', '申请', '记录工作室使用申请'), {
-      reasonSuffix: '（依据：申请）',
-    })
-    assert.equal(reviewModelLeaf('周四行程.txt', '申请', '往返交通')?.confidenceTier, 'low')
   })
 })
 
 describe('歧义判定：analyzeRuleMatches', () => {
+  it('D-01：模型理由与无法核验的原文触发不参与正文定档', () => {
+    const snapshot = '机房安装记录。请填写设备编号。'
+    const input = { leaf: '设备安装表', snapshot, fileType: 'document', fromModel: true,
+      modelReason: '设备安装表，建议人工复核' }
+    assert.equal(assessBodyConfidence(input).evidence.code, 'unsupported')
+    assert.equal(assessBodyConfidence({ ...input, trigger: { kind: 'template', quote: '此处待填写' } }).evidence.code, 'unsupported')
+    const verified = assessBodyConfidence({ ...input, trigger: { kind: 'template', quote: '请填写设备编号' } })
+    assert.equal(verified.evidence.code, 'modelReview')
+    assert.equal(verified.tier, 'low')
+    assert.equal(verified.evidence.source, 'body')
+    const [quote] = verified.evidence.excerpts
+    assert.equal(snapshot.slice(quote!.start, quote!.end), quote!.text)
+  })
+
   it('仅正文一项关键词不得定类，重复出现仍按一次命中处理', () => {
     const notice = file('内部通道封闭.md')
     for (const snippet of ['此处因吊装作业封闭。', '吊装作业结束后撤除作业围挡。']) {

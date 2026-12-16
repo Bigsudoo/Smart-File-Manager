@@ -634,8 +634,19 @@ function openDrawer(proposal, row) {
   addKv('置信档', TIER_LABEL[proposal.confidenceTier] ?? proposal.confidenceTier)
   addKv('原路径', proposal.fromPath)
   addKv('目标路径', proposal.targetPath)
-  addKv('分类依据', proposal.reason || '（无）')
-  addKv('关键词', proposal.keywords?.length ? proposal.keywords.join('、') : '（无）')
+  const evidence = proposal.confidenceEvidence
+  if (evidence && evidence.code !== 'legacy') {
+    const sources = { body: '正文', fileName: '文件名', fileType: '文件类型', modelReason: '模型理由', history: '历史记录' }
+    const excerpts = evidence.excerpts.filter(item => evidence.snapshot.slice(item.start, item.end) === item.text)
+    addKv('原文引文', excerpts.length ? excerpts.map(item => `${item.label} · 「${item.text}」`).join('\n') : '无可核验引文')
+    addKv('证据来源', sources[evidence.source] ?? '未核验')
+    addKv('定档原因', evidence.ruleReason)
+    if (evidence.modelReason) addKv('模型理由', evidence.modelReason)
+    addKv('目录建议说明', proposal.reason || '（无）')
+  } else {
+    addKv('证据来源', '旧记录，未核验')
+    addKv('历史分类说明', proposal.reason || '（无）')
+  }
   addKv('正文片段', proposal.snippet || '本次未提取正文片段，详见分类依据')
 
   const actions = $('drawer-actions')

@@ -54,7 +54,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v20'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v21'
 
 const COMPACT_CLASSIFICATION_SCHEMA = {
   type: 'object',
@@ -73,6 +73,8 @@ const COMPACT_CLASSIFICATION_SCHEMA = {
           t: { type: 'string', enum: ['high', 'medium', 'low'] },
           r: { type: 'string' },
           k: { type: 'array', maxItems: 4, items: { type: 'string' } },
+          v: { type: ['object', 'null'], required: ['kind', 'quote'], additionalProperties: false,
+            properties: { kind: { type: 'string', enum: ['conflict', 'template'] }, quote: { type: 'string', maxLength: 120 } } },
         },
       },
     },
@@ -90,6 +92,7 @@ export interface ModelFilePayload {
 }
 
 export interface ModelSuggestion {
+  reviewTrigger?: { kind: 'conflict' | 'template'; quote: string }
   /** 请求内从 1 开始的文件编号。 */
   fileIndex?: number
   /** 模型回显的文件名：用于按文件名回填，容忍漏项与换序；缺失时为 null。 */
@@ -307,6 +310,7 @@ export class OpenAIClient {
       '只填一级小类名。姓名、机构、班级、日期和原文标题是线索，禁止将它们、文件名或路径当小类。',
       '有明确用途就命名，包括预设大类之外的用途；只有文件名与正文都没有明确用途证据时才返回未归类并标 low。包含实验或论文主题的任务书、指导书、封面和模板，不属于完成的报告或论文。',
       '置信档只能用 high / medium / low。理由最多 12 字，片段为空时不得声称看过正文。',
+      '如正文有可定位的用途矛盾或模板占位，可填 v，包含 kind（conflict 或 template）和 quote（1–120 字的逐字引文）。没有具体原文则填 null。缺页或解析失败由本地抽取器判定。',
       'k 列出至多 4 个能证明用途的不同关键词，逐字引用文件名或正文片段。无可引用关键词时返回空列表。',
       '输入：',
       JSON.stringify(
@@ -638,12 +642,22 @@ export function parseSuggestions(content: string): ModelSuggestion[] {
       ? item.keywords.filter((value): value is string => typeof value === 'string').slice(0, 8)
       : []
     const reason = typeof item.reason === 'string' ? item.reason.trim().slice(0, 200) : ''
+    const review = (compact ? fields.v : fields.reviewTrigger) as Record<string, unknown> | null | undefined
+    let reviewTrigger: ModelSuggestion['reviewTrigger']
+    if (review != null) {
+      if (typeof review !== 'object' || (review.kind !== 'conflict' && review.kind !== 'template') ||
+          typeof review.quote !== 'string' || !review.quote.trim() || review.quote.length > 120) {
+        throw new ModelRequestError('模型复核引文格式非法', 'output')
+      }
+      reviewTrigger = { kind: review.kind, quote: review.quote }
+    }
     const topic = compact ? subdir
       : typeof item.topic === 'string' && item.topic.trim() !== '' ? item.topic.trim().slice(0, 60) : null
     const fileName = typeof item.fileName === 'string' && item.fileName.trim() !== '' ? item.fileName.trim() : null
     suggestions.push({
       ...(fileIndex === undefined ? {} : { fileIndex }),
       fileName, subdir, topic, keywords, confidenceTier: tier as ConfidenceTier, reason,
+      ...(reviewTrigger ? { reviewTrigger } : {}),
     })
   }
   return suggestions

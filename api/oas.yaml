@@ -1313,6 +1313,32 @@ components:
       type: string
       enum: [pending, confirmed, excluded, conflict]
 
+    ConfidenceEvidence:
+      type: object
+      required: [code, source, snapshot, excerpts, ruleReason, modelReason]
+      properties:
+        code:
+          type: string
+          enum: [legacy, strongBody, limitedBody, unsupported, conflict, unreadable, template, modelReview, typeFallback, targetInvalid]
+        source:
+          type: string
+          enum: [body, fileName, fileType, modelReason, history]
+        snapshot:
+          type: string
+          description: 可定位引文的本地抽取快照，保留有界的段落或表格边界，不进入日志或导出
+        excerpts:
+          type: array
+          items:
+            type: object
+            required: [label, start, end, text, kindEvidence]
+            properties:
+              label: { type: string }
+              start: { type: integer, minimum: 0, description: UTF-16 起始偏移 }
+              end: { type: integer, minimum: 1, description: UTF-16 结束偏移，不包含该位置 }
+              text: { type: string }
+              kindEvidence: { type: boolean }
+        ruleReason: { type: string }
+        modelReason: { type: string, nullable: true }
     ConfidenceTier:
       type: string
       description: 置信档（D-01：默认只勾选 high）
@@ -1579,6 +1605,8 @@ components:
         snippet:
           type: string
           description: 原文片段，≤2 句
+        confidenceEvidence:
+          $ref: '#/components/schemas/ConfidenceEvidence'
         reason:
           type: string
           description: 人类可读的分类理由

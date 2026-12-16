@@ -169,7 +169,7 @@ function paragraphText(xml, maxChars) {
   return text.replace(/\s+/g, ' ').trim().slice(0, maxChars)
 }
 
-async function collectBody(file, entry, styles, maxChars, signal) {
+async function collectBody(file, entry, styles, maxChars, signal, withEvidence) {
   const paragraph = new RegExp('<' + PREFIX + 'p(?=[\\s>])[^>]*>([\\s\\S]*?)</' + PREFIX + 'p\\s*>', 'giu')
   const headings = new Set()
   const paragraphs = new Set()
@@ -178,8 +178,17 @@ async function collectBody(file, entry, styles, maxChars, signal) {
   let read = 0
   let bodyLength = 0
   let foundBody = false
+  let previewComplete = false
+  const evidence = []
+  let evidenceLength = 0
+  const evidenceBudget = 2400
   function addParagraph(xml) {
-    const text = paragraphText(xml, maxChars)
+    const text = paragraphText(xml, withEvidence ? Math.max(maxChars, 600) : maxChars)
+    if (withEvidence && text && evidenceLength + text.length + 1 <= evidenceBudget) {
+      evidence.push(text)
+      evidenceLength += text.length + 1
+    }
+    if (previewComplete) return
     if (!/\p{L}/u.test(text) || GENERIC_LINES.test(text)) return
     if (headings.size < 8 && (isHeading(xml, styles) || (text.length <= 70 && NUMBERED_HEADING.test(text)))) headings.add(text)
     else if (bodyLength < maxChars && !paragraphs.has(text)) {
@@ -200,19 +209,19 @@ async function collectBody(file, entry, styles, maxChars, signal) {
       processed = match.index + match[0].length
     }
     rest = rest.slice(processed)
-    if (headings.size >= 2 && bodyLength >= 40) break
-    if (read >= SCAN_AHEAD && bodyLength >= maxChars) break
+    if ((headings.size >= 2 && bodyLength >= 40) || (read >= SCAN_AHEAD && bodyLength >= maxChars)) previewComplete = true
+    if (previewComplete && (!withEvidence || evidenceLength >= evidenceBudget - 200 || read >= SCAN_AHEAD)) break
   }
   if (!foundBody) throw new SampleError('正文 XML 结构不可识别')
   if (!headings.size && bodyLength < maxChars && rest) addParagraph(rest)
   const headerText = [...headings].join(' ').slice(0, paragraphs.size ? Math.ceil(maxChars / 2) : maxChars)
   const body = [...paragraphs].map((line) => paragraphs.size > 1 ? line.slice(0, perParagraph) : line)
   const text = [headerText, ...body].join(' ').trim().slice(0, maxChars)
-  return { text, hasHeadings: headings.size > 0 }
+  return { text, hasHeadings: headings.size > 0, evidenceText: evidence.join('\n') }
 }
 
 /** 有界 DOCX 取样。压缩字节、解压字节和最终文本分别限量。 */
-export async function sampleDocx(path, maxChars) {
+export async function sampleDocx(path, maxChars, withEvidence = false) {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const file = await open(path, 'r')
   try {
@@ -230,11 +239,11 @@ export async function sampleDocx(path, maxChars) {
         // 自定义样式不可读时，正文仍可按直接设置的大纲级别或普通段落取样。
       }
     }
-    const { text, hasHeadings } = await collectBody(file, body, readStyles(stylesXml), maxChars, signal)
+    const { text, hasHeadings, evidenceText } = await collectBody(file, body, readStyles(stylesXml), maxChars, signal, withEvidence)
     if (!text) return { text: '', note: 'Word 正文未解析（在抽样范围内无可用文字）' }
     const note = hasHeadings ? '依据 Word 标题导航或目录取样'
       : size > 2_000_000 ? '依据 Word 正文抽样' : null
-    return { text, note }
+    return withEvidence ? { text, note, evidenceText } : { text, note }
   } catch (error) {
     const cause = signal.aborted ? '读取超时' : error instanceof SampleError ? error.message : '文件损坏或不可读'
     return { text: '', note: 'Word 正文未解析（' + cause + '）' }

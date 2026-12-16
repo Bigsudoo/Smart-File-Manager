@@ -1,4 +1,5 @@
 export interface ExtractedText {
+  evidenceText?: string
   text: string
   note: string | null
 }
@@ -9,5 +10,5 @@ export function assessPdfText(text: string): { snippet: string; note: string | n
 
 export function extractText(
   path: string,
-  options?: { maxChars?: number },
+  options?: { maxChars?: number; withEvidence?: boolean },
 ): Promise<ExtractedText>

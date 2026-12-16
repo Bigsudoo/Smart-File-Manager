@@ -79,6 +79,24 @@ describe('openDatabase', () => {
     }
   })
 
+  it('v6 → v7 新增可空证据列，旧记录无引文证据', async () => {
+    const dir = await makeTempDir('folio-evidence-migration-')
+    try {
+      const path = join(dir, 'folio.db')
+      const first = openDatabase(path)
+      first.exec('ALTER TABLE proposals DROP COLUMN confidence_evidence')
+      first.exec('PRAGMA user_version = 6')
+      first.close()
+      const migrated = openDatabase(path)
+      const column = migrated.prepare("SELECT [notnull] AS required FROM pragma_table_info('proposals') WHERE name = 'confidence_evidence'").get()
+      assert.equal(column?.required, 0)
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, SCHEMA_VERSION)
+      migrated.close()
+    } finally {
+      await cleanup(dir)
+    }
+  })
+
   it('v4 → v5 迁移会补建 model_cache 表（模型分类缓存）', async () => {
     const dir = await makeTempDir('folio-db-')
     try {

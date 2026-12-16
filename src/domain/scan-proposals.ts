@@ -9,13 +9,14 @@ import { foldPath } from './paths.ts'
 import type { ModelSuggestion } from './model.ts'
 import { proposalEvidenceLog, type ProposalObservation } from './proposal-evidence-log.ts'
 import type { ScanControl } from './scan.ts'
-import type { ConfidenceTier, ScannedFile } from './types.ts'
+import type { ConfidenceEvidence, ConfidenceTier, ScannedFile } from './types.ts'
 
 interface ScanProposal {
   targetPath: string
   keywords: string[]
   snippet: string
   confidenceTier: ConfidenceTier
+  confidenceEvidence?: ConfidenceEvidence
   status: 'pending' | 'excluded'
   reason: string
   topic: string | null
@@ -56,6 +57,8 @@ export async function planTypeFallbacks(
       keywords: [],
       snippet: '',
       confidenceTier: 'medium',
+      confidenceEvidence: { code: blocked ? 'targetInvalid' : 'typeFallback', source: 'fileType', snapshot: '',
+        excerpts: [], ruleReason: reason, modelReason: null },
       status: blocked ? 'excluded' : 'pending',
       reason: blocked ? `${reason}；类型目录校验失败（${blocked.code}）：${blocked.message}，已排除并保留原位` : reason,
     })
@@ -71,8 +74,8 @@ export function prepareScanRecords(db: Database, taskId: string) {
   )
   const insertProposal = db.prepare(
     `INSERT INTO proposals
-     (id, task_id, file_id, action, target_path, keywords, snippet, confidence_tier, status, reason, topic, conflict_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     (id, task_id, file_id, action, target_path, keywords, snippet, confidence_evidence, confidence_tier, status, reason, topic, conflict_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   return {
     writeFile(file: ScannedFile): string {
@@ -83,7 +86,8 @@ export function prepareScanRecords(db: Database, taskId: string) {
     writeProposal(fileId: string, proposal: ScanProposal, observation?: ProposalObservation): void {
       const id = randomUUID()
       insertProposal.run(id, taskId, fileId, 'move', proposal.targetPath, JSON.stringify(proposal.keywords),
-        proposal.snippet, proposal.confidenceTier, proposal.status, proposal.reason, proposal.topic, null)
+        proposal.snippet, proposal.confidenceEvidence ? JSON.stringify(proposal.confidenceEvidence) : null,
+        proposal.confidenceTier, proposal.status, proposal.reason, proposal.topic, null)
       evidence?.proposals.set(id, observation)
     },
   }
@@ -98,6 +102,8 @@ export function toClassification(suggestion: ModelSuggestion, snippet = ''): Cla
     keywords: suggestion.keywords,
     snippet,
     confidenceTier: suggestion.confidenceTier,
+    modelReason: suggestion.reason || null,
+    modelTrigger: suggestion.reviewTrigger,
     reason: suggestion.reason ? `${basis}：${suggestion.reason}` : basis,
   }
 }

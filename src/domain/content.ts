@@ -15,6 +15,7 @@ import { extractText as extractTextInline, isTextLike } from '../shared/text-ext
 export interface SnippetResult {
   snippet: string
   note: string | null
+  evidenceText?: string
 }
 
 export const PDF_MAX_BYTES = 64 * 1024 * 1024
@@ -25,7 +26,7 @@ const docxCache = new Map<string, { version: string; result: SnippetResult }>()
 
 /** 用独立 worker 限制复杂格式的解析时间和 JS 堆内存。 */
 function runSnippetWorker(
-  script: string, label: string, timeout: number, workerData: { path: string; maxBytes?: number },
+  script: string, label: string, timeout: number, workerData: { path: string; maxBytes?: number; withEvidence?: boolean },
 ): Promise<SnippetResult & { needsOcr?: boolean }> {
   return new Promise<SnippetResult & { needsOcr?: boolean }>((resolve) => {
     const worker = new Worker(new URL(`../worker/${script}`, import.meta.url), {
@@ -110,12 +111,13 @@ class ParseWorkerClient {
       }
       const worker = new Worker(url)
       worker.unref()
-      worker.on('message', (message: { id?: number; text?: string; note?: string | null; error?: string }) => {
+      worker.on('message', (message: { id?: number; text?: string; note?: string | null; error?: string; evidenceText?: string }) => {
         const waiter = message.id === undefined ? undefined : this.waiters.get(message.id)
         if (!waiter) return
         this.waiters.delete(message.id!)
         if (message.error !== undefined) waiter.reject(new Error(message.error))
-        else waiter.resolve({ snippet: String(message.text ?? '').slice(0, 400), note: message.note ?? null })
+        else waiter.resolve({ snippet: String(message.text ?? '').slice(0, 400), note: message.note ?? null,
+          ...(message.evidenceText ? { evidenceText: message.evidenceText } : {}) })
         if (this.waiters.size === 0) this.worker?.unref()
       })
       const failAll = (reason: string) => {
@@ -134,14 +136,14 @@ class ParseWorkerClient {
     }
   }
 
-  async extract(path: string): Promise<SnippetResult> {
+  async extract(path: string, withEvidence = false): Promise<SnippetResult> {
     const worker = this.ensure()
     if (!worker) throw new Error('正文 worker 不可用')
     worker.ref()
     const id = ++this.seq
     return new Promise<SnippetResult>((resolve, reject) => {
       this.waiters.set(id, { resolve, reject })
-      worker.postMessage({ id, path, kind: 'extractSnippet' })
+      worker.postMessage({ id, path, kind: 'extractSnippet', withEvidence })
     })
   }
 }
@@ -157,21 +159,22 @@ async function docxVersion(path: string): Promise<{ key: string; large: boolean 
 }
 
 /** 只缓存成功的短片段，跟随进程生命周期；文件改写或替换后重新读取。 */
-async function readDocx(path: string): Promise<SnippetResult> {
+async function readDocx(path: string, withEvidence: boolean): Promise<SnippetResult> {
   try {
     const { key, large } = await docxVersion(path)
-    const cached = docxCache.get(path)
-    docxCache.delete(path)
+    const cacheKey = JSON.stringify([path, withEvidence])
+    const cached = docxCache.get(cacheKey)
+    docxCache.delete(cacheKey)
     if (cached?.version === key) {
-      docxCache.set(path, cached)
+      docxCache.set(cacheKey, cached)
       return cached.result
     }
     const result = large
-      ? await runSnippetWorker('docx-worker.mjs', 'Word 正文', 3_000, { path })
-      : await parseWorker.extract(path)
+      ? await runSnippetWorker('docx-worker.mjs', 'Word 正文', 3_000, { path, withEvidence })
+      : await parseWorker.extract(path, withEvidence)
     if (!result.snippet) return result
     if ((await docxVersion(path)).key !== key) return { snippet: '', note: 'Word 正文未解析（读取期间文件已变化）' }
-    docxCache.set(path, { version: key, result })
+    docxCache.set(cacheKey, { version: key, result })
     if (docxCache.size > DOCX_CACHE_LIMIT) docxCache.delete(docxCache.keys().next().value!)
     return result
   } catch {
@@ -180,19 +183,20 @@ async function readDocx(path: string): Promise<SnippetResult> {
 }
 
 /** 抽取至少量正文。Office 解压仅允许在 worker 中执行（NFR-P-10）。 */
-export async function extractSnippet(path: string): Promise<SnippetResult> {
+export async function extractSnippet(path: string, withEvidence = false): Promise<SnippetResult> {
   const extension = extname(path).toLowerCase()
-  if (extension === '.docx') return readDocx(path)
+  if (extension === '.docx') return readDocx(path, withEvidence)
   if (extension === '.doc' || extension === '.xls') {
     return runSnippetWorker('legacy-office-worker.mjs', '旧版 Office 正文', 3_000, { path, maxBytes: OFFICE_MAX_BYTES })
   }
   try {
-    return await parseWorker.extract(path)
+    return await parseWorker.extract(path, withEvidence)
   } catch {
     if (!isTextLike(path)) return { snippet: '', note: '正文未解析（本机解析进程不可用）' }
     try {
-      const result = await extractTextInline(path, { maxChars: 400 })
-      return { snippet: result.text.slice(0, 400), note: result.note }
+      const result = await extractTextInline(path, { maxChars: 400, withEvidence })
+      return { snippet: result.text.slice(0, 400), note: result.note,
+        ...(result.evidenceText ? { evidenceText: result.evidenceText } : {}) }
     } catch {
       return { snippet: '', note: '正文读取失败' }
     }

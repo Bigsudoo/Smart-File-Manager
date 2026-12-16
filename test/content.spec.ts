@@ -247,6 +247,54 @@ describe('extractText', () => {
 })
 
 describe('正文参与分类', () => {
+  it('D-01：保存越过预览截断点的实填结果，模板和报告用同一套正文定档', async () => {
+    const root = join(dir, 'root')
+    const notice = '冬季开放时段调整为上午九点至下午六点。已预约的参观团体请重新确认抵达时间。下午五点四十停止接待新访客。'
+    await touch(root, '冬令时段更新.md', notice)
+    await touch(root, '项目计划.md', '天刚亮，溪水从山坡流过。')
+    await touch(root, '采购订单.txt', '供应商：华南公司 交货日期：12月1日')
+    await touch(root, '采购订单-单组.txt', '供应商：华南公司 供货商：华南公司')
+    await touch(root, '无法读取.pdf', 'invalid PDF')
+    await touch(root, '普通图片.jpg', 'sample')
+    await touch(root, '课件.zip', 'sample')
+    const document = (result: string) => makeZip({
+      'word/document.xml': '<w:document><w:body>' + [
+        '实验步骤：使用量具记录四组读数。',
+        '背景描述。'.repeat(100),
+        result,
+      ].map(paragraph => '<w:p><w:r><w:t>' + paragraph + '</w:t></w:r></w:p>').join('') + '</w:body></w:document>',
+    })
+    await writeFile(join(root, '三线摆法-实验报告模板.docx'), document('实验结果：____'))
+    await writeFile(join(root, '三线摆法-实验报告.docx'), document('实验结果：测得 3.2 kg·m²'))
+    const task = await service.createTask({ rangeRoots: [root] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const byName = new Map(service.listProposals(task.id).items.map(item => [item.fileName, item]))
+    for (const [name, tier, code] of [
+      ['冬令时段更新.md', 'high', 'strongBody'], ['项目计划.md', 'low', 'unsupported'],
+      ['采购订单.txt', 'high', 'strongBody'], ['采购订单-单组.txt', 'medium', 'limitedBody'],
+      ['无法读取.pdf', 'low', 'unreadable'], ['普通图片.jpg', 'medium', 'typeFallback'],
+      ['课件.zip', 'low', 'unsupported'], ['三线摆法-实验报告模板.docx', 'low', 'template'],
+      ['三线摆法-实验报告.docx', 'high', 'strongBody'],
+    ] as const) {
+      const proposal = byName.get(name)!
+      assert.equal(proposal.confidenceTier, tier, name)
+      const evidence = proposal.confidenceEvidence!
+      assert.equal(evidence.code, code, name)
+      for (const quote of evidence.excerpts) {
+        assert.equal(evidence.source, 'body')
+        assert.equal(evidence.snapshot.slice(quote.start, quote.end), quote.text, name)
+      }
+    }
+    const reportedResult = byName.get('三线摆法-实验报告.docx')!.confidenceEvidence!.excerpts.find(item => item.kindEvidence)!
+    assert.ok(reportedResult.start > 400)
+    assert.equal(byName.get('课件.zip')?.confidenceEvidence?.source, 'fileName')
+    assert.equal(byName.get('普通图片.jpg')?.confidenceEvidence?.source, 'fileType')
+    db.prepare('UPDATE proposals SET confidence_evidence = NULL WHERE id = ?').run(byName.get('冬令时段更新.md')!.id)
+    const legacy = service.listProposals(task.id).items.find(item => item.fileName === '冬令时段更新.md')!
+    assert.equal(legacy.confidenceEvidence?.code, 'legacy')
+    assert.deepEqual(legacy.confidenceEvidence?.excerpts, [])
+  })
+
   it('FR-06：正文缺少本类别线索时保留文件名结论，出现其他类别证据时按冲突复核', async () => {
     const root = join(dir, 'root')
     const names = [...PURPOSES.map(([, leaf]) => leaf), '实验报告', '合同', '技术文档', '课件', '作业', '笔记', '会议纪要']
@@ -368,7 +416,7 @@ describe('正文参与分类', () => {
     assert.ok(text)
     assert.equal(text.targetPath, join(root, '未归类', '未命名文件.txt'))
     assert.match(text.reason, /正文仅命中关键词「作业」.*复核/)
-    assert.equal(text.confidenceTier, 'medium')
+    assert.equal(text.confidenceTier, 'low')
     assert.ok(text.snippet.includes('路由配置'), '正文片段应写入建议，供预览核对')
 
     const pdf = proposals.find((item) => item.fileName === '随便.pdf')

@@ -21,12 +21,10 @@ export interface Classification {
   keywords: string[]
   snippet: string
   confidenceTier: ConfidenceTier
-  /** 新小类仍待复核时保留模型原始高档，供已确认类别的证据校验使用。 */
-  modelHighCandidate?: boolean
+  modelReason?: string | null
+  modelTrigger?: { kind: 'conflict' | 'template'; quote: string }
   /** 大类误填修正得到的目标，经过范围和排除项检查。 */
   modelReviewDirectory?: string
-  /** 小类证据不足时只降低最终建议的置信档，目录归纳继续使用原档位。 */
-  modelLeafReviewTier?: 'low'
   reason: string
 }
 
@@ -262,7 +260,7 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
       contentReview: { named, reason, conflict: false }, isAmbiguous: true,
       ambiguityReasons: ['weak-purpose'], matchedKeywords, matchedSubdirs,
       classification: { subdir: named, topic: named, keywords: [first.keyword], snippet,
-        confidenceTier: 'low', modelLeafReviewTier: 'low', reason },
+        confidenceTier: 'low', reason },
     }
   }
   const useStrongBody = isDocument && matchedSubdirs.length === 1 && terms.length >= 2

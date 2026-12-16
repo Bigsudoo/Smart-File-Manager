@@ -91,11 +91,29 @@ export interface Proposal {
   requiresRescan?: boolean
   attempted?: boolean
   confidenceTier: ConfidenceTier
+  confidenceEvidence?: ConfidenceEvidence
   keywords: string[]
   snippet: string
   reason: string
   topic: string | null
   conflictId: string | null
+}
+
+export interface ConfidenceExcerpt {
+  label: string
+  start: number
+  end: number
+  text: string
+  kindEvidence: boolean
+}
+
+export interface ConfidenceEvidence {
+  code: 'legacy' | 'strongBody' | 'limitedBody' | 'unsupported' | 'conflict' | 'unreadable' | 'template' | 'modelReview' | 'typeFallback' | 'targetInvalid'
+  source: 'body' | 'fileName' | 'fileType' | 'modelReason' | 'history'
+  snapshot: string
+  excerpts: ConfidenceExcerpt[]
+  ruleReason: string
+  modelReason: string | null
 }
 
 export interface ProposalCounts {

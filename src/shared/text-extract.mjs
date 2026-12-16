@@ -102,24 +102,34 @@ export function assessPdfText(text) {
   return { snippet: '', note: '抽查页面无可用文字层', needsOcr: true }
 }
 
-function spreadsheetText(entries, maxChars) {
+function spreadsheetText(entries, maxChars, preserveRows = false) {
   const workbook = entries.get('xl/workbook.xml')?.toString('utf8') ?? ''
   let text = [...workbook.matchAll(/<sheet\s[^>]*\bname="([^"]*)"/g)]
-    .slice(0, 3).map((match) => stripXml(match[1])).join(' ')
+    .slice(0, 3).map((match) => stripXml(match[1])).join(preserveRows ? '\n' : ' ')
   const strings = [...(entries.get('xl/sharedStrings.xml')?.toString('utf8') ?? '').matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)]
     .map((match) => stripXml(match[1]))
   const sheets = [...entries.keys()].filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/.test(name)).sort()
   for (const sheet of sheets.slice(0, 2)) {
     const xml = entries.get(sheet).toString('utf8')
-    for (const match of xml.matchAll(/<c(?=\s|>)([^>]*)>([\s\S]*?)<\/c>/g)) {
-      const value = match[2].match(/<v>([^<]*)<\/v>/)?.[1] ?? ''
-      const cell = /\bt="s"/.test(match[1]) && /^\d+$/.test(value) ? strings[Number(value)] ?? ''
-        : /\bt="inlineStr"/.test(match[1]) ? stripXml(match[2]) : ''
-      if (cell) text += ` ${cell}`
-      if (text.length >= maxChars) return normalize(text, maxChars)
+    let rows = preserveRows ? xml.matchAll(/<row(?=\s|>)[^>]*>([\s\S]*?)<\/row>/g) : [][Symbol.iterator]()
+    let row = rows.next()
+    if (row.done) {
+      rows = [[null, xml]][Symbol.iterator]()
+      row = rows.next()
+    }
+    for (; !row.done; row = rows.next()) {
+      if (preserveRows && text) text += '\n'
+      for (const match of row.value[1].matchAll(/<c(?=\s|>)([^>]*)>([\s\S]*?)<\/c>/g)) {
+        const value = match[2].match(/<v>([^<]*)<\/v>/)?.[1] ?? ''
+        const cell = /\bt="s"/.test(match[1]) && /^\d+$/.test(value) ? strings[Number(value)] ?? ''
+          : /\bt="inlineStr"/.test(match[1]) ? stripXml(match[2])
+          : preserveRows ? stripXml(value) : ''
+        if (cell) text += (preserveRows ? '\t' : ' ') + cell
+        if (text.length >= maxChars) return preserveRows ? text.slice(0, maxChars).trim() : normalize(text, maxChars)
+      }
     }
   }
-  return normalize(text, maxChars)
+  return preserveRows ? text.trim() : normalize(text, maxChars)
 }
 
 /**
@@ -141,14 +151,16 @@ export async function extractText(path, options = {}) {
         if (bytesRead === 0) break
         length += bytesRead
       }
-      return { text: normalize(buffer.subarray(0, length).toString('utf8'), maxChars), note: null }
+      const rawText = buffer.subarray(0, length).toString('utf8')
+      return { text: normalize(rawText, maxChars), note: null,
+        ...(options.withEvidence ? { evidenceText: rawText.trim().slice(0, 2400) } : {}) }
     } finally {
       await file.close()
     }
   }
 
   if (extension === 'docx') {
-    return sampleDocx(path, maxChars)
+    return sampleDocx(path, maxChars, options.withEvidence)
   }
 
   if (extension === 'pptx') {
@@ -165,7 +177,8 @@ export async function extractText(path, options = {}) {
     const entries = readZip(await readFile(path), (entry) =>
       entry === 'xl/workbook.xml' || entry === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(entry))
     const text = spreadsheetText(entries, maxChars)
-    return { text, note: text ? null : 'xlsx 中未提取到工作表文字' }
+    return { text, note: text ? null : 'xlsx 中未提取到工作表文字',
+      ...(options.withEvidence ? { evidenceText: spreadsheetText(entries, 2400, true) } : {}) }
   }
 
   if (extension === 'pdf') return { text: '', note: 'PDF 正文未解析（需由 PDF worker 处理）' }

@@ -54,7 +54,7 @@ export async function collectScanSnippets(
         return
       }
       const end = timing?.timeTextFile()
-      const result = await extractSnippet(path)
+      const result = await extractSnippet(path, true)
       end?.(Boolean(result.snippet.trim()))
       snippets.set(file.absPath, result)
     }))
