@@ -84,6 +84,7 @@ describe('契约一致性（OAS ↔ 路由 ↔ 通道）', () => {
     const text = await readFile(new URL('../api/oas.yaml', import.meta.url), 'utf8')
     const block = text.slice(text.indexOf('    SearchRequest:'), text.indexOf('    SearchItem:'))
     assert.match(block, /required: \[query, scope\]/)
+    assert.match(block, /history:[^]*?maxItems: 6\s+items:\s+type: string\s+minLength: 1\s+maxLength: 200/)
     assert.match(block, /strategy:\s+type: string\s+enum: \[keyword, localModel\]\s+default: keyword/)
   })
 

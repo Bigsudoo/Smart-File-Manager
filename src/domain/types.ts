@@ -351,6 +351,7 @@ export interface SearchScope {
 }
 
 export interface SearchInput {
+  history?: string[]
   query: string
   scope: SearchScope
   limit?: number

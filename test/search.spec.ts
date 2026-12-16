@@ -234,6 +234,23 @@ describe('智能查找（FR-13、BR-07、BR-08）', () => {
     return { local, requests }
   }
 
+  it('追问只向本机模型传递用户消息，检索工具返回真实路径并校验历史上限', async () => {
+    await touch(root, '演出安排.pdf')
+    await touch(root, '演出安排.md')
+    await touch(root, '其他.pdf')
+    await service.buildIndex({ roots: [root] })
+    const { local, requests } = withModel(JSON.stringify({ ...intent, keywords: ['演出安排'], relatedTerms: [], extension: 'pdf' }))
+    const history = ['帮我查找一份和演出安排有关的文件']
+    const query = '只要 PDF'
+    const result = await local.search({ ...options, history, query })
+    assert.deepEqual(result.items.map(item => item.path), [join(root, '演出安排.pdf')])
+    assert.ok(result.items[0]?.actions.includes('revealInFolder'))
+    const messages = requests[0]?.body.messages as Array<{ content: string }>
+    assert.deepEqual(JSON.parse(messages[1]!.content), { history, query })
+    await assert.rejects(local.search({ ...options, history: Array(7).fill(query), query }), { code: 'E_INVALID_ARGUMENT' })
+    assert.equal(requests.length, 1)
+  })
+
   it('用模型提取主题和同义词，本地排序并展示实际命中证据', async () => {
     await touch(root, 'README.md', '关于这个文档的文件格式')
     await touch(root, '编译原理第一讲.pdf')

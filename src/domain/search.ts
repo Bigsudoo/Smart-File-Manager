@@ -25,6 +25,10 @@ export async function searchFiles(
   const started = Date.now()
   const query = String(input.query ?? '').trim()
   if (!query) throw new DomainError('E_INVALID_ARGUMENT', '搜索词不能为空')
+  if (input.history !== undefined && (!Array.isArray(input.history) || input.history.length > 6 ||
+      input.history.some(turn => typeof turn !== 'string' || !turn.trim() || turn.length > 200))) {
+    throw new DomainError('E_INVALID_ARGUMENT', '最多提供六条历史提问，每条限 1 至 200 字')
+  }
   const limit = Math.min(Math.max(input.limit ?? 20, 1), 100)
   const rows = searchRows(db, input.scope)
   const hasRows = rows.any()

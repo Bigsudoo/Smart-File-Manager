@@ -2096,6 +2096,14 @@ components:
           type: string
           minLength: 1
           maxLength: 200
+        history:
+          description: 仅供本机模型理解追问的同范围历史用户消息，按时间升序排列，不含文件内容或检索结果
+          type: array
+          maxItems: 6
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
         scope:
           $ref: '#/components/schemas/SearchScope'
         limit:

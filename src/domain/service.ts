@@ -2457,7 +2457,7 @@ export class TaskService {
       if (!this.modelEnabled(config)) return
       const apiKey = this.effectiveApiKey(config)
       if (apiKey === null) return
-      return this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey }).analyzeSearch?.(query)
+      return this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey }).analyzeSearch?.(query, undefined, input.history)
     }, () => this.searchExclusions())
     if (revision !== this.dataRevision) throw new DomainError('E_TASK_STATE_INVALID', '数据已清除或排除项已变化，请重新查找')
     return result
