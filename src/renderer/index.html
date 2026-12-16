@@ -385,7 +385,7 @@
       #collision-tools { position:sticky; top:134px; z-index:3; background:var(--surface); padding:12px 0; border-bottom:1px solid var(--border); }
       #related-names summary { cursor:pointer; font-weight:600; padding:12px 0; }
       #related-names .path-line { overflow-wrap:anywhere; }
-      #related-names details { max-height:35vh; overflow:auto; margin-bottom:14px; }
+      #related-names details { margin-bottom:14px; }
       #conflict-list .row { margin-top:10px; }
       #conflict-list input[type=text] { flex:1; min-width:160px; }
       #conflict-list .path-line { overflow-wrap:anywhere; }
@@ -582,6 +582,7 @@
               </div>
               <div class="toolbar" id="review-tools"><strong>检查</strong>
                 <button id="review-names" class="btn btn-sm" hidden></button>
+                <button id="review-related" class="btn btn-sm" hidden></button>
                 <button id="review-conflicts" class="btn btn-sm btn-danger" hidden></button>
               </div>
               <div class="toolbar"><strong>整理</strong>

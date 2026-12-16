@@ -245,11 +245,13 @@ function renderReviews() {
   const names = nameSuggestions(state.proposals)
   const related = relatedNames(state.proposals, names)
   state.relatedNames = related
-  $('review-conflicts').hidden = (!collisions.length && !related.length) || state.taskStatus !== 'ready'
-  $('review-conflicts').textContent = '处理同名文件（' + collisions.length + ' 项冲突 · ' + related.length + ' 组同名）'
+  $('review-conflicts').hidden = !collisions.length || state.taskStatus !== 'ready'
+  $('review-conflicts').textContent = '处理目标冲突（' + collisions.length + '）'
+  $('review-related').hidden = !related.length || state.taskStatus !== 'ready'
+  $('review-related').textContent = '核对同名（' + related.length + ' 组）'
   $('review-names').hidden = !names.length || state.taskStatus !== 'ready'
   $('review-names').textContent = '批量采纳改名（' + names.length + '）'
-  $('review-tools').hidden = $('review-names').hidden && $('review-conflicts').hidden
+  $('review-tools').hidden = $('review-names').hidden && $('review-related').hidden && $('review-conflicts').hidden
   promptConflicts()
 }
 
@@ -259,10 +261,7 @@ function promptConflicts(force = false) {
   if (state.step !== 3 || $('stepbar').hidden || state.taskStatus !== 'ready' ||
       document.querySelector('dialog[open], .modal:not([hidden])')) return
   const rows = pendingCollisions()
-  const related = state.relatedNames ?? []
-  if (!rows.length && !related.length) return
-  if (!force && rows.every(row => state.notifiedConflicts.has(row.id)) &&
-      (!related.length || state.notifiedConflicts.has('related'))) return
+  if (!rows.length || (!force && rows.every(row => state.notifiedConflicts.has(row.id)))) return
   showPage('collisions')
   renderCollisions(rows)
 }
@@ -282,13 +281,15 @@ function renderCollisions(rows) {
   relatedHost.replaceChildren()
   const drafts = nameSuggestions(state.proposals)
   const stems = new Map(drafts.map(({ item, stem }) => [item.id, stem]))
-  const related = state.relatedNames ?? []
-  if (related.length) {
-    state.notifiedConflicts.add('related')
+  if (!rows.length) {
+    const related = state.relatedNames
+    $('collision-title').textContent = '核对同名文件'
+    $('page-title').textContent = '核对同名文件'
+    $('page-sub').textContent = '仅供对比，目标冲突在整理预览中单独处理'
     const details = el('details')
     details.open = true
     details.append(el('summary', '', '原名或建议名相同 · ' + related.length + ' 组（可选核对）'),
-      el('p', 'hint', '不同目录可保留同名文件。批量策略只应用于目标冲突，采纳改名后会重新检查。'))
+      el('p', 'hint', '不同目录可保留同名文件。采纳改名后会重新检查。'))
     for (const { labels, members } of related) {
       const card = el('div', 'list-card')
       const first = members[0]
@@ -306,6 +307,8 @@ function renderCollisions(rows) {
       details.append(card)
     }
     relatedHost.append(details)
+    back.onclick = () => showPage('organize')
+    return
   }
   const choices = []
   function update() {

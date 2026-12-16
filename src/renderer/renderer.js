@@ -596,6 +596,7 @@ function updatePreviewToolbar() {
   $('revert-recoverable').disabled = !canRevert
   $('refresh-preview').disabled = state.busy
   $('review-names').disabled = state.busy
+  $('review-related').disabled = state.busy
   $('review-conflicts').disabled = state.busy
 }
 
@@ -2486,6 +2487,10 @@ for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
 }
 
 $('folder-query').addEventListener('input', renderPreview)
+$('review-related').onclick = () => {
+  showPage('collisions')
+  renderCollisions([])
+}
 $('review-conflicts').onclick = () => promptConflicts(true)
 $('review-names').onclick = () => reviewNames()
 for (const button of document.querySelectorAll('[data-close]')) {
@@ -2494,8 +2499,8 @@ for (const button of document.querySelectorAll('[data-close]')) {
 document.body.append($('name-dialog'))
 $('name-dialog').addEventListener('close', () => {
   if (!$('conflict-list').closest('.page').hidden) {
-    showPage('organize')
-    if (!$('review-conflicts').hidden) promptConflicts(true)
+    if ($('review-related').hidden) showPage('organize')
+    else renderCollisions([])
   } else promptConflicts()
 })
 $('refresh-preview').addEventListener('click', () => {
