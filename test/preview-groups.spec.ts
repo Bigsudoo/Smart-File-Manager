@@ -35,6 +35,27 @@ test('FR-10：不同目录下同名分类独立计数，分类包含子目录的
 const collect = runInNewContext(`${groupingScript}\ncollectPreviewGroups`) as
   (proposals: Proposal[], roots: string[]) => Map<string, Group>
 
+test('FR-07：筛选计数随分类、子目录和搜索变化，需复核与状态可重叠', () => {
+  const { previewFolderItems, matchesPreviewFilter } = runInNewContext(
+    groupingScript + '\n({ previewFolderItems, matchesPreviewFilter })')
+  const files = [
+    { targetPath: 'D:/甲/文档/a.txt', status: 'confirmed', confidenceTier: 'high' },
+    { targetPath: 'D:/甲/文档/课程/b.txt', status: 'pending', confidenceTier: 'low' },
+    { targetPath: 'D:/甲/图片/c.png', status: 'conflict', confidenceTier: 'high' },
+  ].map(item => ({ ...item, topic: '资料' }))
+  const [docs, images] = collect(files, ['D:/甲']).values()
+  function counts(folder?: Group, ranked = files) {
+    const items = previewFolderItems(folder, ranked, ranked !== files)
+    return ['pending', 'confirmed', 'conflict', 'review'].map(filter =>
+      items.filter((item: Proposal) => matchesPreviewFilter(item, filter)).length)
+  }
+  assert.deepEqual(counts(), [1, 1, 1, 1])
+  assert.deepEqual(counts(docs), [1, 1, 0, 1])
+  assert.deepEqual(counts(docs!.children.values().next().value), [1, 0, 0, 1])
+  assert.deepEqual(counts(images), [0, 0, 1, 0])
+  assert.deepEqual(counts(docs, files.slice(2)), [0, 0, 0, 0])
+})
+
 test('FR-07：不同来源的同名分类按目录保持独立', () => {
   const roots = ['D:/甲', 'D:/乙']
   const files = roots.map((root) => ({ topic: '教学', targetPath: root + '/教学/教案/课程.txt', status: 'pending' }))

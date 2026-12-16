@@ -963,34 +963,15 @@ function renderPreview() {
   $('preview-summary').append(state.previewScopeRoots.length > 1
     ? '。每个目录确认或排除完即可执行，其余目录保留进度。'
     : '。未归类项可改目标，或确认后移入「未归类」。')
-  $('count-pending').textContent = String(counts.pending)
-  $('count-confirmed').textContent = String(counts.confirmed)
-  $('count-conflict').textContent = String(counts.conflict)
-  $('count-review').textContent = String(counts.needReview)
-
   const filter = state.filter ?? 'all'
   for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
     chip.classList.toggle('active', (chip.dataset.filter ?? 'all') === filter)
   }
   const scoped = sourceItems()
-  if (state.previewScopeRoots.length > 1) {
-    for (const status of ['pending', 'confirmed', 'conflict']) {
-      $('count-' + status).textContent = String(scoped.filter((item) => item.status === status).length)
-    }
-    $('count-review').textContent = String(scoped.filter((item) => item.confidenceTier === 'low').length)
-  }
   const terms = searchTerms($('folder-query').value)
   state.folderTerms = terms
-  const visible = rankedFiles(scoped, terms).filter((proposal) => {
-    if (filter === 'all') return true
-    if (filter === 'review') return proposal.confidenceTier === 'low'
-    return proposal.status === filter
-  })
-  if (filter !== 'all') {
-    const label = { pending: '待确认', confirmed: '已确认', conflict: '冲突', review: '需复核' }[filter] ?? filter
-    $('preview-summary').textContent += ` · 筛选：${label} ${visible.length} 条`
-  }
-
+  const ranked = rankedFiles(scoped, terms)
+  const visible = ranked.filter(item => matchesPreviewFilter(item, filter))
   const groups = collectPreviewGroups(visible, state.previewScopeRoots)
   // 状态筛选后保留空分类，避免批量操作范围意外扩大到全部文件。
   const categories = filter === 'all' && !terms.length ? groups : collectPreviewGroups(scoped, state.previewScopeRoots)
@@ -998,26 +979,28 @@ function renderPreview() {
   renderLocation(categories)
   state.categoryTree = categories.get(state.category)
   let active = groups.get(state.category)
-  for (const key of state.folderTrail) active = active?.children.get(key)
+  let folder = state.categoryTree
+  for (const key of state.folderTrail) {
+    folder = folder.children.get(key)
+    active = active?.children.get(key)
+  }
+  // 在应用状态筛选前统计当前目录，保留其他筛选项的数量。
+  const items = previewFolderItems(folder, ranked, terms.length > 0)
+  for (const status of ['pending', 'confirmed', 'conflict', 'review']) {
+    $('count-' + status).textContent = String(items.filter(item => matchesPreviewFilter(item, status)).length)
+  }
+  state.visibleItems = folder ? items.filter(item => matchesPreviewFilter(item, filter)) : visible
+  if (filter !== 'all') {
+    const label = { pending: '待确认', confirmed: '已确认', conflict: '冲突', review: '需复核' }[filter] ?? filter
+    $('preview-summary').textContent += ` · 筛选：${label} ${state.visibleItems.length} 条`
+  }
   renderCategories(categories, groups, visible.length)
   const host = $('preview-groups')
   host.replaceChildren()
   const nested = !terms.length && Boolean(active?.children.size)
   $('collapse-preview-groups').hidden = !nested
   $('expand-preview-groups').hidden = !nested
-  state.visibleItems = state.category ? [] : visible
-  if (active) {
-    function collectItems(group) {
-      state.visibleItems.push(...group.items)
-      group.children.forEach(collectItems)
-    }
-    collectItems(active)
-  }
   const rows = document.createDocumentFragment()
-  if (terms.length && active) {
-    const included = new Set(state.visibleItems)
-    state.visibleItems = visible.filter(item => included.has(item))
-  }
   const files = terms.length ? state.visibleItems : active?.items ?? state.visibleItems
   const more = el('button', 'btn btn-sm')
   let shown = 0

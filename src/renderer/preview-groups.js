@@ -52,3 +52,21 @@ function collectPreviewGroups(proposals, scopeRoots) {
 
   return groups
 }
+
+function previewFolderItems(folder, ranked, searching) {
+  if (!folder) return ranked
+  const items = []
+  function collect(group) {
+    items.push(...group.items)
+    group.children.forEach(collect)
+  }
+  collect(folder)
+  if (!searching) return items
+  const included = new Set(items)
+  return ranked.filter(item => included.has(item))
+}
+
+function matchesPreviewFilter(item, filter) {
+  if (filter === 'review') return item.confidenceTier === 'low'
+  return filter === 'all' || item.status === filter
+}
