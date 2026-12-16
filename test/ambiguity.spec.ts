@@ -199,7 +199,8 @@ describe('歧义闸门：只送歧义子集', () => {
     ] as const) {
       const proposal = proposalOf(service, taskId, name)
       assert.ok(dirname(proposal.targetPath).endsWith(target))
-      assert.equal(proposal.confidenceTier, 'medium')
+      assert.equal(proposal.confidenceTier, 'high')
+      assert.equal(proposal.confidenceEvidence?.code, 'nameAndBody')
       assert.ok(proposal.snippet.length > 0)
       assert.doesNotMatch(proposal.reason, /跳过正文提取/)
     }
@@ -224,17 +225,23 @@ describe('歧义闸门：只送歧义子集', () => {
 
   it('裸模型 low 和模型理由均不能覆盖可核验的正文定档', async () => {
     const name = '实验样本整理.txt'
-    const text = '实验材料。' + '阅读说明。'.repeat(90) +
+    const named = '第一轮实验报告.txt'
+    const body = '阅读说明。'.repeat(90) +
       '\n实验步骤：使用量具记录四组读数。\n实验结果：测得 3.2 kg。'
-    await touch(scanRoot, name, text)
+    await touch(scanRoot, name, '实验材料。' + body)
+    await touch(scanRoot, named, body)
     const rec = recorder(files => files.map(({ fileName }) => ({
       fileName, subdir: '实验报告', topic: '实验报告', keywords: ['不存在的实验结果'],
       confidenceTier: 'low', reason: '建议复核，没有给出原文',
     })))
     const service = await newService(rec.factory)
-    const item = proposalOf(service, await scanNewTask(service), name)
+    const task = await scanNewTask(service)
+    const item = proposalOf(service, task, named)
     assert.ok(rec.calls.flat().some(file => file.fileName === name))
+    assert.ok(rec.calls.flat().some(file => file.fileName === named))
     assert.equal(item.confidenceTier, 'high')
+    assert.equal(item.confidenceEvidence?.fileNameClue, '实验')
+    assert.equal(proposalOf(service, task, name).confidenceTier, 'medium')
     assert.equal(item.confidenceEvidence?.modelReason, '建议复核，没有给出原文')
     assert.equal(item.confidenceEvidence?.excerpts.length, 2)
     assert.ok(item.confidenceEvidence?.excerpts.every(excerpt =>

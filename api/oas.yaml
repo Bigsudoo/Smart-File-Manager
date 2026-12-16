@@ -1319,13 +1319,16 @@ components:
       properties:
         code:
           type: string
-          enum: [legacy, strongBody, limitedBody, unsupported, conflict, unreadable, template, modelReview, typeFallback, targetInvalid]
+          enum: [legacy, strongBody, nameAndBody, limitedBody, unsupported, conflict, unreadable, template, modelReview, typeFallback, targetInvalid]
         source:
           type: string
           enum: [body, fileName, fileType, modelReason, history]
         snapshot:
           type: string
           description: 可定位引文的本地抽取快照，保留有界的段落或表格边界，不进入日志或导出
+        fileNameClue:
+          type: string
+          description: 与正文分别支持同一小类的文件名命中词，不计作正文引文
         excerpts:
           type: array
           items:

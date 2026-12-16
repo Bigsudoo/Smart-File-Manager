@@ -1,4 +1,6 @@
 import { titlePurposes } from './category-catalog.ts'
+import { LEAF_TOPICS } from './category-topics.ts'
+import { CLASSIFICATION_SUBDIRS, UNCLASSIFIED_GROUP } from './classify.ts'
 import type { ConfidenceEvidence, ConfidenceExcerpt, ConfidenceTier } from './types.ts'
 
 type Pattern = readonly [label: string, expression: RegExp, kindEvidence?: boolean]
@@ -36,6 +38,7 @@ const patterns: Record<string, readonly Pattern[]> = {
     ['节目安排', /(?:主持人[^。；\r\n]{0,14}节目单|演出顺序|出场顺序)/u],
   ],
   求职材料: [
+    ['明确的求职岗位', /求职意向[ \t：:]+(?:应聘|求职岗位为|意向岗位为)[^\r\n_＿。；]{2,32}/u, true],
     ['教育经历栏目', /教育经历(?=\s|[、，：:])/u],
     ['工作经历栏目', /(?:工作经历|实习经历)(?=\s|[、，：:])/u],
     ['求职岗位或意向', /求职意向(?=\s|[、，：:]|$)/u, true],
@@ -56,7 +59,7 @@ const specificPatterns: Record<string, Pattern> = {
   票据: ['票据字段', /发票号码|开票日期|价税合计|纳税人识别号/u],
 }
 
-const experimentTemplate = /(?:请填写|此处填写|待填写|填写示例|\[\s*待填\s*\]|实验结果[：: \t]*[_＿]{2,}|代入数据.{0,10}计算结果|数据处理与计算部分)/u
+const experimentTemplate = /(?:请填写|此处填写|待填写|填写示例|\[\s*待填\s*\]|实验结果[：: \t]*[_＿]{2,}|实验结果[：:][ \t]*(?=\r?\n|$)|代入数据.{0,10}计算结果|数据处理与计算部分)/u
 
 function matchExcerpt(snapshot: string, [label, expression, kindEvidence = false]: Pattern): ConfidenceExcerpt | undefined {
   const match = expression.exec(snapshot)
@@ -71,6 +74,28 @@ function usefulMatches(snapshot: string, leaf: string): ConfidenceExcerpt[] {
     if (excerpt && matches.every(other => excerpt.start >= other.end || excerpt.end <= other.start)) matches.push(excerpt)
   }
   return matches
+}
+
+/** 沿工作表的列位置核对真实成绩，只引用数值，避免把其他列的信息带入引文。 */
+function filledScore(snapshot: string): ConfidenceExcerpt | undefined {
+  let gradeColumn = -1
+  const rows = snapshot.matchAll(/[^\r\n]+/gu)
+  for (const row of rows) {
+    let offset = row.index
+    const cells = row[0].split('\t').map(text => {
+      const cell = { text: text.trim(), start: offset + text.length - text.trimStart().length }
+      offset += text.length + 1
+      return cell
+    })
+    if (gradeColumn < 0) {
+      gradeColumn = cells.findIndex(cell => /^(?:总评成绩|期末成绩)$/u.test(cell.text))
+      continue
+    }
+    const grade = cells[gradeColumn]
+    if (!grade || !/^\d{1,3}(?:\.\d+)?$/u.test(grade.text) || Number(grade.text) > 100 ||
+      cells.filter(cell => cell.text).length < 2) continue
+    return { label: '成绩栏已实填', start: grade.start, end: grade.start + grade.text.length, text: grade.text, kindEvidence: true }
+  }
 }
 
 export function uniqueBodyPurpose(snapshot: string): string | undefined {
@@ -89,6 +114,7 @@ export function assessBodyConfidence(input: {
   modelReason?: string | null
   trigger?: { kind: 'conflict' | 'template'; quote: string }
   fromModel?: boolean
+  titleMatch?: { leaf: string; clue: string }
 }): { tier: ConfidenceTier; evidence: ConfidenceEvidence } {
   const { leaf, snapshot, fileType, modelReason = null, trigger } = input
   const result = (tier: ConfidenceTier, code: ConfidenceEvidence['code'], source: ConfidenceEvidence['source'],
@@ -108,6 +134,8 @@ export function assessBodyConfidence(input: {
     return result('low', 'conflict', 'body', `正文用途指向「${conflicting[0]}」，与候选冲突`, conflicting[1])
   }
   const matches = observed.get(leaf) ?? []
+  const score = leaf === '成绩单' ? filledScore(snapshot) : undefined
+  if (score) matches.push(score)
   const experimental = leaf === '实验报告' ||
     (leaf === '未归类' && /实验(?:过程|步骤|数据|结果)|测量不确定度/u.test(snapshot))
   if (experimental && !matches.some(match => match.kindEvidence)) {
@@ -122,24 +150,36 @@ export function assessBodyConfidence(input: {
       { label: '模型提示的占位引文', start, end: start + trigger.quote.length, text: trigger.quote, kindEvidence: false },
     ])
   }
-  if (matches.length >= 2 && matches.some(match => match.kindEvidence)) {
-    return result('high', 'strongBody', 'body', '正文至少两组独立用途线索，含文种判据', matches)
+  function fromBody(excerpts: ConfidenceExcerpt[], reason: string, independentlySupports: boolean) {
+    const title = input.titleMatch
+    if (independentlySupports && title?.leaf === leaf && leaf !== UNCLASSIFIED_GROUP &&
+      (CLASSIFICATION_SUBDIRS.has(leaf) || LEAF_TOPICS.has(leaf))) {
+      const high = result('high', 'nameAndBody', 'body', '文件名与正文分别支持同一白名单小类', excerpts)
+      high.evidence.fileNameClue = title.clue
+      return high
+    }
+    return result('medium', 'limitedBody', 'body', reason, excerpts)
   }
-  if (matches.length) return result('medium', 'limitedBody', 'body', '正文支持用途，未达到充分证据条件', matches)
+  if (matches.length) {
+    const independent = leaf === '成绩单' ? Boolean(score)
+      : leaf === '求职材料' ? matches.some(match => match.label === '明确的求职岗位')
+      : matches.some(match => match.text !== input.titleMatch?.clue)
+    return fromBody(matches, '正文有用途线索，未满足文件名与正文相互印证的条件', independent)
+  }
   const special = specificPatterns[leaf] && matchExcerpt(snapshot, specificPatterns[leaf])
-  if (special) return result('medium', 'limitedBody', 'body', '正文有一组具体用途线索', [special])
+  if (special) return fromBody([special], '正文有一组具体用途线索', special.text !== input.titleMatch?.clue)
 
   // 适用于新小类的明确用途声明，限定完整边界。
   for (const match of snapshot.matchAll(/(?:本文档|本文件|本次文件)(?:用于|为)[ \t]*([^，。；\r\n]{2,24})(?=[，。；\r\n]|$)/gu)) {
     if (match[1]!.trim() !== leaf || leaf === '未归类') continue
-    return result('medium', 'limitedBody', 'body', '正文明确声明文档用途', [
+    return fromBody([
       { label: '正文用途声明', start: match.index, end: match.index + match[0].length, text: match[0], kindEvidence: false },
-    ])
+    ], '正文明确声明文档用途', true)
   }
   // 未配置高档判据的类别只接受正文明确写出的文种，泛主题词不能升档。
   for (const match of snapshot.matchAll(/(?:^|[\n。；])\s*(?:#{1,6}\s*)?([^\n：:。；]{2,28})(?=[:：\n]|$)/gu)) {
     const title = match[1]!.trim()
-    if (title !== leaf && titlePurposes(title).get(leaf) !== title.toLowerCase()) continue
+    if (leaf === UNCLASSIFIED_GROUP || (title !== leaf && titlePurposes(title).get(leaf) !== title.toLowerCase())) continue
     const start = match.index + match[0].indexOf(title)
     return result('medium', 'limitedBody', 'body', '正文标题明确标明用途，缺少额外文种证据', [
       { label: '正文用途标题', start, end: start + title.length, text: title, kindEvidence: false },

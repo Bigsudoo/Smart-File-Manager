@@ -108,9 +108,10 @@ export interface ConfidenceExcerpt {
 }
 
 export interface ConfidenceEvidence {
-  code: 'legacy' | 'strongBody' | 'limitedBody' | 'unsupported' | 'conflict' | 'unreadable' | 'template' | 'modelReview' | 'typeFallback' | 'targetInvalid'
+  code: 'legacy' | 'strongBody' | 'nameAndBody' | 'limitedBody' | 'unsupported' | 'conflict' | 'unreadable' | 'template' | 'modelReview' | 'typeFallback' | 'targetInvalid'
   source: 'body' | 'fileName' | 'fileType' | 'modelReason' | 'history'
   snapshot: string
+  fileNameClue?: string
   excerpts: ConfidenceExcerpt[]
   ruleReason: string
   modelReason: string | null

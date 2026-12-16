@@ -748,10 +748,14 @@ export class TaskService {
       const snapshot = parsed?.evidenceText ?? parsed?.snippet ?? ''
       const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(canonicalLeaf(candidate.subdir))
       const fromModel = Boolean(modelMap?.has(file.absPath))
-      const evidenceInput = { leaf: broadLeaf ? UNCLASSIFIED_GROUP : leaf, snapshot, fileType: file.fileType,
+      const named = analyzeRuleMatches(file)
+      const titleLeaf = canonicalLeaf(named.classification.subdir)
+      const clue = named.classification.keywords[0]
+      const titleMatch = named.matchedSubdirs.length === 1 && titleLeaf !== UNCLASSIFIED_GROUP && clue &&
+        (clue !== 'ppt' || /ppt/iu.test(parse(file.absPath).name)) ? { leaf: titleLeaf, clue } : undefined
+      const evidenceInput = { leaf: broadLeaf ? UNCLASSIFIED_GROUP : leaf, snapshot, fileType: file.fileType, titleMatch,
         fromModel,
         modelReason: classification.modelReason, trigger: classification.modelTrigger }
-      const titleLeaf = fromModel || leaf === UNCLASSIFIED_GROUP ? analyzeRuleMatches(file).classification.subdir : leaf
       const original = titleLeaf !== leaf && titleLeaf !== UNCLASSIFIED_GROUP
         ? assessBodyConfidence({ ...evidenceInput, leaf: titleLeaf }) : null
       const assessment = original?.evidence.code === 'conflict' ? original : assessBodyConfidence(evidenceInput)

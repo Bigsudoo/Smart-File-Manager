@@ -49,6 +49,18 @@ describe('文件名与模型理由的小类证据（FR-06）', () => {
 })
 
 describe('歧义判定：analyzeRuleMatches', () => {
+  it('D-01：一组正文证据即可与文件名相互印证，重复标题、空表头和新小类均不能升档', () => {
+    const classify = (leaf: string, snapshot: string, clue?: string) => assessBodyConfidence({
+      leaf, snapshot, fileType: 'document', titleMatch: clue ? { leaf, clue } : undefined,
+    })
+    assert.equal(classify('采购订单', '供应商：甲辰公司', '采购订单').tier, 'high')
+    assert.equal(classify('采购订单', '供应商：甲辰公司').tier, 'medium')
+    assert.equal(classify('采购订单', '采购订单', '采购订单').tier, 'medium')
+    assert.equal(classify('成绩单', '成绩单\n学号\t姓名\t总评成绩\t成绩状态', '成绩单').tier, 'medium')
+    assert.equal(classify('成绩单', '成绩单\n学号\t姓名\t总评成绩\t成绩状态\nS03\t某同学\t74.0\t通过', '成绩单').tier, 'high')
+    assert.equal(classify('设备安装表', '本文件为设备安装表。', '设备安装表').tier, 'medium')
+  })
+
   it('D-01：模型理由与无法核验的原文触发不参与正文定档', () => {
     const snapshot = '机房安装记录。请填写设备编号。'
     const input = { leaf: '设备安装表', snapshot, fileType: 'document', fromModel: true,

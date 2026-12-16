@@ -270,16 +270,17 @@ describe('正文参与分类', () => {
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const byName = new Map(service.listProposals(task.id).items.map(item => [item.fileName, item]))
     for (const [name, tier, code] of [
-      ['冬令时段更新.md', 'high', 'strongBody'], ['项目计划.md', 'low', 'unsupported'],
-      ['采购订单.txt', 'high', 'strongBody'], ['采购订单-单组.txt', 'medium', 'limitedBody'],
+      ['冬令时段更新.md', 'high', 'nameAndBody'], ['项目计划.md', 'low', 'unsupported'],
+      ['采购订单.txt', 'high', 'nameAndBody'], ['采购订单-单组.txt', 'high', 'nameAndBody'],
       ['无法读取.pdf', 'low', 'unreadable'], ['普通图片.jpg', 'medium', 'typeFallback'],
       ['课件.zip', 'low', 'unsupported'], ['三线摆法-实验报告模板.docx', 'low', 'template'],
-      ['三线摆法-实验报告.docx', 'high', 'strongBody'],
+      ['三线摆法-实验报告.docx', 'high', 'nameAndBody'],
     ] as const) {
       const proposal = byName.get(name)!
       assert.equal(proposal.confidenceTier, tier, name)
       const evidence = proposal.confidenceEvidence!
       assert.equal(evidence.code, code, name)
+      if (tier === 'high') assert.ok(evidence.fileNameClue && name.includes(evidence.fileNameClue))
       for (const quote of evidence.excerpts) {
         assert.equal(evidence.source, 'body')
         assert.equal(evidence.snapshot.slice(quote.start, quote.end), quote.text, name)

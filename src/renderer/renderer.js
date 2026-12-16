@@ -640,6 +640,7 @@ function openDrawer(proposal, row) {
     const excerpts = evidence.excerpts.filter(item => evidence.snapshot.slice(item.start, item.end) === item.text)
     addKv('原文引文', excerpts.length ? excerpts.map(item => `${item.label} · 「${item.text}」`).join('\n') : '无可核验引文')
     addKv('证据来源', sources[evidence.source] ?? '未核验')
+    if (evidence.fileNameClue) addKv('文件名线索', evidence.fileNameClue)
     addKv('定档原因', evidence.ruleReason)
     if (evidence.modelReason) addKv('模型理由', evidence.modelReason)
     addKv('目录建议说明', proposal.reason || '（无）')

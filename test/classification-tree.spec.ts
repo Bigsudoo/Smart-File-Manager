@@ -286,7 +286,7 @@ describe('扫描复用已确认叶子', () => {
 describe('已确认目录的高档判定（D-01）', () => {
   const content = '本论文发表于《实验科学》。DOI 10.1000/abc。'
 
-  it('两组正文文种证据给 high，复用目录后档位相同', async () => {
+  it('只有正文只有中档，复用目录仍按文件名和正文是否一致定档', async () => {
     const service = new TaskService(db, fakePolicy())
     await touch(scanRoot, '初稿.md', content)
     const first = await service.createTask({ rangeRoots: [scanRoot] })
@@ -294,22 +294,24 @@ describe('已确认目录的高档判定（D-01）', () => {
     const initial = service.listProposals(first.id).items
     assert.equal(initial.length, 1)
     assert.equal(initial[0]?.targetPath, join(scanRoot, '学术科研', '文献', '初稿.md'))
-    // 期刊出版信息和 DOI 各自构成一组文种证据
-    assert.equal(initial[0]?.confidenceTier, 'high')
+    assert.equal(initial[0]?.confidenceTier, 'medium')
     assert.equal(service.patchProposals(first.id, [{ op: 'confirm', proposalIds: [initial[0]!.id] }]).applied, 1)
     assert.equal((await service.execute(first.id)).counts.success, 1)
 
     await touch(scanRoot, '续稿.md', content)
+    await touch(scanRoot, '续稿文献.md', content)
     const second = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, second.id)).status, 'completed')
     const followup = service.listProposals(second.id).items.find(({ fileName }) => fileName === '续稿.md')
     assert.equal(followup?.targetPath, join(scanRoot, '学术科研', '文献', '续稿.md'))
-    assert.equal(followup?.confidenceTier, 'high')
+    assert.equal(followup?.confidenceTier, 'medium')
     assert.match(followup?.reason ?? '', /复用本目录已确认的用途/)
-    assert.equal(followup?.confidenceEvidence?.code, 'strongBody')
+    const named = service.listProposals(second.id).items.find(({ fileName }) => fileName === '续稿文献.md')
+    assert.equal(named?.confidenceTier, 'high')
+    assert.equal(named?.confidenceEvidence?.code, 'nameAndBody')
   })
 
-  it('模型不可用时仍按两组正文文种证据定高档', async () => {
+  it('模型不可用仍按文件名与正文分别支持定高档', async () => {
     const service = new TaskService(db, fakePolicy(), undefined, undefined, undefined, () => ({
       async test() { return { ok: true, latencyMs: 1, error: null } },
       async listModels() { return ['fake-model'] },
@@ -317,13 +319,13 @@ describe('已确认目录的高档判定（D-01）', () => {
       async groupCategories() { return [] },
     }))
     service.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'fake-model' })
-    await touch(scanRoot, '文献草稿.md', content)
+    await touch(scanRoot, '草稿文献.md', content)
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const [proposal] = service.listProposals(task.id).items
-    assert.equal(proposal?.targetPath, join(scanRoot, '学术科研', '文献', '文献草稿.md'))
+    assert.equal(proposal?.targetPath, join(scanRoot, '学术科研', '文献', '草稿文献.md'))
     assert.equal(proposal?.confidenceTier, 'high')
-    assert.equal(proposal?.confidenceEvidence?.code, 'strongBody')
+    assert.equal(proposal?.confidenceEvidence?.code, 'nameAndBody')
   })
 })
 
@@ -364,14 +366,14 @@ describe('按用户指定学习大类（FR-06、BR-04、BR-06）', () => {
     return proposal
   }
 
-  it('两次手工指定优先于三次自动历史和固定映射，给中档和专属理由', async () => {
+  it('两次手工指定优先于三次自动历史和固定映射，档位仍按文件名和正文决定', async () => {
     await executeChosen(3, 'automatic')
     await executeChosen(1)
     await executeChosen(1)
     const proposal = await followup()
     assert.equal(dominantTopicFor(db, proposal.taskId, scanRoot, '会议纪要'), '文书档案')
     assert.equal(proposal.targetPath, join(scanRoot, '学术科研', '会议纪要', newName))
-    assert.equal(proposal.confidenceTier, 'medium')
+    assert.equal(proposal.confidenceTier, 'high')
     assert.match(proposal.reason, learnedReason)
   })
 
