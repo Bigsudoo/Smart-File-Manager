@@ -13,6 +13,7 @@ import { isDomainError, type ErrorCode } from './errors.ts'
 import type { FileOps } from './file-ops.ts'
 import { isOurTempFile } from './file-ops.ts'
 import type { Journal, JournalRow } from './journal.ts'
+import { foldPath } from './paths.ts'
 
 export type RecoveryKind = 'completed' | 'rolledBack' | 'kept' | 'unknown'
 
@@ -57,11 +58,11 @@ export class RecoveryService {
   async run(): Promise<RecoveryResult> {
     const pending = this.journal.listPending()
     const actions: RecoveryAction[] = []
-    const anomalies = await this.collectAnomalies()
 
     for (const item of pending) {
       actions.push(await this.judge(item))
     }
+    const anomalies = await this.collectAnomalies()
 
     return {
       scanned: pending.length,
@@ -78,7 +79,7 @@ export class RecoveryService {
     const from = await this.ops.statFile(item.fromPath)
     const to = await this.ops.statFile(item.toPath)
     const tmp = item.tmpPath ? await this.ops.statFile(item.tmpPath) : null
-    const targetHash = to ? await this.ops.hashFile(item.toPath) : null
+    const targetHash = to ? await this.ops.hashFile(item.toPath).catch(() => null) : null
     const expected = item.contentHash
 
     if (item.mode === 'rename') {
@@ -104,6 +105,13 @@ export class RecoveryService {
         if (!isOurTempFile(item.tmpPath!)) {
           return await this.markUnknown(item, '临时文件名不属于本应用，拒绝删除')
         }
+        // 临时副本可能已是原内容的唯一副本，清理前先确认原版仍在。
+        const sourceHash = await this.ops.hashFile(item.fromPath).catch(() => null)
+        const current = await this.ops.statFile(item.fromPath)
+        if (!expected || sourceHash !== expected || !current ||
+            current.size !== from.size || current.mtimeMs !== from.mtimeMs) {
+          return await this.markUnknown(item, '源文件已变化或无法核对，保留临时副本待人工复核')
+        }
         try {
           await this.ops.unlink(item.tmpPath!)
           return await this.rollback(item, '复制未完成，已清理临时文件，源保持不变')
@@ -118,7 +126,7 @@ export class RecoveryService {
         return await this.complete(item, '目标已完整、源已不在，补记完成')
       }
       if (!from && !to && tmp && expected !== null && item.tmpPath) {
-        const tmpHash = await this.ops.hashFile(item.tmpPath)
+        const tmpHash = await this.ops.hashFile(item.tmpPath).catch(() => null)
         if (tmpHash !== expected) {
           return await this.markUnknown(item, '临时文件哈希与预期不一致')
         }
@@ -136,8 +144,10 @@ export class RecoveryService {
     // applied（跨卷）：目标完整但可能还没删源
     if (to && expected !== null && targetHash === expected) {
       if (from) {
-        if (!isOurTempFile(item.tmpPath ?? '')) {
-          // tmpPath 为空说明不是本次事务的临时文件，仅删源即可；删源前必须确认目标哈希一致。
+        const sourceHash = await this.ops.hashFile(item.fromPath).catch(() => null)
+        const sourceNow = await this.ops.statFile(item.fromPath)
+        if (sourceHash !== expected || !sourceNow || sourceNow.size !== from.size || sourceNow.mtimeMs !== from.mtimeMs) {
+          return await this.markUnknown(item, '源文件已变化或无法核对，保留源与目标待人工复核')
         }
         try {
           await this.ops.unlink(item.fromPath)
@@ -216,9 +226,16 @@ export class RecoveryService {
 
   /** 已 committed 但物理层不符：只报告，不改写终态（DC-07 的可观测要求）。 */
   private async collectAnomalies(): Promise<RecoveryAnomaly[]> {
-    const rows = this.journal.listCommitted()
+    const rows = this.journal.listCommitted().reverse()
+    const onward = new Set<string>()
     const anomalies: RecoveryAnomaly[] = []
     for (const row of rows) {
+      // 后续已提交的移动或撤销有明确的相同内容凭据，只巡检链条末端。
+      if (row.contentHash) {
+        const superseded = onward.has(JSON.stringify([foldPath(row.toPath), row.contentHash]))
+        onward.add(JSON.stringify([foldPath(row.fromPath), row.contentHash]))
+        if (superseded) continue
+      }
       const from = await this.ops.statFile(row.fromPath)
       const to = await this.ops.statFile(row.toPath)
       if (from || !to) {
@@ -231,13 +248,13 @@ export class RecoveryService {
         continue
       }
       if (row.contentHash) {
-        const hash = await this.ops.hashFile(row.toPath)
+        const hash = await this.ops.hashFile(row.toPath).catch(() => null)
         if (hash !== row.contentHash) {
           anomalies.push({
             executionItemId: row.executionItemId,
             fromPath: row.fromPath,
             toPath: row.toPath,
-            reason: '记录为已完成，但目标哈希与日志不一致',
+            reason: hash === null ? '记录为已完成，但无法复核目标内容' : '记录为已完成，但目标哈希与日志不一致',
           })
         }
       }

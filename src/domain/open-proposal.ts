@@ -5,7 +5,7 @@ import type { Database } from './db.ts'
 import { DomainError } from './errors.ts'
 import { assertWritableTarget, foldPath } from './paths.ts'
 import type { ProtectedPolicy } from './policy.ts'
-import type { Task } from './types.ts'
+import type { Exclusions, Task } from './types.ts'
 
 const OPENABLE_TYPES = new Set([
   '.pdf', '.txt', '.md', '.rtf', '.csv', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
@@ -35,10 +35,21 @@ export async function resolveProposalOpenPath(db: Database, task: Task, proposal
     throw new DomainError('E_INVALID_ARGUMENT', '无法确认原冲突文件，请重新扫描')
   }
   const target = existing?.original_target_path ?? row.moved ?? row.source
-  const scopes = task.rangeRoots.map(({ path }) => path)
-  assertWritableTarget(target, scopes, task.exclusions, policy)
-  if (!OPENABLE_TYPES.has(extname(target).toLowerCase())) {
-    throw new DomainError('E_FEATURE_DISABLED', '分类预览支持打开普通文档、图片、媒体和压缩包')
+  return resolveOpenDocument(target, task.rangeRoots.map(({ path }) => path), task.exclusions, policy, true, existing)
+}
+
+export function canOpenDocument(path: string): boolean {
+  return OPENABLE_TYPES.has(extname(path).toLowerCase())
+}
+
+export async function resolveOpenDocument(
+  target: string, scopes: string[], exclusions: Exclusions, policy: ProtectedPolicy,
+  requireOpenable = true, existing?: { existing_size: number; existing_mtime_ms: number },
+): Promise<string> {
+  if (policy.failClosed) throw new DomainError('E_PATH_PROTECTED', '保护清单不完整，无法核对文件')
+  assertWritableTarget(target, scopes, exclusions, policy)
+  if (requireOpenable && !canOpenDocument(target)) {
+    throw new DomainError('E_FEATURE_DISABLED', '应用仅支持打开普通文档、图片、媒体和压缩包')
   }
 
   let info: Awaited<ReturnType<typeof lstat>>
@@ -56,7 +67,7 @@ export async function resolveProposalOpenPath(db: Database, task: Task, proposal
     throw new DomainError('E_PATH_OUT_OF_SCOPE', '拒绝打开经由符号链接或目录联接跳转的文件')
   }
   if (!info.isFile()) throw new DomainError('E_INVALID_ARGUMENT', '目标不是普通文件')
-  assertWritableTarget(canonical, scopes, task.exclusions, policy)
+  assertWritableTarget(canonical, scopes, exclusions, policy)
   if (existing && (info.size !== existing.existing_size || Math.round(info.mtimeMs) !== existing.existing_mtime_ms)) {
     throw new DomainError('E_INVALID_ARGUMENT', '目标文件已变化，请重新扫描后核对')
   }

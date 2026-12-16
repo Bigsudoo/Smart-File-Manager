@@ -12,12 +12,13 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { access, lstat, readFile, realpath, stat } from 'node:fs/promises'
+import { access, lstat, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join, parse, resolve } from 'node:path'
 import { setImmediate as yieldToMain } from 'node:timers/promises'
 import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
 import { DomainError, isDomainError } from './errors.ts'
+import { clearStoredApplicationData } from './application-data.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
 import { categoryPlacementReason, confirmedHighKeywords, correctModelTopic, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, reviewModelLeaf, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
 import type { ConfirmedLeafCache } from './category-memory.ts'
@@ -62,20 +63,23 @@ import {
 } from './model.ts'
 import { ModelSupervisor, modelRequestFailure, type ClassificationClient } from './model-supervisor.ts'
 import { pickEmbeddingModel, planSemanticClassification, type SemanticExample, type SemanticPlan } from './semantic.ts'
-import { ScanAbortError, ScanControl, walkRoot } from './scan.ts'
+import { ScanAbortError, ScanControl, snapshotFiles, walkRoot } from './scan.ts'
 import { planTypeFallbacks, prepareScanRecords, toClassification } from './scan-proposals.ts'
 import { proposalEvidenceLog, runWithProposalEvidence } from './proposal-evidence-log.ts'
 import { NodeFileOps, type FileOps } from './file-ops.ts'
 import type { SnippetResult } from './content.ts'
 import { collectScanSnippets } from './scan-content.ts'
-import { searchFiles } from './search.ts'
+import { resolveSearchResultPath, searchFiles } from './search.ts'
+import { buildSearchIndex, mergeSearchExclusions, pruneExcludedIndexDocuments, rootIndexId } from './search-index.ts'
 import { runTimedScan, scanTiming, timingEnabled } from './scan-timing.ts'
 import { isTextLike } from '../shared/text-extract.mjs'
 import { Journal } from './journal.ts'
 import { MoveTransaction } from './executor.ts'
+import { ATTEMPTED, EXECUTION_READY, UNATTEMPTED, executionReadyCount, executionTaskStatus, hasUnrevertedMoves, selectExecutionRows, selectRetryRows, type ExecutionRow, type ExecutionSelectionItem } from './execution-plan.ts'
 import { revertExecutionItem, type RevertExecutionRow } from './revert-execution-item.ts'
 import { TaskState, mapTaskRow, type TaskRow } from './task-state.ts'
 import { RecoveryService, type RecoveryResult } from './recovery.ts'
+import { listRecoveryReviews, reconcileRecoveredExecutions, resolveRecoveryReview, type RecoveryReviewInput } from './recovery-review.ts'
 import type {
   ChangeListExport,
   ConfidenceTier,
@@ -110,6 +114,7 @@ import type {
   ScannedFile,
   SearchInput,
   SearchResponse,
+  SearchScope,
   Settings,
   SettingsPatch,
   Task,
@@ -125,6 +130,7 @@ const REVERT_EXPORT_STATUS: Record<ExecutionBatchRevert['result'], string> = {
 }
 
 interface ProposalRow {
+  content_hash: string | null
   attempted: number
   id: string
   task_id: string
@@ -197,6 +203,7 @@ export interface ListProposalsOptions {
   group?: 'directory' | 'topic'
   status?: ProposalStatus
   confidenceTier?: ConfidenceTier
+  executionReady?: boolean
   limit?: number
   /** 分页游标：base64(offset)，由上一次响应返回；不传表示第一页。 */
   cursor?: string
@@ -208,6 +215,7 @@ export interface ExecuteOptions {
   groupPath?: string | null
   /** 单批上限（D-03），默认 2000。 */
   limit?: number
+  selection?: ExecutionSelectionItem[]
 }
 
 export interface ExecutionReportDto {
@@ -297,6 +305,11 @@ export class TaskService {
   /** FR-19：按任务保存扫描作业（内存态，不落库）。 */
   private readonly scans = new Map<string, ScanJobState>()
   private readonly activeReverts = new Set<string>()
+  private indexing = false
+  private activeExecutions = 0
+  private maintenance = false
+  private dataRevision = 0
+  private recoveryReport?: RecoveryResult
   private readonly journalNote = '执行与撤销均已接入（FR-09 ~ FR-12）；撤销窗口由设置项 undoWindowHours 控制'
 
   constructor(
@@ -327,19 +340,15 @@ export class TaskService {
 
   /** FR-01 / FR-02 / FR-03：登记授权范围与排除项。 */
   async createTask(input: CreateTaskInput): Promise<Task> {
+    this.assertAvailable()
+    const revision = this.dataRevision
     if (!Array.isArray(input.rangeRoots) || input.rangeRoots.length === 0) {
       throw new DomainError('E_INVALID_ARGUMENT', '至少需要选择一个目录')
     }
 
     const settings = this.getSettings()
     const includeTypes = input.includeTypes ?? DEFAULT_INCLUDE_TYPES
-    const exclusions: Exclusions = { ...emptyExclusions(), ...input.exclusions }
-    // FR-03：长期排除名单跨任务生效；任务级排除项优先级与之相同（BR-06）。
-    for (const rule of settings.exclusionRules) {
-      if (!rule.enabled) continue
-      const key = rule.type === 'dir' ? 'dirs' : rule.type === 'keyword' ? 'keywords' : 'extensions'
-      exclusions[key].push(rule.value)
-    }
+    const exclusions = mergeSearchExclusions(settings.exclusionRules, { ...emptyExclusions(), ...input.exclusions })
     const scopes: ScopeItem[] = []
 
     for (const raw of input.rangeRoots) {
@@ -347,6 +356,8 @@ export class TaskService {
       await this.assertAuthorizableRoot(root)
       scopes.push({ path: root, fileCount: 0, readable: true })
     }
+    this.assertAvailable()
+    if (revision !== this.dataRevision) throw new DomainError('E_TASK_STATE_INVALID', '应用数据已变化，请重新选择目录')
 
     const task: Task = {
       id: randomUUID(),
@@ -407,6 +418,7 @@ export class TaskService {
    * 扫描只读文件系统，任何写入都只发生在数据库（BR-01）。
    */
   startScan(taskId: string): ScanJob {
+    this.assertAvailable()
     const task = this.requireTask(taskId)
     const existing = this.scans.get(taskId)
     if (
@@ -543,7 +555,10 @@ export class TaskService {
             job.currentPath = currentDir
           },
         })
-        allFiles.push(...result.files)
+        const files = await snapshotFiles(result.files, this.ops,
+          (path) => this.scanReadPath(task, [scope.path], path), () => job.control.checkpoint())
+        job.stats.failed += result.files.length - files.length
+        allFiles.push(...files)
         if (result.stats.truncated) job.truncated = true
         categoryDirs += result.stats.dirsSkippedCategory
         skipped += result.stats.filesSkippedByType + result.stats.filesSkippedByExclusion + result.stats.symlinksSkipped
@@ -551,7 +566,7 @@ export class TaskService {
         job.stats.failed += result.stats.unreadableDirs
         this.db
           .prepare('UPDATE scope_items SET file_count = ? WHERE task_id = ? AND path = ?')
-          .run(result.files.length, taskId, scope.path)
+          .run(files.length, taskId, scope.path)
       }
 
       job.stats.succeeded = allFiles.length
@@ -801,6 +816,7 @@ export class TaskService {
     }
 
     const clauses = ['p.task_id = ?']
+    if (options.executionReady === true) clauses.push(EXECUTION_READY)
     const params: unknown[] = [taskId]
     if (options.status) {
       clauses.push('p.status = ?')
@@ -814,12 +830,12 @@ export class TaskService {
     const rows = this.db
       .prepare(
         `SELECT p.*, p.id IN (SELECT proposal_id FROM execution_items WHERE task_id = ?) AS attempted, f.abs_path AS abs_path, f.size AS size, f.mtime_ms AS mtime_ms,
-                f.file_type AS file_type,
+                f.content_hash, f.file_type AS file_type,
                 substr(f.abs_path, length(f.abs_path) - length(f.rel_path) + 1) AS file_name
          FROM proposals p JOIN files f ON f.id = p.file_id
          WHERE ${clauses.join(' AND ')}
          ORDER BY CASE p.confidence_tier WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
-                  f.abs_path
+                  f.abs_path, p.id
          LIMIT ? OFFSET ?`,
       )
       .all(taskId, ...(params as never[]), limit, offset) as unknown as ProposalRow[]
@@ -831,6 +847,7 @@ export class TaskService {
     return {
       items: rows.map(mapProposalRow),
       counts: this.countProposals(taskId),
+      ...(!options.cursor && !options.executionReady ? { executionReadyCount: executionReadyCount(this.db, taskId) } : {}),
       nextCursor,
     }
   }
@@ -1134,14 +1151,10 @@ export class TaskService {
     const scopes = task.rangeRoots.map((scope) => scope.path)
     const rejected: PatchRejection[] = []
     let applied = 0
-    const attempted = new Set(this.db.prepare('SELECT proposal_id FROM execution_items WHERE task_id = ?')
-      .all(taskId).map((row) => row.proposal_id))
-
     withTransaction(this.db, () => {
       for (const operation of operations) {
         for (const proposalId of operation.proposalIds) {
           try {
-            if (attempted.has(proposalId)) throw new DomainError('E_TASK_STATE_INVALID', '已执行的建议不能再编辑')
             const outcome = this.applyOperation(task, scopes, operation, proposalId)
             if (outcome) applied += 1
           } catch (error) {
@@ -1150,25 +1163,17 @@ export class TaskService {
           }
         }
       }
+      if (applied) this.finishIfSettled(task)
     })
-
-    if (attempted.size && applied) this.finishIfSettled(task)
     return { applied, rejected, counts: this.countProposals(taskId) }
   }
 
   // 分目录执行后，最后几项也可能由用户排除或跳过。
   private finishIfSettled(task: Task): void {
     if (!task.stats.executed && !task.stats.failed) return
-    if (!this.hasUnfinished(task.id, true)) {
-      this.taskState.completeExecution(task.id, task.stats.failed ? 'partially_failed' : 'completed', task.stats, new Date().toISOString())
-    }
-  }
-
-  private hasUnfinished(taskId: string, includePending: boolean): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM proposals
-      WHERE task_id = ? AND (status = 'confirmed' OR (? AND status IN ('pending', 'conflict')))
-        AND id NOT IN (SELECT proposal_id FROM execution_items WHERE task_id = ?) LIMIT 1`)
-      .get(taskId, Number(includePending), taskId)
+    const status = executionTaskStatus(this.db, task.id)
+    if (status === 'completed' && !hasUnrevertedMoves(this.db, task.id)) this.taskState.completeRevert(task.id)
+    else if (status !== 'ready') this.taskState.completeExecution(task.id, status, task.stats, new Date().toISOString())
   }
 
   private applyOperation(
@@ -1179,14 +1184,15 @@ export class TaskService {
   ): boolean {
     const row = this.db
       .prepare(
-        `SELECT p.status, p.target_path, p.action, p.topic, p.reason, f.abs_path
+        `SELECT p.status, p.target_path, p.action, p.topic, p.reason, f.abs_path, ${ATTEMPTED} AS move_recorded
          FROM proposals p JOIN files f ON f.id = p.file_id
          WHERE p.id = ? AND p.task_id = ?`,
       )
-      .get(proposalId, task.id) as ProposalDestinationRow | undefined
+      .get(proposalId, task.id) as (ProposalDestinationRow & { move_recorded: number }) | undefined
     if (!row) {
       throw new DomainError('E_INVALID_ARGUMENT', '建议不存在或不属于该任务', { proposalId })
     }
+    if (row.move_recorded) throw new DomainError('E_TASK_STATE_INVALID', '已有移动结果的建议不能编辑，请在记录中核对')
 
     switch (operation.op) {
       case 'renameFile':
@@ -1241,6 +1247,8 @@ export class TaskService {
    * 单任务单执行：executing 状态下再次调用返回 E_TASK_BUSY（BR-10）。
    */
   async execute(taskId: string, options: ExecuteOptions = {}): Promise<ExecutionReportDto> {
+    this.assertAvailable()
+    if (this.indexing) throw new DomainError('E_TASK_BUSY', '正在建立索引，请稍后执行')
     const task = this.requireTask(taskId)
     if (task.status === 'executing') {
       throw new DomainError('E_TASK_BUSY', '该任务正在执行中', { taskId })
@@ -1262,6 +1270,7 @@ export class TaskService {
     // BR-23 / D-03：单批上限来自设置项 maxBatch（100~10000，默认 2000），超限拆批由调用方分批。
     const maxBatch = this.getSettings().maxBatch
     const limit = Math.min(Math.max(options.limit ?? maxBatch, 1), maxBatch)
+    if (this.activeReverts.has(taskId)) throw new DomainError('E_TASK_BUSY', '该任务正在撤销')
     const roots = task.rangeRoots.map(({ path }) => path).sort((a, b) => b.length - a.length)
     const requested = options.sourceRoots
     if (bySource && (!Array.isArray(requested) || !requested.length || new Set(requested).size !== requested.length ||
@@ -1269,175 +1278,146 @@ export class TaskService {
       throw new DomainError('E_INVALID_ARGUMENT', '来源必须是本任务授权的目录')
     }
     const selectedRoots = new Set(requested)
-    const candidates = this.db.prepare(
-      `SELECT p.id AS proposal_id, p.target_path, p.status, f.abs_path AS from_path
-       FROM proposals p JOIN files f ON f.id = p.file_id
-       WHERE p.task_id = ? AND (p.status = 'confirmed' OR (? AND p.status IN ('pending', 'conflict')))
-         AND p.id NOT IN (SELECT proposal_id FROM execution_items WHERE task_id = ?)
-       ORDER BY f.abs_path LIMIT ?`,
-    ).all(taskId, Number(bySource), taskId, bySource ? -1 : limit) as Array<{
-      proposal_id: string; target_path: string; from_path: string; status: string
-    }>
-    const rows = []
-    for (const row of candidates) {
-      if (bySource) {
-        const root = roots.find((path) => isWithin(row.from_path, path))
+    let selection = options.selection
+    if (bySource) {
+      const candidates = this.db.prepare(`SELECT p.id, p.target_path, p.status, f.abs_path
+        FROM proposals p JOIN files f ON f.id = p.file_id
+        WHERE p.task_id = ? AND p.status IN ('pending','confirmed','conflict') AND ${UNATTEMPTED}
+        ORDER BY f.abs_path`).all(taskId) as Array<{ id: string; target_path: string; status: string; abs_path: string }>
+      const eligible = new Map<string, string>()
+      for (const row of candidates) {
+        const root = roots.find(path => isWithin(row.abs_path, path))
         if (!root || !selectedRoots.has(root)) continue
         if (row.status === 'conflict') throw new DomainError('E_NAME_CONFLICT', '所选目录仍有未处理的冲突')
         if (row.status !== 'confirmed') throw new DomainError('E_TASK_STATE_INVALID', '请先确认或排除所选目录的全部文件')
+        eligible.set(row.id, row.target_path)
       }
-      if (rows.length < limit) rows.push(row)
+      if (selection === undefined) {
+        selection = [...eligible].slice(0,limit).map(([proposalId,targetPath]) => ({ proposalId, targetPath }))
+      } else if (!Array.isArray(selection) || selection.some(item => !eligible.has(item?.proposalId))) {
+        throw new DomainError('E_INVALID_ARGUMENT', '执行清单包含所选来源之外的文件')
+      }
     }
-
-    if (rows.length === 0) {
-      throw new DomainError('E_INVALID_ARGUMENT', '没有已确认的建议，无法执行')
-    }
-
+    const rows = selectExecutionRows(this.db, taskId, limit, selection)
+    if (rows.length === 0) throw new DomainError('E_INVALID_ARGUMENT', '没有尚未执行的已确认建议')
     this.taskState.claimExecution(taskId, ['ready'])
-    const executionId = randomUUID()
-    const items: ExecutionItemDto[] = []
-    const scopes = task.rangeRoots.map((scope) => scope.path)
-    const transaction = new MoveTransaction(this.db, this.ops, this.journal, {
-      beforeApply: ({ toPath }) => this.assertDestinationDirectory(task, scopes, dirname(toPath)),
-    })
-
-    for (const row of rows) {
-      try {
-        const outcome = await transaction.run({
-          taskId,
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          executionId,
-          op: 'move',
-        })
-        items.push({
-          id: outcome.executionItemId,
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          result: outcome.result,
-          errorCode: outcome.errorCode,
-          message: outcome.message,
-        })
-      } catch (error) {
-        if (!isDomainError(error)) throw error
-        // 源文件在预检阶段就不可用（未进入日志阶段），记为失败并继续（BR-11）。
-        items.push({
-          id: randomUUID(),
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          result: 'failed',
-          errorCode: error.code,
-          message: error.message,
-        })
-      }
-    }
-
-    const success = items.filter((item) => item.result === 'success').length
-    const failed = items.length - success
-    const status = failed === 0 ? 'completed' : 'partially_failed'
-    const stats: TaskStats = {
-      ...task.stats,
-      executed: task.stats.executed + success,
-      failed: task.stats.failed + failed,
-    }
-    // D-03：正常拆批只取尚未尝试的建议，失败项交给显式重试，避免阻塞后续目录。
-    const unfinished = this.hasUnfinished(taskId, bySource)
-    const taskStatus = unfinished ? 'ready' : stats.failed > 0 ? 'partially_failed' : status
-    this.taskState.completeExecution(taskId, taskStatus, stats, unfinished ? null : new Date().toISOString())
-
-    return { executionId, taskId, status, counts: { success, failed }, items }
+    return this.runExecutionRows(task, rows)
   }
 
-  /**
-   * FR-10 / P06：只重试某批次里的失败项（成功项不重复执行）。
-   * 失败的 execution_items 保留原样，重试会生成新的批次与新的 execution_items。
-   */
+  /** FR-10：失败项重试单独建批，已成功或待人工核对的文件不自动重试。 */
   async retryExecution(taskId: string, executionId: string, options: ExecuteOptions = {}): Promise<ExecutionReportDto> {
+    this.assertAvailable()
+    if (this.indexing) throw new DomainError('E_TASK_BUSY', '正在建立索引，请稍后重试')
     const task = this.requireTask(taskId)
-    if (task.status === 'executing') throw new DomainError('E_TASK_BUSY', '该任务正在执行中', { taskId })
-    if (task.status !== 'partially_failed' && task.status !== 'completed') {
+    if (task.status === 'executing' || this.activeReverts.has(taskId)) {
+      throw new DomainError('E_TASK_BUSY', '该任务正在执行或撤销', { taskId })
+    }
+    const allowed = ['ready', 'partially_failed', 'completed'] as const
+    if (!allowed.some((status) => status === task.status)) {
       throw new DomainError('E_TASK_STATE_INVALID', `任务状态 ${task.status} 不允许重试`, { status: task.status })
     }
-
-    const failedRows = this.db
-      .prepare(
-        `SELECT e.proposal_id AS proposal_id, p.target_path AS target_path, f.abs_path AS from_path
-         FROM execution_items e
-         JOIN proposals p ON p.id = e.proposal_id
-         JOIN files f ON f.id = p.file_id
-         WHERE e.task_id = ? AND e.execution_id = ? AND e.result = 'failed' AND p.status = 'confirmed'
-         ORDER BY f.abs_path`,
-      )
-      .all(taskId, executionId) as Array<{ proposal_id: string; target_path: string; from_path: string }>
-
-    if (failedRows.length === 0) {
-      throw new DomainError('E_INVALID_ARGUMENT', '该批次没有可重试的失败项（或建议已不在确认状态）')
-    }
-
     const maxBatch = this.getSettings().maxBatch
-    const limit = Math.min(Math.max(options.limit ?? failedRows.length, 1), maxBatch)
-    const rows = failedRows.slice(0, limit)
+    const limit = Math.min(Math.max(options.limit ?? maxBatch, 1), maxBatch)
+    const rows = selectRetryRows(this.db, taskId, executionId, limit)
+    if (rows.length === 0) throw new DomainError('E_INVALID_ARGUMENT', '该批次没有可重试的失败项')
+    this.taskState.claimExecution(taskId, allowed)
+    return this.runExecutionRows(task, rows)
+  }
 
-    this.taskState.claimExecution(taskId, ['partially_failed', 'completed'])
-    const newExecutionId = randomUUID()
-    const items: ExecutionItemDto[] = []
+  private async runExecutionRows(task: Task, rows: ExecutionRow[]): Promise<ExecutionReportDto> {
+    this.activeExecutions++
+    try {
+      return await this.performExecutionRows(task, rows)
+    } finally {
+      this.activeExecutions--
+    }
+  }
+
+  private async performExecutionRows(task: Task, rows: ExecutionRow[]): Promise<ExecutionReportDto> {
+    const taskId = task.id
+    const executionId = randomUUID()
     const scopes = task.rangeRoots.map((scope) => scope.path)
     const transaction = new MoveTransaction(this.db, this.ops, this.journal, {
       beforeApply: ({ toPath }) => this.assertDestinationDirectory(task, scopes, dirname(toPath)),
     })
-
+    const items: ExecutionItemDto[] = []
     for (const row of rows) {
-      try {
-        const outcome = await transaction.run({
-          taskId,
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          executionId: newExecutionId,
-          op: 'move',
-        })
-        items.push({
-          id: outcome.executionItemId,
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          result: outcome.result,
-          errorCode: outcome.errorCode,
-          message: outcome.message,
-        })
-      } catch (error) {
-        if (!isDomainError(error)) throw error
-        items.push({
-          id: randomUUID(),
-          proposalId: row.proposal_id,
-          fromPath: row.from_path,
-          toPath: row.target_path,
-          result: 'failed',
-          errorCode: error.code,
-          message: error.message,
-        })
-      }
+      const outcome = await transaction.run({
+        taskId, proposalId: row.proposal_id, fromPath: row.from_path, toPath: row.target_path, executionId,
+        expectedSource: { size: row.size, mtimeMs: row.mtime_ms, contentHash: row.content_hash },
+      })
+      items.push({
+        id: outcome.executionItemId, proposalId: row.proposal_id, fromPath: row.from_path, toPath: row.target_path,
+        result: outcome.result, errorCode: outcome.errorCode, message: outcome.message,
+      })
     }
-
     const success = items.filter((item) => item.result === 'success').length
     const failed = items.length - success
-    const status = failed === 0 ? 'completed' : 'partially_failed'
-    const stats: TaskStats = {
-      ...task.stats,
-      executed: task.stats.executed + success,
-      failed: task.stats.failed + failed,
-    }
-    this.taskState.completeExecution(taskId, status, stats, new Date().toISOString())
-
-    return { executionId: newExecutionId, taskId, status, counts: { success, failed }, items }
+    const stats = { ...task.stats, executed: task.stats.executed + success, failed: task.stats.failed + failed }
+    const status = executionTaskStatus(this.db, taskId)
+    this.taskState.completeExecution(taskId, status, stats, status === 'ready' ? null : new Date().toISOString())
+    return { executionId, taskId, status: failed ? 'partially_failed' : 'completed', counts: { success, failed }, items }
   }
 
   /** 启动恢复：按 ADR-002 §5 判定未决事务，结果写回日志。 */
   async recover(): Promise<RecoveryResult> {
-    return new RecoveryService(this.ops, this.journal).run()
+    this.assertMaintenanceIdle()
+    this.maintenance = true
+    try {
+      this.recoveryReport = await new RecoveryService(this.ops, this.journal).run()
+      reconcileRecoveredExecutions(this.db)
+      return this.recoveryReport
+    } finally {
+      this.maintenance = false
+    }
+  }
+
+  private assertAvailable(): void {
+    if (this.maintenance) throw new DomainError('E_TASK_BUSY', '正在维护应用数据')
+  }
+
+  private assertMaintenanceIdle(): void {
+    this.assertAvailable()
+    if (this.indexing || this.activeReverts.size || this.activeExecutions ||
+      [...this.scans.values()].some(({ status }) => ['running', 'paused', 'cancelling'].includes(status))) {
+      throw new DomainError('E_TASK_BUSY', '有任务或索引正在处理，请稍后重试')
+    }
+  }
+
+  listRecoveryReviews() {
+    this.assertMaintenanceIdle()
+    return { items: listRecoveryReviews(this.db, this.recoveryReport) }
+  }
+
+  async confirmRecoveryReview(input: RecoveryReviewInput) {
+    this.assertMaintenanceIdle()
+    this.maintenance = true
+    try {
+      const result = await resolveRecoveryReview(this.db, this.ops, this.journal, this.policy, input)
+      if (this.recoveryReport) {
+        this.recoveryReport.anomalies = this.recoveryReport.anomalies.filter((item) => item.executionItemId !== input.executionItemId)
+      }
+      this.dataRevision++
+      return result
+    } finally {
+      this.maintenance = false
+    }
+  }
+
+  async clearApplicationData(confirm: boolean, clearLogs: () => Promise<{ cleared: string[]; failed: string[] }>) {
+    if (confirm !== true) throw new DomainError('E_INVALID_ARGUMENT', '必须明确确认清除应用数据')
+    this.assertMaintenanceIdle()
+    this.maintenance = true
+    try {
+      const result = clearStoredApplicationData(this.db)
+      this.scans.clear()
+      this.recoveryReport = undefined
+      this.dataRevision++
+      const logs = await clearLogs().catch(() => ({ cleared: [], failed: ['应用日志'] }))
+      return { ...result, logs }
+    } finally {
+      this.maintenance = false
+    }
   }
 
   /**
@@ -1506,11 +1486,13 @@ export class TaskService {
    * D-02：超出撤销窗口直接拒绝；只重试尚未成功撤销的项。
    */
   async revert(taskId: string, options: RevertOptions): Promise<RevertReportDto> {
+    this.assertAvailable()
+    if (this.indexing) throw new DomainError('E_TASK_BUSY', '正在建立索引，请稍后撤销')
     const task = this.requireTask(taskId)
     if (this.activeReverts.has(taskId)) {
       throw new DomainError('E_TASK_BUSY', '该任务正在撤销', { taskId })
     }
-    if (task.status !== 'completed' && task.status !== 'partially_failed' && task.status !== 'reverted') {
+    if (!['ready', 'completed', 'partially_failed', 'reverted'].includes(task.status)) {
       throw new DomainError('E_TASK_STATE_INVALID', `任务状态 ${task.status} 不允许撤销`, { status: task.status })
     }
 
@@ -1521,6 +1503,7 @@ export class TaskService {
          FROM execution_items e
          WHERE e.task_id = ? AND e.execution_id = ? AND e.result = 'success'
            AND NOT EXISTS (SELECT 1 FROM revert_runs r WHERE r.id = e.execution_id)
+            AND COALESCE((SELECT j.state FROM journal j WHERE j.execution_item_id = e.id ORDER BY j.seq DESC LIMIT 1), '') <> 'unknown'
          ORDER BY e.finished_at`,
       )
       .all(taskId, options.executionId) as unknown as Array<RevertExecutionRow & { finished_at: string | null; already_reverted: number }>
@@ -1569,7 +1552,10 @@ export class TaskService {
       withTransaction(this.db, () => {
         this.db.prepare('UPDATE revert_runs SET result = ?, finished_at = ? WHERE id = ?')
           .run(result, new Date().toISOString(), revertId)
-        if (revertedCount > 0) this.taskState.completeRevert(taskId)
+        if (revertedCount > 0 && !hasUnrevertedMoves(this.db, taskId)) {
+          const status = executionTaskStatus(this.db, taskId)
+          if (status === 'completed') this.taskState.completeRevert(taskId)
+        }
       })
       return { revertId, taskId, result, items }
     } finally {
@@ -2390,102 +2376,29 @@ export class TaskService {
 
   /** FR-13：为授权目录建立/重建检索索引（只读文件，不移动或修改任何内容）。 */
   async buildIndex(input: IndexBuildInput = { roots: [] }): Promise<IndexPage> {
-    const roots = Array.isArray(input.roots) ? input.roots : []
-    if (roots.length === 0) throw new DomainError('E_INVALID_ARGUMENT', '至少选择一个目录')
-    const items: IndexInfo[] = []
-
-    for (const raw of roots) {
-      const root = resolve(raw)
-      if (isHardProtected(root, this.policy)) {
-        throw new DomainError('E_PATH_PROTECTED', '受保护目录不能建立索引', { root })
-      }
-      const info = await stat(root).catch(() => null)
-      if (info === null) throw new DomainError('E_PERMISSION_DENIED', '目录不可读', { root })
-      if (!info.isDirectory()) throw new DomainError('E_INVALID_ARGUMENT', '索引目标必须是目录', { root })
-
-      const walk = await walkRoot(root, {
-        includeTypes: ['document', 'archive', 'image', 'video', 'other'],
-        exclusions: emptyExclusions(),
-        policy: this.policy,
-        skipProjectRoots: true,
-        maxFiles: 100_000,
-      })
-      if (walk.files.length >= 100_000) {
-        throw new DomainError('E_INDEX_LIMIT_EXCEEDED', '索引超过 10 万条上限（D-04）', {
-          root,
-          count: walk.files.length,
-        })
-      }
-
-      const now = new Date().toISOString()
-      const indexId = rootId(root)
-      const docs: Array<{
-        id: string
-        path: string
-        name: string
-        fileType: string
-        size: number
-        mtimeMs: number
-        snippet: string
-        tokens: string
-      }> = []
-
-      for (const file of walk.files) {
-        const name = basename(file.absPath)
-        let snippet = ''
-        if (isTextDocument(name) && file.size <= 1_048_576) {
-          try {
-            // 只保留 400 字片段用于结果核验，不复制文件正文（NFR-S-05）。
-            snippet = normalizeSnippet(await readFile(file.absPath, 'utf8'))
-          } catch {
-            snippet = ''
-          }
-        }
-        docs.push({
-          id: randomUUID(),
-          path: file.absPath,
-          name,
-          fileType: file.fileType,
-          size: file.size,
-          mtimeMs: Math.round(file.mtimeMs),
-          snippet,
-          tokens: `${name} ${snippet}`.toLowerCase().slice(0, 8000),
-        })
-      }
-
-      const insert = this.db.prepare(
-        `INSERT OR REPLACE INTO index_docs
-         (id, root, path, name, file_type, size, mtime_ms, snippet, tokens, updated_at, stale)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-      )
-      withTransaction(this.db, () => {
-        this.db.prepare('DELETE FROM index_docs WHERE root = ?').run(root)
-        for (const doc of docs) {
-          insert.run(
-            doc.id,
-            root,
-            doc.path,
-            doc.name,
-            doc.fileType,
-            doc.size,
-            doc.mtimeMs,
-            doc.snippet,
-            doc.tokens,
-            now,
-          )
-        }
-      })
-
-      items.push({
-        indexId,
-        roots: [root],
-        status: 'ready',
-        documentCount: docs.length,
-        updatedAt: now,
-        error: null,
-      })
+    if (this.indexing || this.maintenance || this.activeExecutions || this.activeReverts.size) {
+      throw new DomainError('E_TASK_BUSY', '有索引或文件操作正在进行，请稍后重试')
     }
-    return { items }
+    this.indexing = true
+    try {
+      let revision = this.dataRevision
+      let exclusions = this.searchExclusions()
+      const result = await buildSearchIndex(this.db, this.policy, input, () => {
+        if (revision !== this.dataRevision) {
+          revision = this.dataRevision
+          exclusions = this.searchExclusions()
+        }
+        return exclusions
+      })
+      this.dataRevision++
+      return result
+    } finally {
+      this.indexing = false
+    }
+  }
+
+  private searchExclusions(): Exclusions {
+    return mergeSearchExclusions(this.getSettings().exclusionRules)
   }
 
   /** FR-13：索引状态（每个授权根一条）。 */
@@ -2495,7 +2408,7 @@ export class TaskService {
       .all() as unknown as Array<{ root: string; total: number; updated: string }>
     return {
       items: rows.map((row) => ({
-        indexId: rootId(row.root),
+        indexId: rootIndexId(row.root),
         roots: [row.root],
         status: 'ready' as const,
         documentCount: row.total,
@@ -2507,21 +2420,35 @@ export class TaskService {
 
   /** FR-17 / NFR-S-07：清除索引（只删索引数据，不触碰用户文件，BR-03）。 */
   deleteIndex(indexId: string): void {
+    if (this.indexing || this.maintenance) throw new DomainError('E_TASK_BUSY', '正在建立索引或维护应用数据')
     const rows = this.db.prepare('SELECT DISTINCT root FROM index_docs').all() as unknown as Array<{ root: string }>
-    const target = rows.find((row) => rootId(row.root) === indexId)
+    const target = rows.find((row) => rootIndexId(row.root) === indexId)
     if (!target) throw new DomainError('E_TASK_NOT_FOUND', '索引不存在', { indexId })
     this.db.prepare('DELETE FROM index_docs WHERE root = ?').run(target.root)
+    this.dataRevision++
   }
 
   /** FR-13 / FR-14：检索（已整理记录或已授权索引目录）。只读，不产生写入。 */
   async search(input: SearchInput): Promise<SearchResponse> {
-    return searchFiles(this.db, this.ops, input, async (query) => {
+    if (this.maintenance) throw new DomainError('E_TASK_BUSY', '正在维护应用数据')
+    const revision = this.dataRevision
+    const result = await searchFiles(this.db, this.ops, input, async (query) => {
       const config = this.storedModelConfig()
       if (!this.modelEnabled(config)) return
       const apiKey = this.effectiveApiKey(config)
       if (apiKey === null) return
       return this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey }).analyzeSearch?.(query)
-    })
+    }, () => this.searchExclusions())
+    if (revision !== this.dataRevision) throw new DomainError('E_TASK_STATE_INVALID', '数据已清除或排除项已变化，请重新查找')
+    return result
+  }
+
+  async searchResultPath(fileId: string, scope: SearchScope, requireOpenable: boolean): Promise<string> {
+    if (this.maintenance) throw new DomainError('E_TASK_BUSY', '正在维护应用数据')
+    const revision = this.dataRevision
+    const path = await resolveSearchResultPath(this.db, this.ops, fileId, scope, this.policy, this.searchExclusions(), requireOpenable)
+    if (revision !== this.dataRevision) throw new DomainError('E_TASK_STATE_INVALID', '检索范围已变化，请重新查找')
+    return path
   }
 
   /**
@@ -2600,6 +2527,7 @@ export class TaskService {
    * - 数值范围按 OAS SettingsPatch 校验，越界返回 E_INVALID_ARGUMENT。
    */
   patchSettings(input: SettingsPatch = {}): Settings {
+    this.assertAvailable()
     const next: Settings = { ...this.getSettings() }
     const patch = input ?? {}
 
@@ -2695,7 +2623,9 @@ export class TaskService {
           "INSERT INTO settings (key, value) VALUES ('undoWindowHours', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .run(String(next.undoWindowHours))
+      if (patch.exclusionRules !== undefined) pruneExcludedIndexDocuments(this.db, mergeSearchExclusions(next.exclusionRules))
     })
+    if (patch.exclusionRules !== undefined) this.dataRevision++
     return next
   }
 
@@ -2735,7 +2665,7 @@ export class TaskService {
       .prepare(
         `SELECT id, proposal_id, from_path, to_path, result, error_code
          FROM execution_items
-         WHERE task_id = ? AND execution_id = ?
+         WHERE task_id = ? AND execution_id = ? AND result <> 'pending'
          ORDER BY finished_at, id`,
       )
       .all(taskId, executionId) as unknown as Array<{
@@ -2842,7 +2772,7 @@ export class TaskService {
       .prepare(
         `SELECT id, proposal_id, execution_id, from_path, to_path, result, error_code, finished_at
          FROM execution_items
-         WHERE task_id = ? AND execution_id IS NOT NULL
+         WHERE task_id = ? AND execution_id IS NOT NULL AND result <> 'pending'
          ORDER BY finished_at, id`,
       )
       .all(taskId) as unknown as Array<{
@@ -3015,6 +2945,7 @@ function mapProposalRow(row: ProposalRow): Proposal {
     targetPath: row.target_path,
     status: row.status as ProposalStatus,
     attempted: Boolean(row.attempted),
+    requiresRescan: !row.attempted && !row.content_hash,
     confidenceTier: row.confidence_tier as ConfidenceTier,
     keywords: JSON.parse(row.keywords) as string[],
     snippet: row.snippet,
@@ -3028,25 +2959,6 @@ function mapProposalRow(row: ProposalRow): Proposal {
 function csvCell(value: string): string {
   const text = String(value ?? '')
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
-}
-
-/** 索引 ID：目录路径的短哈希（仅用于界面识别，不参与安全判定）。 */
-function rootId(root: string): string {
-  return createHash('sha1').update(root.replace(/[\\/]+$/, '').toLowerCase()).digest('hex').slice(0, 12)
-}
-
-const TEXT_DOC_EXT = new Set([
-  'txt', 'md', 'markdown', 'csv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'html', 'htm',
-  'js', 'ts', 'py', 'java', 'c', 'cpp', 'cs', 'go', 'rs', 'sql',
-])
-
-function isTextDocument(name: string): boolean {
-  const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : ''
-  return TEXT_DOC_EXT.has(ext)
-}
-
-function normalizeSnippet(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, 400)
 }
 
 function mapConflictRow(row: ConflictJoinRow): ConflictItem {

@@ -175,6 +175,7 @@ export function openDatabase(filePath: string): Database {
   db.exec('PRAGMA foreign_keys = ON')
   db.exec('PRAGMA busy_timeout = 5000')
   migrate(db)
+  db.exec('CREATE INDEX IF NOT EXISTS idx_execution_items_task_proposal ON execution_items(task_id, proposal_id)')
   return db
 }
 

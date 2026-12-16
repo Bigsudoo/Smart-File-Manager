@@ -10,6 +10,7 @@ type ParseJob = Pick<ScanJob, 'phase' | 'total' | 'processed' | 'currentPath'> &
 
 export async function collectScanSnippets(
   files: ScannedFile[], job: ParseJob, readPath: (path: string) => Promise<string | null>,
+  includeRuleMatches = false,
 ): Promise<Map<string, SnippetResult>> {
   const snippets = new Map<string, SnippetResult>()
   const timing = scanTiming()
@@ -20,7 +21,7 @@ export async function collectScanSnippets(
       timing?.skipText('format')
       continue
     }
-    if (!analyzeRuleMatches(file).isAmbiguous) {
+    if (!includeRuleMatches && !analyzeRuleMatches(file).isAmbiguous) {
       timing?.skipText('name')
       snippets.set(file.absPath, { snippet: '', note: '文件名用途明确，本次跳过正文提取' })
       continue

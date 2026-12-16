@@ -45,6 +45,8 @@ const ERROR_HINTS = {
   E_PATH_PROTECTED: '目标命中受保护目录',
   E_PATH_EXCLUDED: '目标命中排除项',
   E_TASK_STATE_INVALID: '任务状态不允许该操作',
+  E_SOURCE_CHANGED: '源文件已变化，请重新扫描并确认',
+  E_MOVE_STATE_UNKNOWN: '无法核实移动结果，请人工核对原位置和目标位置',
   E_FILE_LOST: '源文件不存在',
   E_INTERNAL: '内部错误',
 }
@@ -63,10 +65,12 @@ const state = {
   previewScopeRoots: [],
   proposals: [],
   counts: null,
+  executionReadyCount: 0,
   conflicts: [],
   selected: new Set(),
   selectionReady: false,
   lastExecutionId: null,
+  revertedBatchIds: new Set(),
   filter: 'all',
   records: [],
   indexes: [],
@@ -157,7 +161,10 @@ function showPage(name) {
   }
   $('stepbar').hidden = name !== 'organize'
   updateExplorer()
-  if (name === 'records') void loadRecords()
+  if (name === 'records') {
+    void loadRecords()
+    if ($('recovery-review').open) void loadRecoveryReviews()
+  }
   if (name === 'search') void loadIndexes()
 }
 
@@ -402,6 +409,9 @@ function clearTaskPreview() {
   state.proposals = []
   state.previewScopeRoots = []
   state.counts = null
+  state.executionReadyCount = 0
+  state.revertedBatchIds.clear()
+  $('conflict-list').replaceChildren()
   state.conflicts = []
   state.selectionReady = false
   state.selected.clear()
@@ -553,14 +563,17 @@ function updatePreviewToolbar() {
   const ready = multi ? readySources() : []
   $('execute-confirmed').textContent = multi
     ? (ready.length ? '执行已确认目录（' + ready.length + '）' : '执行已确认目录')
-    : '执行全部已确认项（' + (state.counts?.confirmed ?? 0) + '）'
-  const confirmed = state.counts?.confirmed ?? 0
+    : '执行全部已确认项（' + state.executionReadyCount + '）'
+  const confirmed = state.executionReadyCount
   // BR-02：切换预览筛选时也要显示未决冲突的阻塞原因。
   const unresolved = state.conflicts.filter((item) => !item.resolved).length
   const note = $('preview-execute-note')
   let blocked = ''
   if (state.busy) blocked = '正在处理，请等待当前操作完成。'
   else if (state.taskStatus !== 'ready') blocked = '当前任务状态不允许执行。'
+  else if (state.proposals.some(p => p.requiresRescan && p.status !== 'excluded')) {
+    blocked = '旧任务缺少文件校验信息。请返回「授权」，核对目录与排除项后重新扫描。'
+  }
   else if (multi && !ready.length) blocked = '请在任一目录中确认或排除所有文件，并处理该目录的冲突。'
   else if (!multi && unresolved > 0) blocked = `还有 ${unresolved} 条同名冲突。点击上方「冲突」，选择跳过或保留两份。`
   else if (confirmed === 0) blocked = '请勾选要整理的文件，再点击「确认所选」。'
@@ -601,7 +614,7 @@ function openDrawer(proposal) {
     block.append(el('div', undefined, value))
     body.append(block)
   }
-  addKv('状态', STATUS_LABEL[proposal.status] ?? proposal.status)
+  addKv('状态', proposal.attempted ? '已有执行结果' : (STATUS_LABEL[proposal.status] ?? proposal.status))
   addKv('置信档', TIER_LABEL[proposal.confidenceTier] ?? proposal.confidenceTier)
   addKv('原路径', proposal.fromPath)
   addKv('目标路径', proposal.targetPath)
@@ -1091,6 +1104,7 @@ async function loadPreview(taskId) {
   if (taskId !== state.taskId) return
   state.proposals = page.items
   state.counts = page.counts
+  state.executionReadyCount = page.executionReadyCount ?? 0
   state.conflicts = conflicts.items
   state.taskStatus = task.status
   state.previewScopeRoots = task.rangeRoots.map((scope) => scope.path)
@@ -1395,9 +1409,11 @@ function renderExecution(report) {
   if (batches.has(report.executionId)) select.value = report.executionId
   select.onchange = () => {
     const current = batches.get(select.value)
-    state.lastExecutionId = current?.success ? select.value : null
+    state.lastExecutionId = current?.success && !state.revertedBatchIds.has(select.value) ? select.value : null
     const retry = $('retry-failed')
-    retry.hidden = !current?.failed || state.taskStatus === 'reverted' || state.taskStatus === 'ready'
+    retry.hidden = !current?.failed || state.revertedBatchIds.has(select.value) ||
+      !report.items.some(item => item.batchId === select.value && item.result === 'failed' &&
+        !['E_SOURCE_CHANGED', 'E_MOVE_STATE_UNKNOWN'].includes(item.errorCode))
     retry.onclick = () => void retryFailed({ executionId: select.value })
     $('revert-all').textContent = batches.size > 1 ? '撤销所选批次' : '撤销本次执行'
     updatePreviewToolbar()
@@ -1481,6 +1497,7 @@ async function retryFailed(report) {
 
 async function executeConfirmed() {
   if (!state.taskId || state.busy) return
+  const taskId = state.taskId
   const unresolved = state.conflicts.filter((item) => !item.resolved).length
   const multi = state.previewScopeRoots.length > 1
   if (!multi && unresolved > 0) {
@@ -1488,12 +1505,11 @@ async function executeConfirmed() {
   }
   // FR-10：执行确认和结果检索需覆盖全部分页，不能只依据当前预览页。
   const evidence = new Map(state.proposals.map((item) => [item.id, item]))
-  const taskId = state.taskId
   const ready = multi ? readySources() : []
   const sourceRoots = ready.map(([root]) => root)
   const eligible = multi ? ready.flatMap(([, items]) => items) : [...evidence.values()]
   const confirmed = eligible.filter((item) => !item.attempted && item.status === 'confirmed')
-  if (!confirmed.length) return
+  if (!confirmed.length || confirmed.some(item => item.requiresRescan)) return
   const targetDirs = [...new Set(confirmed.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))]
   let settings = null
   try {
@@ -1518,48 +1534,38 @@ async function executeConfirmed() {
     }
   }
   const ok = await askConfirm({ title: '确认执行移动？', lines, okText: '确认执行' })
-  if (!ok) return setStatus('已取消执行')
+  if (!ok || taskId !== state.taskId || state.busy) return setStatus('已取消执行')
 
   state.busy = true
   updatePreviewToolbar()
-  setStatus('正在执行移动（先写事务日志，再逐条移动并校验）…')
+  const reports = []
   try {
-    const totals = { success: 0, failed: 0 }
-    const allItems = new Map()
-    let lastExecutionId = null
-    const request = multi ? { scope: 'sources', sourceRoots, limit: maxBatch } : { limit: maxBatch }
-    for (let round = 0; round < batches; round += 1) {
-      const report = await invoke(`POST /v1/tasks/${state.taskId}/executions`, request)
-      lastExecutionId = report.executionId
-      const before = allItems.size
-      for (const item of report.items) {
-        allItems.set(item.proposalId, { ...item, batchId: report.executionId, evidence: evidence.get(item.proposalId) })
-      }
-      totals.success = [...allItems.values()].filter((item) => item.result === 'success').length
-      totals.failed = allItems.size - totals.success
-      state.lastExecutionId = report.executionId
-      const task = await invoke(`GET /v1/tasks/${state.taskId}`)
-      state.taskStatus = task.status
-      // 任务仍为 ready 说明还有未执行的已确认建议；completed/partially_failed 表示本批结束。
-      if (state.taskStatus !== 'ready' || (allItems.size === before && !report.counts.success)) break
-      const remaining = Math.max(0, confirmed.length - totals.success - totals.failed)
-      setStatus(`已执行一批，剩余约 ${remaining} 条已确认建议，继续下一批…`)
+    const selection = confirmed.map(({id, targetPath}) => ({proposalId:id, targetPath}))
+    for (let offset = 0; offset < selection.length; offset += maxBatch) {
+      const report = await invoke(`POST /v1/tasks/${taskId}/executions`, {
+        ...(multi ? {scope:'sources', sourceRoots} : {}), limit:maxBatch,
+        selection:selection.slice(offset, offset + maxBatch),
+      })
+      reports.push(report)
+      setStatus(`已执行 ${reports.length} / ${batches} 批`)
     }
-    if (multi) await loadPreview(taskId)
-    renderExecution({
-      executionId: lastExecutionId,
-      taskId: state.taskId,
-      status: totals.failed > 0 ? 'partially_failed' : 'completed',
-      counts: totals,
-      items: [...state.resultItems, ...allItems.values()],
-    })
-    if (!multi) renderPreview()
-    const outcome = state.taskStatus === 'ready' ? '本批已执行，可继续整理其他目录' : '执行完成'
-    setStatus(`${outcome}：成功 ${totals.success} · 失败 ${totals.failed}`)
-    void notifyUser(outcome, `成功 ${totals.success} · 失败 ${totals.failed}`)
+    setStatus('执行结束，请核对结果。')
+    void notifyUser('执行结束', '请核对本次整理结果')
   } catch (error) {
-    setStatus(`执行失败：${error.message}`)
+    const progress = reports.length ? `已执行 ${reports.length} 批，后续批次停止。` : ''
+    setStatus(`${progress}执行失败：${error.message}`)
   } finally {
+    if (reports.length && state.taskId === taskId) {
+      try {
+        await loadPreview(taskId)
+      } catch (error) {
+        console.error('执行后刷新预览失败', error)
+      }
+      const items = reports.flatMap(report => report.items.map(item => ({
+        ...item, batchId: report.executionId, evidence: evidence.get(item.proposalId),
+      })))
+      renderExecution({executionId:reports.at(-1).executionId, items:[...state.resultItems,...items]})
+    }
     state.busy = false
     updatePreviewToolbar()
     updateStepbar()
@@ -1569,7 +1575,7 @@ async function executeConfirmed() {
 const REVERT_LABEL = { completed: '撤销完成', partially_completed: '部分撤销', failed: '撤销失败' }
 
 function canUndoTask(status) {
-  return ['completed', 'partially_failed', 'reverted'].includes(status)
+  return ['ready', 'completed', 'partially_failed', 'reverted'].includes(status)
 }
 
 function renderRevertItems(host, report) {
@@ -1589,32 +1595,33 @@ function renderRevertItems(host, report) {
 
 async function revertExecution(mode) {
   if (!state.taskId || !state.lastExecutionId || state.busy) return
-  const count = mode === 'recoverableOnly' ? '仅撤销可恢复项' : '尝试撤销尚未还原的成功项'
-  const ok = await askConfirm({
-    title: '确认撤销本次执行？',
-    lines: [
-      `${count}。`,
-      '撤销前会逐项核对哈希与占用，被修改或被占用的项标记「不可恢复」，绝不覆盖（BR-09）。',
-      '撤销窗口以设置项为准，超时会被拒绝。',
-    ],
-    okText: '确认撤销',
-  })
-  if (!ok) return setStatus('已取消撤销')
-
+  const taskId = state.taskId
+  const executionId = state.lastExecutionId
   state.busy = true
   updatePreviewToolbar()
-  setStatus('正在撤销（逐项核对哈希与占用，绝不覆盖）…')
   try {
-    const report = await invoke(`POST /v1/tasks/${state.taskId}/reverts`, {
-      executionId: state.lastExecutionId,
-      mode,
+    const ok = await askConfirm({
+      title: '确认撤销当前批次？',
+      lines: [
+        `仅处理批次 ${String(executionId).slice(0, 8)}…。`,
+        mode === 'recoverableOnly' ? '仅撤销可恢复项。' : '尝试撤销尚未还原的成功项。',
+        '撤销前会逐项检查文件。已修改或被占用的文件可能无法还原。',
+      ],
+      okText: '确认撤销',
     })
+    if (!ok || state.taskId !== taskId) return setStatus('已取消撤销')
+    setStatus('正在核对并撤销这一批…')
+    const report = await invoke(`POST /v1/tasks/${taskId}/reverts`, { executionId, mode })
+    if (report.result === 'completed') {
+      state.revertedBatchIds.add(executionId)
+      state.lastExecutionId = null
+    }
     await loadPreview(state.taskId)
     const restored = new Set(report.items.filter((item) => item.result === 'reverted').map((item) => item.executionItemId))
     for (const item of state.resultItems) {
       if (restored.has(item.id)) item.result = 'reverted'
     }
-    renderExecution({ executionId: state.lastExecutionId, items: state.resultItems })
+    renderExecution({ executionId, items: state.resultItems })
     $('revert-details').hidden = false
     $('revert-details').open = false
     $('revert-summary').textContent = `${REVERT_LABEL[report.result]}：共 ${report.items.length} 项`
@@ -1932,6 +1939,55 @@ async function loadRecords() {
   renderRecords()
 }
 
+async function loadRecoveryReviews() {
+  const host = $('recovery-review-items')
+  const status = $('recovery-review-status')
+  try {
+    const { items } = await invoke('GET /v1/recovery')
+    host.replaceChildren()
+    status.textContent = items.length ? '' : '暂无异常恢复记录。'
+    const labels = { prepare: '待恢复', applied: '待核对', unknown: '结果未知', interrupted: '任务中断', committed: '确认已移动', rolledBack: '确认未移动' }
+    for (const item of items) {
+      const card = el('div', 'list-card')
+      card.append(el('div', 'file-name', labels[item.state] ?? item.state))
+      if (item.fromPath) card.append(el('div', 'path-line', `原位置：${item.fromPath}`))
+      if (item.toPath) card.append(el('div', 'path-line', `目标位置：${item.toPath}`))
+      if (item.tmpPath) card.append(el('div', 'path-line', `临时位置：${item.tmpPath}`))
+      if (item.taskId && !item.fromPath) card.append(el('div', 'path-line', `任务：${item.taskId.slice(0, 8)}`))
+      card.append(el('p', 'hint', item.reason))
+      if (item.canResolve) {
+        const actions = el('div', 'row')
+        for (const [resolution, label] of [['committed', '核对为已移动'], ['rolledBack', '核对为未移动']]) {
+          const button = el('button', 'btn btn-sm', label)
+          button.type = 'button'
+          button.addEventListener('click', () => void confirmRecoveryItem(item, resolution, label))
+          actions.append(button)
+        }
+        card.append(actions)
+      }
+      host.append(card)
+    }
+  } catch (error) {
+    host.replaceChildren()
+    status.textContent = `读取恢复记录失败：${error.message}`
+  }
+}
+
+async function confirmRecoveryItem(item, resolution, label) {
+  if (state.busy) return
+  state.busy = true
+  try {
+    if (!await askConfirm({ title: `${label}？`, lines: ['程序会核对文件内容和位置，仅修正应用记录。'], okText: '核对并确认' })) return
+    await invoke(`POST /v1/recovery/${item.executionItemId}`, { resolution, expectedSequence: item.sequence })
+    await loadRecoveryReviews()
+    await loadRecords()
+  } catch (error) {
+    $('recovery-review-status').textContent = `无法确认：${error.message}`
+  } finally {
+    state.busy = false
+  }
+}
+
 function renderRecords() {
   const host = $('record-list')
   host.replaceChildren()
@@ -2012,7 +2068,11 @@ async function continueTask(task) {
   state.lastExecutionId = null
   state.selectionReady = false
   state.dirs = task.rangeRoots.map((scope) => scope.path)
-  state.exclusions = { dirs: [], keywords: [], extensions: [] }
+  state.exclusions = structuredClone(task.exclusions)
+  for (const input of document.querySelectorAll('#type-row input')) {
+    input.checked = task.includeTypes.includes(input.value)
+  }
+  renderExclusions()
   renderDirs()
   updateScanButton()
   showPage('organize')
@@ -2022,9 +2082,18 @@ async function continueTask(task) {
     if (state.proposals.some((item) => item.attempted)) {
       const history = await invoke(`GET /v1/tasks/${task.id}/executions`)
       const evidence = new Map(state.proposals.map((item) => [item.id, item]))
-      const items = history.items.flatMap((batch) => batch.items.map((item) => ({
-        ...item, batchId: batch.executionId, evidence: evidence.get(item.proposalId),
-      })))
+      const latest = new Map()
+      for (const batch of history.items) {
+        if (batch.revert?.result === 'completed') state.revertedBatchIds.add(batch.executionId)
+        for (const item of batch.items) {
+          if (latest.has(item.proposalId)) continue
+          latest.set(item.proposalId, {
+            ...item, batchId: batch.executionId, evidence: evidence.get(item.proposalId),
+            result: item.result === 'success' && state.revertedBatchIds.has(batch.executionId) ? 'reverted' : item.result,
+          })
+        }
+      }
+      const items = [...latest.values()]
       if (items.length) renderExecution({ executionId: items[0].batchId, items })
       continueSources()
     }
@@ -2248,24 +2317,23 @@ async function runSearch(strategy = 'keyword') {
   const host = $('search-result')
   const sequence = ++searchSequence
   host.replaceChildren(el('div', 'empty', strategy === 'localModel' ? '本地模型正在解析查询…' : '搜索中…'))
-  const scope = currentScope()
+  const scope = currentScope() === 'index'
+    ? { type: 'index', roots: (state.indexes ?? []).map((item) => item.roots[0]) }
+    : { type: 'records' }
   try {
     const result = await invoke('POST /v1/search', {
       query,
-      scope:
-        scope === 'index'
-          ? { type: 'index', roots: (state.indexes ?? []).map((item) => item.roots[0]) }
-          : { type: 'records' },
+      scope,
       limit: 50,
       strategy,
     })
-    if (sequence === searchSequence) renderSearchResults(result, query)
+    if (sequence === searchSequence) renderSearchResults(result, query, scope)
   } catch (error) {
     if (sequence === searchSequence) host.replaceChildren(el('div', 'empty', `搜索失败：${error.message}`))
   }
 }
 
-function renderSearchResults(result, query) {
+function renderSearchResults(result, query, scope) {
   const host = $('search-result')
   host.replaceChildren()
   const summary = el('div', 'hint')
@@ -2295,13 +2363,74 @@ function renderSearchResults(result, query) {
       ),
     )
     const actions = el('div', 'row')
+    if (item.actions?.includes('open')) {
+      const open = el('button', 'btn btn-sm', '打开文件')
+      open.type = 'button'
+      open.addEventListener('click', async () => {
+        try {
+          await invoke('POST /v1/search/open', { fileId: item.fileId, scope })
+          setStatus('已交给系统默认应用')
+        } catch (error) {
+          setStatus(`打开失败：${error.message}`)
+        }
+      })
+      actions.append(open)
+    }
     const reveal = el('button', 'btn btn-sm', '定位')
     reveal.type = 'button'
     reveal.disabled = item.stale
-    reveal.addEventListener('click', () => void revealPath(item.path))
+    reveal.addEventListener('click', async () => {
+      try {
+        const result = await invoke('POST /v1/search/reveal', { fileId: item.fileId, scope })
+        setStatus(result.revealed ? '已在资源管理器中定位' : '无法定位文件')
+      } catch (error) {
+        setStatus(`定位失败：${error.message}`)
+      }
+    })
     actions.append(reveal)
     card.append(actions)
     host.append(card)
+  }
+}
+
+async function clearApplicationData() {
+  if (state.busy || state.scanning) return
+  const button = $('clear-application-data')
+  const status = $('clear-application-status')
+  state.busy = true
+  button.disabled = true
+  try {
+    const ok = await askConfirm({
+      title: '清除全部整理数据？',
+      lines: ['当前设备的整理记录、撤销记录、查找索引、分类缓存和应用日志将被清除。',
+        '清除后无法从应用内撤销此前的整理。用户文件、软件设置和模型凭据会保留。'],
+      okText: '确认清除整理数据',
+    })
+    if (!ok) return
+    const result = await invoke('DELETE /v1/settings/application-data', { confirm: true })
+    ++searchSequence
+    clearTaskPreview()
+    closeDrawer()
+    state.records = []
+    state.recordDetail = null
+    state.indexes = []
+    $('record-detail').hidden = true
+    $('record-items').replaceChildren()
+    $('result-items').replaceChildren()
+    $('recovery-review-items').replaceChildren()
+    $('search-result').replaceChildren()
+    renderRecords()
+    renderIndexList()
+    const incomplete = []
+    if (!result.databaseCompacted || !result.walTruncated) incomplete.push('数据库空间尚未完成压缩或清理，可稍后重试')
+    if (result.logs.failed.length) incomplete.push(`未清除日志：${result.logs.failed.join('、')}`)
+    status.textContent = `已清除 ${result.tasksCleared} 次整理和 ${result.indexDocumentsCleared} 条索引。${incomplete.join('。')}`
+  } catch (error) {
+    status.textContent = `清除未完成：${error.message}`
+  } finally {
+    state.busy = false
+    button.disabled = false
+    updatePreviewToolbar()
   }
 }
 
@@ -2471,6 +2600,11 @@ $('search-input').addEventListener('keydown', (event) => {
 })
 $('add-index-root').addEventListener('click', addIndexRoot)
 $('refresh-index').addEventListener('click', () => void loadIndexes())
+$('clear-application-data').addEventListener('click', () => void clearApplicationData())
+$('refresh-recovery-review').addEventListener('click', () => void loadRecoveryReviews())
+$('recovery-review').addEventListener('toggle', () => {
+  if ($('recovery-review').open) void loadRecoveryReviews()
+})
 
 document.querySelectorAll('input[name="search-scope"]').forEach((radio) => {
   radio.addEventListener('change', () => {

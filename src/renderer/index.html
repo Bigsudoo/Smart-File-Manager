@@ -622,8 +622,8 @@
               <div class="row" style="margin-top: 16px">
                 <select id="action-batch" aria-label="重试或撤销的批次" hidden></select>
                 <button id="retry-failed" class="btn btn-sm" type="button" hidden>重试失败项</button>
-                <button id="revert-all" class="btn btn-danger" type="button" disabled>撤销本次执行</button>
-                <button id="revert-recoverable" class="btn" type="button" disabled>仅撤销可恢复项</button>
+                <button id="revert-all" class="btn btn-danger" type="button" disabled>撤销当前批次</button>
+                <button id="revert-recoverable" class="btn" type="button" disabled>仅撤销本批可恢复项</button>
                 <span class="hint">撤销前会确认范围；被修改或被占用的项标「不可恢复」，绝不覆盖（BR-09）</span>
               </div>
               <div id="revert-summary" class="hint" style="margin-top: 12px"></div>
@@ -680,6 +680,12 @@
                 <button id="refresh-records" class="btn btn-sm" type="button">刷新</button>
               </div>
               <p id="record-status" class="hint" role="status"></p>
+              <details id="recovery-review" class="note">
+                <summary>异常恢复</summary>
+                <button id="refresh-recovery-review" class="btn btn-sm" type="button">刷新核对记录</button>
+                <p id="recovery-review-status" class="hint" role="status"></p>
+                <div id="recovery-review-items"></div>
+              </details>
               <div id="record-list"></div>
 
               <div id="record-detail" class="card" hidden style="margin-top: 14px">
@@ -816,6 +822,14 @@
                 <button id="reload-settings" class="btn" type="button">重新读取</button>
                 <span id="settings-status" class="hint"></span>
               </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>本地数据</h2>
+              </div>
+              <button id="clear-application-data" class="btn btn-danger" type="button">清除全部整理数据…</button>
+              <p id="clear-application-status" class="hint" role="status"></p>
             </div>
 
             <div class="card">

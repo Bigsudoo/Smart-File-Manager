@@ -181,7 +181,7 @@ export class Journal {
          JOIN (SELECT execution_item_id, MAX(seq) AS seq FROM journal GROUP BY execution_item_id) m
            ON m.execution_item_id = j.execution_item_id AND m.seq = j.seq
          WHERE j.state = 'committed'
-         ORDER BY j.created_at`,
+         ORDER BY j.created_at, j.rowid`,
       )
       .all() as Record<string, unknown>[]
     return rows.map(mapRow)

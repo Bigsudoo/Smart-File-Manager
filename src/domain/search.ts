@@ -1,94 +1,105 @@
-/** FR-13、FR-14：检索现有本地快照，模型意图仅作为确定性检索的输入。 */
-import { basename, extname, relative, resolve } from 'node:path'
+import { basename, extname, relative } from 'node:path'
 import type { Database } from './db.ts'
 import { DomainError } from './errors.ts'
 import type { FileOps } from './file-ops.ts'
+import { canOpenDocument, resolveOpenDocument } from './open-proposal.ts'
+import { emptyExclusions } from './paths.ts'
+import type { ProtectedPolicy } from './policy.ts'
 import type { SearchIntent } from './search-intent.ts'
-import type { SearchInput, SearchItem, SearchResponse } from './types.ts'
+import { authorizedRoots, availableLocation, searchLocations, searchRows, type SearchRow } from './search-location.ts'
+import type { Exclusions, SearchInput, SearchItem, SearchResponse, SearchScope } from './types.ts'
 
-interface SearchRow {
-  id: string
-  path: string
-  root: string | null
-  rel_path: string | null
-  name: string | null
-  file_type: string
-  size: number
-  mtime_ms: number
-  snippet: string | null
-  tokens: string | null
-  reason: string | null
+interface Candidate {
+  row: SearchRow
+  snapshot: SearchRow
+  name: string
+  evidence: string
+  score: number
 }
 
 export async function searchFiles(
   db: Database, ops: FileOps, input: SearchInput,
   analyzeSearch: (query: string) => Promise<SearchIntent | undefined>,
+  readExclusions: () => Exclusions = emptyExclusions,
 ): Promise<SearchResponse> {
   const started = Date.now()
   const query = String(input.query ?? '').trim()
   if (!query) throw new DomainError('E_INVALID_ARGUMENT', '搜索词不能为空')
   const limit = Math.min(Math.max(input.limit ?? 20, 1), 100)
+  const rows = searchRows(db, input.scope)
+  const hasRows = rows.any()
   const scope = input.scope?.type === 'index' ? 'index' : 'records'
-  let note = '范围：已整理记录'
-  let rows: SearchRow[]
-  if (scope === 'index') {
-    const roots = (input.scope.roots ?? []).map((root) => resolve(root))
-    const where = roots.length ? `WHERE root IN (${roots.map(() => '?').join(',')})` : ''
-    rows = db.prepare(
-      `SELECT id, path, root, NULL AS rel_path, name, file_type, size, mtime_ms, snippet, tokens, NULL AS reason
-       FROM index_docs ${where} LIMIT 50000`,
-    ).all(...roots) as unknown as SearchRow[]
-    note = rows.length
-      ? `范围：索引（${roots.length || '全部'} 个目录）`
-      : '该范围尚未建立索引，不可检索（请先建立索引）'
-  } else {
-    rows = db.prepare(
-      // 撤销同样追加成功的反向移动。失败的执行或重试不能改变定位路径。
-      `WITH latest AS (
-         SELECT proposal_id, MAX(rowid) AS seq FROM execution_items
-         WHERE result = 'success' GROUP BY proposal_id
-       )
-       SELECT f.id, COALESCE(e.to_path, f.abs_path) AS path, NULL AS root, f.rel_path, NULL AS name,
-              f.file_type, f.size, f.mtime_ms, p.snippet,
-              COALESCE(p.keywords, '') || ' ' || COALESCE(p.topic, '') AS tokens, p.reason
-       FROM files f LEFT JOIN proposals p ON p.file_id = f.id
-       LEFT JOIN latest l ON l.proposal_id = p.id
-       LEFT JOIN execution_items e ON e.rowid = l.seq`,
-    ).all() as unknown as SearchRow[]
-  }
-
+  let note = scope === 'records' ? '范围：已整理记录'
+    : !hasRows ? '该范围尚未建立索引，不可检索（请先建立索引）'
+      : input.scope.roots?.length ? '范围：所选索引目录' : '范围：全部索引目录'
   let intent: SearchIntent | undefined
-  if (rows.length && input.strategy === 'localModel') {
+  if (hasRows && input.strategy === 'localModel') {
     try {
       intent = await analyzeSearch(query)
     } catch {
-      // E06：模型不可达、超时或返回非法意图时沿用关键词查询。
+      // E06：模型故障时按关键词查找。
     }
     note += intent ? ' · 智能查找' : ' · 本地模型不可用或未能解析查询，已切回关键词查找'
   }
 
+  const locate = searchLocations(db)
+  const exclusions = readExclusions()
   const tokens = tokenizeQuery(query)
-  const candidates: Array<{ row: SearchRow; name: string; evidence: string; score: number }> = []
-  for (const row of rows) {
+  const candidates: Candidate[] = []
+  const order = (left: Candidate, right: Candidate) => right.score - left.score
+  for (const snapshot of rows.rows()) {
+    const path = locate(snapshot)
+    if (!availableLocation(snapshot, path, exclusions)) continue
+    const row = path === snapshot.path ? snapshot : { ...snapshot, path, name: null, rel_path: basename(snapshot.path) }
     const name = row.name ?? basename(row.path)
     const result = intent ? scoreIntent(row, name, intent) : {
       score: scoreText(row, name, query.toLowerCase(), tokens),
       evidence: row.snippet || row.reason || '',
     }
-    if (result.score > 0) candidates.push({ row, name, ...result })
+    if (result.score > 0) candidates.push({ row, snapshot, name, ...result })
+    if (candidates.length >= limit + 512) {
+      candidates.sort(order)
+      candidates.length = limit
+    }
   }
-  candidates.sort((a, b) => b.score - a.score)
 
   const items: SearchItem[] = []
-  for (const { row, name, evidence } of candidates.slice(0, limit)) {
+  for (const { row, snapshot, name, evidence } of candidates.sort(order).slice(0, limit)) {
+    const stale = await isStale(ops, row, row.path)
+    // Rules can change while filesystem checks are in progress.
+    if (!availableLocation(snapshot, row.path, readExclusions())) continue
     items.push({
-      fileId: row.id, name, path: row.path, snippet: evidence, type: row.file_type, size: row.size,
-      modifiedAt: new Date(row.mtime_ms).toISOString(),
-      stale: (await ops.statFile(row.path)) === null,
-      actions: ['viewTaskHistory'],
+      fileId: row.id, name, path: row.path, snippet: stale ? '' : evidence, type: row.file_type, size: row.size,
+      modifiedAt: new Date(row.mtime_ms).toISOString(), stale,
+      actions: stale ? [] : canOpenDocument(row.path) ? ['open', 'revealInFolder'] : ['revealInFolder'],
     })
   }
   return { items, tookMs: Date.now() - started, staleCount: items.filter((item) => item.stale).length, note }
+}
+
+async function isStale(ops: FileOps, row: SearchRow, path: string): Promise<boolean> {
+  const current = await ops.statFile(path)
+  return !current || current.size !== row.size || Math.round(current.mtimeMs) !== row.mtime_ms
+}
+
+export async function resolveSearchResultPath(
+  db: Database, ops: FileOps, fileId: string, scope: SearchScope, policy: ProtectedPolicy, exclusions: Exclusions,
+  requireOpenable: boolean,
+): Promise<string> {
+  if (typeof fileId !== 'string' || !fileId || (scope?.type !== 'records' && scope?.type !== 'index')) {
+    throw new DomainError('E_INVALID_ARGUMENT', '缺少检索结果标识或范围')
+  }
+  const row = searchRows(db, scope, fileId).first()
+  if (!row) throw new DomainError('E_TASK_NOT_FOUND', '检索结果已不存在，请重新查找')
+  const path = searchLocations(db)(row)
+  if (!availableLocation(row, path, exclusions)) {
+    throw new DomainError('E_PATH_EXCLUDED', '检索结果已移出索引范围或被排除')
+  }
+  const canonical = await resolveOpenDocument(path, authorizedRoots(row), exclusions, policy, requireOpenable)
+  if (await isStale(ops, row, canonical)) {
+    throw new DomainError('E_SOURCE_CHANGED', '文件已变化，请重新扫描或重建索引')
+  }
+  return canonical
 }
 
 function scoreIntent(row: SearchRow, name: string, intent: SearchIntent): { score: number; evidence: string } {

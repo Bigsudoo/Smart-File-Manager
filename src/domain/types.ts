@@ -68,6 +68,7 @@ export interface CreateTaskInput {
 
 /** 扫描到的文件快照（对应 FileRecord）。 */
 export interface ScannedFile {
+  contentHash?: string
   absPath: string
   relPath: string
   size: number
@@ -87,6 +88,7 @@ export interface Proposal {
   fromPath: string
   targetPath: string
   status: ProposalStatus
+  requiresRescan?: boolean
   attempted?: boolean
   confidenceTier: ConfidenceTier
   keywords: string[]
@@ -108,6 +110,7 @@ export interface ProposalCounts {
 export interface ProposalPage {
   items: Proposal[]
   counts: ProposalCounts
+  executionReadyCount?: number
   nextCursor: string | null
 }
 

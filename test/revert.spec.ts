@@ -129,6 +129,14 @@ describe('撤销成功路径', () => {
 })
 
 describe('BR-09：内容变化与占用', () => {
+  it('历史提交缺少校验值时不允许盲目撤销', async () => {
+    const { taskId, executionId } = await executeAll()
+    db.prepare("UPDATE journal SET content_hash = NULL WHERE state = 'committed'").run()
+    const report = await service.revert(taskId, { executionId })
+    assert.equal(report.items.length, 2)
+    for (const item of report.items) assert.equal(item.code, 'E_UNDO_CONFLICT')
+  })
+
   it('执行后内容被修改：标 notRecoverable，文件不被覆盖', async () => {
     const { taskId, executionId } = await executeAll()
     const target = join(scanRoot, '学术科研', '实验报告', '实验一-实验报告.pdf')
@@ -250,13 +258,13 @@ describe('FR-12：撤销失败与重试', () => {
     assert.equal(service.listExecutions(taskId).items.length, 1)
   })
 
-  it('部分成功后以 reverted 展示，重试只移动失败项', async () => {
+  it('部分撤销不会把整个任务标为已撤销，重试只移动失败项', async () => {
     const { taskId, executionId, targets } = await executeAll()
     const [blockedTarget] = targets as [string, string]
     service = new TaskService(db, fakePolicy(), undefined, new OccupiedFileOps(new Set([blockedTarget])))
     const partial = await service.revert(taskId, { executionId })
     assert.equal(partial.result, 'partially_completed')
-    assert.equal(service.getTask(taskId).status, 'reverted')
+    assert.equal(service.getTask(taskId).status, 'completed')
     const failed = partial.items.find((item) => item.result === 'failed')
     assert.ok(failed)
     assert.equal(partial.items.filter((item) => item.result === 'reverted').length, 1)
@@ -265,6 +273,7 @@ describe('FR-12：撤销失败与重试', () => {
     service = new TaskService(db, fakePolicy(), undefined, available)
     const retry = await service.revert(taskId, { executionId })
     assert.equal(retry.result, 'completed')
+    assert.equal(service.getTask(taskId).status, 'reverted')
     assert.deepEqual(retry.items.map((item) => item.executionItemId), [failed.executionItemId])
     assert.deepEqual(available.attempts, [blockedTarget])
     await assert.rejects(service.revert(taskId, { executionId }), fullyReverted)
