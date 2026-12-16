@@ -94,14 +94,23 @@ function nameSuggestions(items) {
   return suggestions
 }
 
-function reviewNames(members) {
+function reviewNames(members, manual = false) {
   if (state.busy) return
-  const drafts = nameSuggestions(state.proposals)
+  const drafts = manual ? members.map(item => {
+    const name = item.targetPath.split(/[\\/]/).pop()
+    const dot = name.lastIndexOf('.')
+    return { item, stem: dot > 0 ? name.slice(0, dot) : name, selected: true }
+  }) : nameSuggestions(state.proposals)
   if (!drafts.length) return
   const taskId = state.taskId
   const visible = new Set((members ?? state.visibleItems).map((item) => item.id))
   const local = drafts.filter(({ item }) => visible.has(item.id))
   const dialog = $('name-dialog')
+  dialog.returnValue = ''
+  const title = manual ? '修改文件名' : '根据正文建议文件名'
+  dialog.setAttribute('aria-label', title)
+  dialog.querySelector('h2').textContent = title
+  dialog.querySelector('p').textContent = '可逐项编辑勾选的文件名，扩展名固定。保存只更新预览，确认执行前不会改动文件。'
   const host = $('name-list')
   const scope = $('name-scope')
   const apply = $('name-apply')
@@ -118,7 +127,7 @@ function reviewNames(members) {
   function update() {
     const count = list.filter((draft) => draft.selected).length
     status.textContent = (list === local ? '当前列表' : '整个任务') + '已选 ' + count + ' / ' + list.length + ' 项，仅更新预览'
-    apply.textContent = '采纳所选（' + count + '）'
+    apply.textContent = (manual ? '保存所选（' : '采纳所选（') + count + '）'
     apply.disabled = !count
     $('name-prev').disabled = !page
     $('name-next').disabled = (page + 1) * size >= list.length
@@ -139,19 +148,21 @@ function reviewNames(members) {
       input.type = 'text'
       input.value = draft.stem
       input.setAttribute('aria-label', item.fileName + ' 的新文件名')
+      input.setAttribute('aria-label', item.fromPath + ' 的新名称')
       input.oninput = () => {
         draft.stem = input.value
         check.checked = draft.selected = true
         update()
       }
-      const ext = item.fileName.match(/\.[^.]+$/)?.[0] ?? ''
+      const leaf = item.fromPath.split(/[\\/]/).pop()
+      const ext = leaf.lastIndexOf('.') > 0 ? leaf.slice(leaf.lastIndexOf('.')) : ''
       input.onchange = () => {
         if (ext && input.value.toLowerCase().endsWith(ext.toLowerCase())) {
           draft.stem = input.value = input.value.slice(0, -ext.length)
         }
       }
       input.maxLength = 255 - ext.length
-      pair.append(check, el('strong', undefined, item.fileName), el('span', undefined, '→'), input, el('span', undefined, ext))
+      pair.append(check, el('strong', undefined, leaf), el('span', undefined, '→'), input, el('span', undefined, ext))
       card.append(pair, el('div', 'path-line', item.fromPath), el('div', 'reason-line', item.snippet))
       host.append(card)
     }
@@ -209,7 +220,7 @@ function reviewNames(members) {
     } finally {
       saving = state.busy = false
       for (const control of dialog.querySelectorAll('button, input, select')) control.disabled = false
-      dialog.close()
+      dialog.close('updated')
       updatePreviewToolbar()
     }
     const errors = rejected.slice(0, 3).map((issue) => {
@@ -266,6 +277,70 @@ function promptConflicts(force = false) {
   renderCollisions(rows)
 }
 
+// 同一建议可能同时命中原名和建议名。按建议 ID 同步勾选，独立于整理预览的执行选择。
+function relatedEditor() {
+  const all = $('related-all')
+  const move = $('related-move')
+  const rename = $('related-rename')
+  const entries = new Map()
+  const selected = new Map()
+  const update = () => {
+    all.checked = selected.size === entries.size
+    all.indeterminate = selected.size > 0 && !all.checked
+    $('related-count').textContent = '已选 ' + selected.size + ' / ' + entries.size + ' 个文件'
+    move.disabled = rename.disabled = !selected.size
+  }
+  function select(item, checked) {
+    if (checked) selected.set(item.id, item)
+    else selected.delete(item.id)
+    for (const check of entries.get(item.id).checks) check.checked = checked
+  }
+  all.checked = all.indeterminate = false
+  all.onchange = () => {
+    for (const { item } of entries.values()) select(item, all.checked)
+    update()
+  }
+  rename.onclick = () => reviewNames([...selected.values()], true)
+  move.onclick = async () => {
+    const items = [...selected.values()]
+    const operation = await askTargetDirectory(items, targetDirectory(items[0].targetPath))
+    if (!operation || state.busy) return
+    const page = move.closest('.page')
+    state.busy = page.inert = $('nav').inert = true
+    try {
+      const result = await patchProposals([operation])
+      if (result) refreshRelatedReview()
+    } finally {
+      state.busy = page.inert = $('nav').inert = false
+      updatePreviewToolbar()
+    }
+  }
+  return (card, item) => {
+    const row = el('div', 'related-file')
+    const check = el('input')
+    check.type = 'checkbox'
+    check.setAttribute('aria-label', '选择 ' + item.fromPath)
+    if (!entries.has(item.id)) entries.set(item.id, { item, checks: [] })
+    entries.get(item.id).checks.push(check)
+    check.onchange = () => { select(item, check.checked); update() }
+    const label = el('label')
+    label.append(check, ' ' + item.fromPath, el('div', 'path-line', '→ ' + item.targetPath))
+    const edit = el('button', 'btn btn-sm', '改名')
+    edit.onclick = () => reviewNames([item], true)
+    row.append(label, edit)
+    card.append(row)
+    update()
+  }
+}
+
+function refreshRelatedReview() {
+  if ($('review-related').hidden) showPage('organize')
+  else {
+    renderCollisions([])
+    $('collision-status').textContent = $('status').textContent
+  }
+}
+
 function renderCollisions(rows) {
   const host = $('conflict-list')
   host.replaceChildren()
@@ -277,12 +352,14 @@ function renderCollisions(rows) {
   status.textContent = policy.value = ''
   $('collision-title').textContent = '处理同名文件 · ' + rows.length + ' 项目标冲突'
   for (const control of [all.parentElement, $('collision-count'), policy, apply]) control.hidden = !rows.length
+  $('related-tools').hidden = Boolean(rows.length)
   const relatedHost = $('related-names')
   relatedHost.replaceChildren()
   const drafts = nameSuggestions(state.proposals)
   const stems = new Map(drafts.map(({ item, stem }) => [item.id, stem]))
   if (!rows.length) {
     const related = state.relatedNames
+    const addMember = relatedEditor()
     $('collision-title').textContent = '核对同名文件'
     $('page-title').textContent = '核对同名文件'
     $('page-sub').textContent = '仅供对比，目标冲突在整理预览中单独处理'
@@ -303,7 +380,7 @@ function renderCollisions(rows) {
         head.append(adopt)
       }
       card.append(head)
-      for (const item of members) card.append(el('div', 'path-line', item.fromPath + ' → ' + item.targetPath))
+      for (const item of members) addMember(card, item)
       details.append(card)
     }
     relatedHost.append(details)

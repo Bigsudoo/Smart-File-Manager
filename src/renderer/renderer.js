@@ -1121,6 +1121,7 @@ async function patchProposals(operations) {
     return result
   } catch (error) {
     setStatus(`操作失败：${error.message}`)
+    if (!$('related-tools').hidden) $('collision-status').textContent = error.message
   }
 }
 
@@ -2518,8 +2519,7 @@ for (const button of document.querySelectorAll('[data-close]')) {
 document.body.append($('name-dialog'))
 $('name-dialog').addEventListener('close', () => {
   if (!$('conflict-list').closest('.page').hidden) {
-    if ($('review-related').hidden) showPage('organize')
-    else renderCollisions([])
+    if ($('name-dialog').returnValue === 'updated') refreshRelatedReview()
   } else promptConflicts()
 })
 $('refresh-preview').addEventListener('click', () => {

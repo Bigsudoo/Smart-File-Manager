@@ -36,7 +36,7 @@ async function exercise() {
   $('global-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
   check(calls.at(-1).body.strategy === 'keyword', '整理页搜索策略改变')
 
-  const conflict = { id: 'a', fileName: file.name, fromPath: file.path, targetPath: 'D:/示例/教学/课件/演出安排.pdf' }
+  const conflict = { id: 'a', status: 'pending', confidenceTier: 'high', fileName: file.name, fromPath: file.path, targetPath: 'D:/示例/教学/课件/演出安排.pdf' }
   state.relatedNames = [{ labels: [file.name], members: [conflict, { ...conflict, id: 'b' }] }]
   showPage('collisions')
   renderCollisions([conflict])
@@ -44,6 +44,28 @@ async function exercise() {
   renderCollisions([])
   check(!$('conflict-list').children.length && $('related-names').children.length === 1, '同名核对重复')
 
+  state.taskId = 'demo'
+  state.taskStatus = 'ready'
+  state.proposals = state.relatedNames[0].members
+  const patches = []
+  window.folio.invoke = async (action, body) => {
+    if (action.startsWith('PATCH')) patches.push(body.operations)
+    return { status: 200, body: { applied: 2, items: action.endsWith('/proposals') ? state.proposals : [],
+      rangeRoots: [{ path: 'D:/示例' }], status: 'ready' } }
+  }
+  $('related-all').click()
+  const moving = $('related-move').onclick()
+  $('retarget-path').value = 'D:/示例/活动'
+  $('retarget-form').requestSubmit()
+  await moving
+  check(patches[0][0].op === 'setTarget' && patches[0][0].proposalIds.join() === 'a,b', '批量改目录范围不正确')
+  $('related-all').click()
+  $('related-rename').click()
+  const names = $('name-list').querySelectorAll('input[type=text]')
+  check(names.length === 2, '没有正文建议时无法批量改名')
+  names.forEach((input, i) => { input.value = '演出' + i; input.oninput() })
+  await $('name-apply').onclick()
+  check(patches[1].length === 2 && patches[1][1].fileStem === '演出1' && patches[1][1].proposalIds.join() === 'b', '改名建议错误')
   showPage('organize')
   showStep(4)
   state.resultTree = buildResultTree([{ result: 'success', fromPath: file.path, toPath: conflict.targetPath }], ['D:/示例'])

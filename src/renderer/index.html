@@ -390,6 +390,10 @@
       .compare-text td { border:1px solid var(--border); padding:4px 8px; }
       .compare-text tr:nth-child(odd) { background:var(--surface-2); }
       #collision-tools { position:sticky; top:134px; z-index:3; background:var(--surface); padding:12px 0; border-bottom:1px solid var(--border); }
+      .related-file { display:flex; gap:10px; align-items:center; padding:8px 0; border-top:1px solid var(--border); margin-top:8px; }
+      .related-file label { flex:1; min-width:0; cursor:pointer; overflow-wrap:anywhere; }
+      #related-tools input, .related-file input { accent-color:var(--accent); }
+      #collision-status { overflow-wrap:anywhere; }
       #related-names summary { cursor:pointer; font-weight:600; padding:12px 0; }
       #related-names .path-line { overflow-wrap:anywhere; }
       #related-names details { margin-bottom:14px; }
@@ -495,6 +499,12 @@
                   <option value="later">稍后决定</option>
                 </select>
                 <button class="btn btn-primary" id="apply-conflicts">应用勾选项</button>
+                <div id="related-tools" class="row" hidden>
+                  <label><input type="checkbox" id="related-all"> 全选</label>
+                  <span id="related-count" class="hint"></span>
+                  <button id="related-move" class="btn btn-primary">改目标目录</button>
+                  <button id="related-rename" class="btn">批量改名</button>
+                </div>
                 <span class="hint" role="status" id="collision-status"></span>
               </div>
               <div id="related-names"></div>
