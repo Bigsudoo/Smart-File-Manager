@@ -52,3 +52,53 @@ function collectPreviewGroups(proposals, scopeRoots) {
 
   return groups
 }
+
+// 预览和结果共用目录树。展开状态按完整路径保存，筛选时沿用原树的范围。
+const collapsedFolders = new WeakMap()
+
+function renderFolderTree(list, roots, active, count, select) {
+  const collapsed = collapsedFolders.get(list) ?? new Set()
+  collapsedFolders.set(list, collapsed)
+  const names = new Set()
+  const repeated = new Set()
+  const label = node => node.label.split(/[\\/]/).pop() || node.label
+  for (const node of roots) {
+    if (names.has(label(node))) repeated.add(label(node))
+    names.add(label(node))
+  }
+  function append(node, parent, trail) {
+    const path = [...trail, node.key]
+    const row = el('div', 'folder-row')
+    const children = el('div', 'folder-children')
+    const toggle = el('button', 'folder-toggle')
+    toggle.type = 'button'
+    toggle.setAttribute('aria-label', '展开或折叠 ' + node.path)
+    toggle.style.visibility = node.children.size ? 'visible' : 'hidden'
+    function refresh() {
+      children.hidden = collapsed.has(node.key)
+      toggle.setAttribute('aria-expanded', String(!children.hidden))
+      toggle.textContent = children.hidden ? '▸' : '▾'
+    }
+    toggle.onclick = () => {
+      if (children.hidden) collapsed.delete(node.key)
+      else collapsed.add(node.key)
+      refresh()
+    }
+    if (active.includes(node.key) && active.at(-1) !== node.key) collapsed.delete(node.key)
+    refresh()
+    const button = el('button', 'category')
+    button.type = 'button'
+    button.title = node.path
+    button.setAttribute('aria-pressed', String(active.at(-1) === node.key))
+    const name = !trail.length && repeated.has(label(node)) ? node.path : label(node)
+    button.append(el('span', '', name), el('small', '', String(count(node, path))))
+    button.onclick = () => select(node, path)
+    row.append(toggle, button)
+    parent.append(row)
+    if (node.children.size) {
+      parent.append(children)
+      for (const child of node.children.values()) append(child, children, path)
+    }
+  }
+  for (const node of roots) append(node, list, [])
+}

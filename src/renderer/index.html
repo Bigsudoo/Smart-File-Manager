@@ -297,6 +297,12 @@
         width: 100%; padding: 11px 10px; margin-bottom: 3px; text-align: left;
         background: transparent; border: 0; border-radius: 8px; color: var(--muted);
       }
+      .folder-row { display: flex; align-items: center; }
+      .folder-toggle { width: 22px; flex: none; border: 0; background: transparent; color: var(--muted); }
+      .folder-children { margin-left: 11px; padding-left: 6px; border-left: 1px solid var(--border); }
+      .folder-row .category { min-width: 0; padding: 7px 6px; }
+      .folder-row .category::before { content: '📁'; font-size: 13px; }
+      .folder-row .category span { flex: 1; }
       .category span { overflow-wrap: anywhere; }
       .category:hover { background: var(--surface-2); }
       .category[aria-pressed=true] { color: var(--accent-strong); background: var(--accent-weak); font-weight: 600; }
@@ -374,6 +380,9 @@
       .compare-text td { border:1px solid var(--border); padding:4px 8px; }
       .compare-text tr:nth-child(odd) { background:var(--surface-2); }
       #collision-tools { position:sticky; top:134px; z-index:3; background:var(--surface); padding:12px 0; border-bottom:1px solid var(--border); }
+      #related-names summary { cursor:pointer; font-weight:600; padding:12px 0; }
+      #related-names .path-line { overflow-wrap:anywhere; }
+      #related-names details { max-height:35vh; overflow:auto; margin-bottom:14px; }
       #conflict-list .row { margin-top:10px; }
       #conflict-list input[type=text] { flex:1; min-width:160px; }
       #conflict-list .path-line { overflow-wrap:anywhere; }
@@ -478,6 +487,7 @@
                 <button class="btn btn-primary" id="apply-conflicts">应用勾选项</button>
                 <span class="hint" role="status" id="collision-status"></span>
               </div>
+              <div id="related-names"></div>
               <div id="conflict-list"></div>
             </div>
           </section>

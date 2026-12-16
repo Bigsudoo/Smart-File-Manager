@@ -39,19 +39,50 @@ function rankedFiles(items, terms, results = false) {
     .filter(row => Number.isFinite(row.score)).sort((a,b) => a.score - b.score).map(row => row.file)
 }
 
-// FR-07：按文件生成可编辑候选名。关键词必须能从原文中核对，保留手动名称和避让重名的结果。
-function suggestedStem(item) {
-  if (!item.snippet || item.attempted || item.status !== 'pending') return ''
+// FR-07：按文件生成可编辑候选名。关键词必须能从原文中核对，保留手动名称和已核对的避让结果。
+function suggestedStem(item, automaticTarget) {
+  if (!item.snippet || item.attempted || !['pending', 'conflict'].includes(item.status)) return ''
   const name = item.fromPath.split(/[\\/]/).pop()
-  if (name !== item.targetPath.split(/[\\/]/).pop()) return ''
+  if (automaticTarget !== item.targetPath && name !== item.targetPath.split(/[\\/]/).pop()) return ''
   const stem = name.replace(/\.[^.]*$/, '').normalize('NFKC')
-  if (!/^(?:(?:新建|未命名|无标题|未知|默认|扫描件?|文件|文本|文档|资料|副本|第|份|批|报告|图片|下载|复印件|copy|untitled|document|doc|scan|img|file|temp|test|word|pdf|[一二三四五六七八九十百\d\s_.()\-])+|[a-f0-9]{8,}|[a-z]{1,4}\d{3,})$/i.test(stem)) return ''
+  // 长随机字母串和字母数字混排编号。保留常见英文词和有意义的短名称。
+  const opaque = /^[a-z\d]{8,}$/i.test(stem) &&
+    (/[bcdfghjklmnpqrstvwxyz]{5}/i.test(stem) || /(?:[a-z]\d+){2}|\d[a-z]+\d/i.test(stem))
+  if (!opaque && !/^(?:(?:新建|未命名|无标题|未知|默认|扫描件?|文件|文本|文档|资料|副本|第|份|批|报告|图片|下载|复印件|copy|untitled|document|doc|scan|img|file|temp|test|word|pdf|[一二三四五六七八九十百\d\s_.()\-])+|[a-f0-9]{8,}|[a-z]{1,4}\d{3,})$/i.test(stem)) return ''
   const snippet = item.snippet.normalize('NFKC')
   const words = [...new Set((item.keywords ?? []).map((word) => word.normalize('NFKC').trim())
     .filter((word) => /^[\p{L}\p{N}]{2,20}$/u.test(word) && /\p{L}/u.test(word) &&
       snippet.includes(word) && !/^(文件|资料|文档|未归类|内容|未知|附件|正文)$/.test(word)))]
-  const title = snippet.match(/^(?:\s*[#《【]?\s*)([\p{L}\p{N}]{2,28}(?:会议纪要|申请表|通知|报告|方案|计划|总结|合同|协议|清单|说明书|课程表|教案|讲义|论文|手册|记录|证明))/u)?.[1]
-  const candidate = title || words.slice(0, 3).join('-')
+  const title = snippet.match(/^(?:\s*[#《【]?\s*)([\p{L}\p{N}]{2,28}(?:会议纪要|申请表|申请|通知|报告|方案|计划|总结|合同|协议|清单|说明书|课程表|教案|讲义|论文|手册|记录|证明))/u)?.[1]
+  const heading = snippet.trim().match(/^([\p{L}\p{N}]{4,24})(?=\s|[，。；：、]|$)/u)?.[1]
+  const keywords = words.slice(0, 3).join('-')
+  const candidate = title || (keywords.length >= 3 && keywords) || (opaque && heading) || ''
   if (candidate.length < 3 || candidate === stem || /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(candidate)) return ''
   return candidate
+}
+
+// 原名和正文建议名仅用于提示，真正的目标冲突由主进程判定（FR-08）。
+function relatedNames(items, drafts) {
+  const stems = new Map(drafts.map(({ item, stem }) => [item.id, stem]))
+  const groups = new Map()
+  for (const item of items) {
+    if (item.attempted || item.status === 'excluded') continue
+    const name = item.fromPath.split(/[\\/]/).pop()
+    const stem = stems.get(item.id)
+    const proposed = stem && stem + (name.match(/\.[^.]+$/)?.[0] ?? '')
+    for (const label of [name, proposed, item.targetPath.split(/[\\/]/).pop()]) {
+      if (!label) continue
+      const key = label.toLowerCase()
+      if (!groups.has(key)) groups.set(key, { label, items: new Map() })
+      groups.get(key).items.set(item.id, item)
+    }
+  }
+  const unique = new Map()
+  for (const { label, items } of groups.values()) {
+    if (items.size < 2) continue
+    const key = JSON.stringify([...items.keys()])
+    if (!unique.has(key)) unique.set(key, { labels: [], members: [...items.values()] })
+    unique.get(key).labels.push(label)
+  }
+  return [...unique.values()]
 }

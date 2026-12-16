@@ -59,22 +59,13 @@ function renderResultNavigation() {
   const list = $('result-category-list')
   const scroll = list.parentElement.scrollTop
   list.replaceChildren()
-  const labels = new Set()
-  const duplicates = new Set()
-  for (const node of root.children) {
-    if (labels.has(node.label)) duplicates.add(node.label)
-    labels.add(node.label)
-  }
-  for (const node of [root, ...root.children]) {
-    const button = el('button', 'category')
-    button.setAttribute('aria-pressed', String(node === (trail[1] || root)))
-    button.title = node.path || node.label
-    const name = el('span', '', node.label)
-    if (duplicates.has(node.label) && node !== root) name.append(el('small', '', targetDirectory(node.path)))
-    button.append(name, el('b', '', String(node.files.length)))
-    button.onclick = () => selectResultFolder(node)
-    list.append(button)
-  }
+  const all = el('button', 'category')
+  all.type = 'button'
+  all.setAttribute('aria-pressed', String(folder === root))
+  all.append(el('span', '', root.label), el('small', '', String(root.files.length)))
+  all.onclick = () => selectResultFolder(root)
+  list.append(all)
+  renderFolderTree(list, root.children, trail.map(node => node.key), node => node.files.length, selectResultFolder)
   list.parentElement.scrollTop = scroll
   const crumbs = $('result-crumbs')
   crumbs.replaceChildren()

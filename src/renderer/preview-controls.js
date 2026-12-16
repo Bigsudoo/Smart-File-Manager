@@ -88,18 +88,18 @@ function nameSuggestions(items) {
   if (!state.suggestNamesFromContent || state.taskStatus !== 'ready') return []
   const suggestions = []
   for (const item of items) {
-    const stem = suggestedStem(item)
+    const stem = suggestedStem(item, state.automaticTargets?.get(item.id))
     if (stem) suggestions.push({ item, stem, selected: true })
   }
   return suggestions
 }
 
-function reviewNames() {
+function reviewNames(members) {
   if (state.busy) return
   const drafts = nameSuggestions(state.proposals)
   if (!drafts.length) return
   const taskId = state.taskId
-  const visible = new Set(state.visibleItems.map((item) => item.id))
+  const visible = new Set((members ?? state.visibleItems).map((item) => item.id))
   const local = drafts.filter(({ item }) => visible.has(item.id))
   const dialog = $('name-dialog')
   const host = $('name-list')
@@ -243,8 +243,10 @@ function pendingCollisions() {
 function renderReviews() {
   const collisions = pendingCollisions()
   const names = nameSuggestions(state.proposals)
-  $('review-conflicts').hidden = !collisions.length || state.taskStatus !== 'ready'
-  $('review-conflicts').textContent = '处理同名文件（' + collisions.length + '）'
+  const related = relatedNames(state.proposals, names)
+  state.relatedNames = related
+  $('review-conflicts').hidden = (!collisions.length && !related.length) || state.taskStatus !== 'ready'
+  $('review-conflicts').textContent = '处理同名文件（' + collisions.length + ' 项冲突 · ' + related.length + ' 组同名）'
   $('review-names').hidden = !names.length || state.taskStatus !== 'ready'
   $('review-names').textContent = '批量采纳改名（' + names.length + '）'
   $('review-tools').hidden = $('review-names').hidden && $('review-conflicts').hidden
@@ -257,7 +259,10 @@ function promptConflicts(force = false) {
   if (state.step !== 3 || $('stepbar').hidden || state.taskStatus !== 'ready' ||
       document.querySelector('dialog[open], .modal:not([hidden])')) return
   const rows = pendingCollisions()
-  if (!rows.length || (!force && rows.every(row => state.notifiedConflicts.has(row.id)))) return
+  const related = state.relatedNames ?? []
+  if (!rows.length && !related.length) return
+  if (!force && rows.every(row => state.notifiedConflicts.has(row.id)) &&
+      (!related.length || state.notifiedConflicts.has('related'))) return
   showPage('collisions')
   renderCollisions(rows)
 }
@@ -271,7 +276,37 @@ function renderCollisions(rows) {
   const status = $('collision-status')
   const back = $('collision-back')
   status.textContent = policy.value = ''
-  $('collision-title').textContent = '待处理 · ' + rows.length + ' 个同名文件'
+  $('collision-title').textContent = '处理同名文件 · ' + rows.length + ' 项目标冲突'
+  for (const control of [all.parentElement, $('collision-count'), policy, apply]) control.hidden = !rows.length
+  const relatedHost = $('related-names')
+  relatedHost.replaceChildren()
+  const drafts = nameSuggestions(state.proposals)
+  const stems = new Map(drafts.map(({ item, stem }) => [item.id, stem]))
+  const related = state.relatedNames ?? []
+  if (related.length) {
+    state.notifiedConflicts.add('related')
+    const details = el('details')
+    details.open = true
+    details.append(el('summary', '', '原名或建议名相同 · ' + related.length + ' 组（可选核对）'),
+      el('p', 'hint', '不同目录可保留同名文件。批量策略只应用于目标冲突，采纳改名后会重新检查。'))
+    for (const { labels, members } of related) {
+      const card = el('div', 'list-card')
+      const first = members[0]
+      const compare = el('button', 'btn btn-sm', '对比预览')
+      compare.onclick = () => compareConflict({ fromPath:first.fromPath, proposalId:first.id, incoming:first }, [], members)
+      const head = el('div', 'row')
+      head.append(el('strong', '', labels.join(' → ')), compare)
+      if (members.some(item => stems.has(item.id))) {
+        const adopt = el('button', 'btn btn-sm', '采纳或修改建议名')
+        adopt.onclick = () => reviewNames(members)
+        head.append(adopt)
+      }
+      card.append(head)
+      for (const item of members) card.append(el('div', 'path-line', item.fromPath + ' → ' + item.targetPath))
+      details.append(card)
+    }
+    relatedHost.append(details)
+  }
   const choices = []
   function update() {
     const count = choices.filter(c => c.draft.checked).length

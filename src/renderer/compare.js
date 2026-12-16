@@ -36,7 +36,7 @@ async function previewPdf(content, view, tools, register) {
 }
 
 // FR-08：只按原目标分组，避免将不同目录的同名文件混在一起。
-function compareConflict(row, rows) {
+function compareConflict(row, rows, related = []) {
   const dialog = $('compare-dialog')
   const key = (path) => previewPathKey(path.replaceAll('\\', '/'))
   const original = row.originalTargetPath || (!row.resolved && row.targetPath)
@@ -48,6 +48,7 @@ function compareConflict(row, rows) {
     seen.add(key(path))
     peers.push({ path, item, existing })
   }
+  for (const item of related) add(item.fromPath, item)
   if (original) {
     if (row.existing) {
       const scanned = state.proposals.find(item => key(item.fromPath) === key(original) &&

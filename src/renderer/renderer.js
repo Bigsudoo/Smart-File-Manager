@@ -415,7 +415,10 @@ function clearTaskPreview() {
   state.executionReadyCount = 0
   state.revertedBatchIds.clear()
   $('conflict-list').replaceChildren()
+  $('related-names').replaceChildren()
   state.conflicts = []
+  state.relatedNames = []
+  state.automaticTargets = new Map()
   state.selectionReady = false
   state.selected.clear()
   $('preview-groups').replaceChildren()
@@ -744,7 +747,7 @@ function renderProposalRow(proposal, onSelectionChange = () => {}) {
 
   if (state.folderTerms.length) body.append(evidenceLine(proposal, state.folderTerms))
   else if (proposal.reason) body.append(el('div', 'reason-line', proposal.reason))
-  const suggested = state.suggestNamesFromContent && suggestedStem(proposal)
+  const suggested = state.suggestNamesFromContent && suggestedStem(proposal, state.automaticTargets.get(proposal.id))
   if (suggested && state.taskStatus === 'ready') {
     body.append(el('div', 'path-line', '正文建议名 · ' + suggested + (proposal.fileName.match(/\.[^.]+$/)?.[0] ?? '')))
   }
@@ -958,6 +961,8 @@ function sourceItems() {
 }
 
 function renderPreview() {
+  state.automaticTargets = new Map(state.conflicts.filter(row => row.resolved && row.strategy === 'keepBoth' &&
+    !state.reviewedConflicts.has(row.id)).map(row => [row.proposalId, row.targetPath]))
   const counts = state.counts ?? { total: 0, pending: 0, confirmed: 0, excluded: 0, conflict: 0, needReview: 0 }
   $('preview-summary').textContent = `共 ${counts.total} 条 · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
   $('preview-summary').append(state.previewScopeRoots.length > 1
@@ -1046,36 +1051,28 @@ function renderCategories(categories, groups, total) {
   const list = $('category-list')
   const scroll = $('categories').scrollTop
   list.replaceChildren()
-  function addCategory(key, name, count, path) {
-    const button = el('button', 'category')
-    button.type = 'button'
-    button.title = path
-    button.setAttribute('aria-pressed', String(key === state.category))
-    button.append(el('span', undefined, name), el('small', undefined, String(count)))
-    button.addEventListener('click', () => {
-      resetFolderSearch()
-      state.category = key
-      state.previewGroupsCollapsed = false
-      state.previewGroupOverrides.clear()
-      renderPreview()
-      window.scrollTo(0, 0)
-      list.querySelector('[aria-pressed=true]')?.focus({ preventScroll: true })
-    })
-    list.append(button)
+  function select(node, path) {
+    resetFolderSearch()
+    state.category = path[0] ?? null
+    state.folderTrail = path.slice(1)
+    state.previewGroupsCollapsed = false
+    state.previewGroupOverrides.clear()
+    renderPreview()
+    window.scrollTo(0, 0)
+    list.querySelector('[aria-pressed=true]')?.focus({ preventScroll: true })
   }
-  addCategory(null, '全部文件', total, '全部分类')
-  const nameOf = (group) => group.label.split(/[\\/]/).pop() || group.label
-  const names = new Map()
-  for (const group of categories.values()) {
-    const name = nameOf(group)
-    names.set(name, (names.get(name) ?? 0) + 1)
-  }
-  const sorted = [...categories.values()].sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'zh-CN'))
-  for (const group of sorted) {
-    const name = nameOf(group)
-    addCategory(group.key, names.get(name) > 1 ? group.path : name, groups.get(group.key)?.count ?? 0, group.path)
-  }
-
+  const all = el('button', 'category')
+  all.type = 'button'
+  all.setAttribute('aria-pressed', String(!state.category))
+  all.append(el('span', '', '全部文件'), el('small', '', String(total)))
+  all.onclick = () => select(null, [])
+  list.append(all)
+  const sorted = [...categories.values()].sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+  renderFolderTree(list, sorted, [state.category, ...state.folderTrail], (node, path) => {
+    let group = groups.get(path[0])
+    for (const key of path.slice(1)) group = group?.children.get(key)
+    return group?.count ?? 0
+  }, select)
   $('categories').scrollTop = scroll
 }
 
@@ -2534,11 +2531,17 @@ for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
 
 $('folder-query').addEventListener('input', renderPreview)
 $('review-conflicts').onclick = () => promptConflicts(true)
-$('review-names').onclick = reviewNames
+$('review-names').onclick = () => reviewNames()
 for (const button of document.querySelectorAll('[data-close]')) {
   button.onclick = () => button.closest('dialog').close()
 }
-$('name-dialog').addEventListener('close', () => promptConflicts())
+document.body.append($('name-dialog'))
+$('name-dialog').addEventListener('close', () => {
+  if (!$('conflict-list').closest('.page').hidden) {
+    showPage('organize')
+    if (!$('review-conflicts').hidden) promptConflicts(true)
+  } else promptConflicts()
+})
 $('refresh-preview').addEventListener('click', () => {
   if (!state.taskId || state.busy) return
   setStatus('正在更新预览…')
