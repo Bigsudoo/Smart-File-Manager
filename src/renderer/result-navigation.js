@@ -24,31 +24,31 @@ function buildResultTree(items, roots) {
 
 function selectResultFolder(folder) {
   state.resultFolder = folder
-  state.resultGroup = null
-  state.resultReturn = null
   resetResultView()
   window.scrollTo(0, 0)
 }
 
-function openResultGroup(key, folder) {
-  state.resultReturn = { folder: state.resultFolder, page: state.resultPage, y: window.scrollY, key }
-  state.resultFolder = folder
-  state.resultGroup = key
-  renderResultList()
-  window.scrollTo(0, 0)
-  $('result-back').focus({ preventScroll: true })
+function resultEntries(folder) {
+  const directories = [...folder.children.values()].map(directory => ({ directory }))
+  return directories.concat((folder.items ?? []).map(entry => entry.item))
 }
 
-function returnToResultSummary() {
-  const saved = state.resultReturn
-  if (!saved) return
-  state.resultFolder = saved.folder
-  state.resultReturn = state.resultGroup = null
-  $('result-query').value = $('result-filter').value = ''
-  renderResultList(saved.page)
-  const button = [...$('result-items').querySelectorAll('button')].find(node => node.dataset.group === saved.key)
-  button?.focus({ preventScroll: true })
-  window.scrollTo(0, saved.y)
+function resultFolderButton(directory) {
+  const button = el('button', 'result-row result-directory')
+  button.type = 'button'
+  button.title = directory.path
+  button.append(el('span', '', '📁  ' + directory.label), el('span', 'hint', '文件夹'),
+    el('span', '', directory.files.length + ' 个文件'))
+  function enter() {
+    selectResultFolder(directory)
+    $('result-back').focus({ preventScroll: true })
+  }
+  button.onclick = event => {
+    if (!event.detail) return enter()
+    button.focus()
+  }
+  button.ondblclick = enter
+  return button
 }
 
 function renderResultNavigation() {
@@ -76,15 +76,10 @@ function renderResultNavigation() {
     button.onclick = () => selectResultFolder(node)
     crumbs.append(button)
   }
-  if (state.resultGroup) {
-    const status = el('button', '', state.resultGroup.split(' · ')[0] + '明细')
-    status.disabled = true
-    crumbs.append(el('span', '', '›'), status)
-  }
   crumbs.lastElementChild.setAttribute('aria-current', 'page')
   crumbs.scrollLeft = crumbs.scrollWidth
-  $('result-back').hidden = !state.resultReturn
-  const scope = state.resultGroup ? '当前分组' : folder === root ? '本次整理' : folder.label
+  $('result-back').hidden = !folder.parent
+  const scope = folder === root ? '本次整理' : folder.label
   $('result-query').placeholder = '在「' + scope + '」中搜索'
   $('result-query').setAttribute('aria-label', $('result-query').placeholder)
 }

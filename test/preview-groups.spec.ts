@@ -30,6 +30,12 @@ test('FR-10：不同目录下同名分类独立计数，分类包含子目录的
   assert.equal(tree.children[0].files.length, 2)
   assert.equal(tree.children[1].files.length, 1)
   assert.equal(tree.locations.get(files[2]).parent, tree.children[0])
+  const entries = runInNewContext(resultScript + '\nresultEntries')
+  const [directory, direct] = entries(tree.children[0])
+  assert.equal(directory.directory.label, '教案')
+  assert.equal(direct, files[0])
+  assert.equal(entries(directory.directory)[0], files[2])
+  assert.equal(entries(tree).length, 2)
 })
 
 const collect = runInNewContext(`${groupingScript}\ncollectPreviewGroups`) as

@@ -54,6 +54,7 @@ function collectPreviewGroups(proposals, scopeRoots) {
 }
 
 // 预览和结果共用目录树。展开状态按完整路径保存，筛选时沿用原树的范围。
+const lastFolderClick = new WeakMap()
 const collapsedFolders = new WeakMap()
 
 function renderFolderTree(list, roots, active, count, select) {
@@ -92,7 +93,18 @@ function renderFolderTree(list, roots, active, count, select) {
     button.setAttribute('aria-pressed', String(active.at(-1) === node.key))
     const name = !trail.length && repeated.has(label(node)) ? node.path : label(node)
     button.append(el('span', '', name), el('small', '', String(count(node, path))))
-    button.onclick = () => select(node, path)
+    // 单击选中后列表会重建，第二击可能落在新的按钮上。
+    button.onclick = event => {
+      const last = lastFolderClick.get(list)
+      if (node.children.size && event.detail && last?.key === node.key &&
+          (event.detail === 2 || event.timeStamp - last.time < 500)) {
+        lastFolderClick.delete(list)
+        toggle.click()
+        return
+      }
+      lastFolderClick.set(list, event.detail ? { key: node.key, time: event.timeStamp } : null)
+      select(node, path)
+    }
     row.append(toggle, button)
     parent.append(row)
     if (node.children.size) {

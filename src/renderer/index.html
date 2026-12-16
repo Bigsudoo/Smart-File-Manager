@@ -330,6 +330,9 @@
         border-bottom:1px solid var(--border); position:sticky; top:134px; z-index:4; }
       #result-explorer .searchbox { border-radius:7px; }
       #result-query { width:clamp(180px,25vw,400px); color:var(--text); }
+      .result-directory { width:100%; background:transparent; color:inherit; font:inherit; border:0; text-align:left; cursor:pointer; }
+      .result-directory:hover, .result-directory:focus { background:var(--accent-weak); }
+      .result-directory:focus { outline:1px solid var(--accent); outline-offset:-1px; }
       #result-back { white-space:nowrap; }
       #result-categories small { display:block; margin-top:3px; font-weight:400; }
       #result-card .card-head { flex-wrap: wrap; }
@@ -456,7 +459,7 @@
           </div>
         </header>
         <div id="result-explorer" hidden>
-          <button type="button" id="result-back" class="btn btn-sm" hidden>← 返回汇总</button>
+          <button type="button" id="result-back" class="btn btn-sm" hidden>← 上一级</button>
           <nav id="result-crumbs" aria-label="执行结果路径"></nav>
           <label class="searchbox">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg>
