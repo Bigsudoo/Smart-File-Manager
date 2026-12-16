@@ -257,7 +257,7 @@ describe('歧义闸门：只送歧义子集', () => {
     const item = proposalOf(service, id, '财务报表.md')
     assert.equal(item.snippet, text)
     assert.equal(item.confidenceTier, 'low')
-    assert.match(item.reason, /财务报表.*求职简历.*冲突/)
+    assert.match(item.reason, /财务报表.*求职材料.*冲突/)
     assert.ok(!rec.calls.flat().some(file => file.fileName === '季度财务报表.md'))
     assert.equal(proposalOf(service, id, '季度财务报表.md').confidenceTier, 'medium')
   })

@@ -68,7 +68,7 @@ export const LEAF_EVIDENCE: ReadonlyMap<string, readonly string[]> = new Map([
   ['申请材料', ['申请', '证明', '表格']],
   ['物品管理', ['物品', '交接', '清点', '盘点']],
   ...PURPOSES.map(([, leaf, ...aliases]): [string, string[]] => [
-    leaf, [leaf, ...aliases, ...(leaf === '宣传文案' ? ['产品推广'] : [])],
+    leaf, [leaf, ...aliases, ...(leaf === '营销推广' ? ['产品推广'] : [])],
   ]),
   ['报告', ['报告', '汇报', '评估', '调研']],
   ['笔记', ['笔记', '摘录', '随记', '心得']],

@@ -362,16 +362,35 @@ describe('FR-06：跨场景用途白名单', () => {
   it('区分完整词、交叠词及真正的用途冲突', () => {
     for (const [name, expected] of [
       ['本月报价单.xlsx', '报价单'], ['本周报销单.pdf', '票据'], ['周工作总结.docx', '工作成果'],
-      ['新产品推广方案.pptx', '营销方案'], ['新产品推广文案.docx', '宣传文案'],
-      ['年度项目计划.pptx', '项目任务'], ['王明_ＣＶ.pdf', '求职简历'], ['My_Cover_Letter.pdf', '求职信'],
-      ['简历-个人简历.pdf', '求职简历'], ['opencv.pdf', '未归类'], ['报告.pdf', '未归类'],
+      ['新产品推广方案.pptx', '营销推广'], ['新产品推广文案.docx', '营销推广'],
+      ['年度项目计划.pptx', '项目任务'], ['王明_ＣＶ.pdf', '求职材料'], ['My_Cover_Letter.pdf', '求职材料'],
+      ['简历-个人简历.pdf', '求职材料'], ['opencv.pdf', '未归类'], ['报告.pdf', '未归类'],
       ['新建文档.pdf', '未归类'], ['周报名表.xlsx', '未归类'],
     ] as const) assert.equal(analyzeRuleMatches(file(name)).classification.subdir, expected, name)
-    assert.deepEqual(correctModelTopic('求职_个人简历.pdf', '人事与求职'), { topic: '人事与求职', leaf: '求职简历' })
+    assert.deepEqual(correctModelTopic('求职_个人简历.pdf', '人事与求职'), { topic: '人事与求职', leaf: '求职材料' })
     assert.equal(analyzeRuleMatches(file('全家福.jpg', 'image')).classification.subdir, '家庭相册')
     const conflict = analyzeRuleMatches(file('个人简历与体检报告.pdf'))
     assert.equal(conflict.classification.confidenceTier, 'low')
     assert.equal(conflict.classification.subdir, '未归类')
     assert.ok(conflict.ambiguityReasons.includes('rule-conflict'))
+  })
+
+  it('九组旧名归入标准目录，同组混合名称不构成用途冲突或两条独立证据', () => {
+    for (const [first, second, leaf] of [
+      ['求职简历', '求职信', '求职材料'], ['招聘信息', '面试资料', '招聘面试'],
+      ['入职材料', '离职材料', '入离职材料'], ['营销方案', '宣传文案', '营销推广'],
+      ['招标文件', '投标文件', '招投标材料'], ['海报设计', '品牌设计', '视觉设计'],
+      ['差旅行程', '旅行计划', '行程计划'], ['交通预订', '住宿预订', '出行预订'],
+      ['开题报告', '研究计划', '科研准备'],
+    ] as const) {
+      assert.equal(canonicalLeaf(first), leaf)
+      assert.equal(canonicalLeaf(second), leaf)
+      assert.equal(CLASSIFICATION_SUBDIRS.has(first), false)
+      assert.equal(CLASSIFICATION_SUBDIRS.has(second), false)
+      const result = analyzeRuleMatches(file(first + '与' + second + '.docx'), first + '、' + second)
+      assert.equal(result.classification.subdir, leaf)
+      assert.equal(result.classification.confidenceTier, 'medium')
+      assert.equal(result.isAmbiguous, false)
+    }
   })
 })
