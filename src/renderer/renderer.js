@@ -148,6 +148,7 @@ function setSettingsStatus(text) {
 /* ---------------- 导航 ---------------- */
 
 function showPage(name) {
+  if (!$('drawer').hidden) closeDrawer()
   window.scrollTo(0, 0)
   for (const item of document.querySelectorAll('#nav .nav-item[data-page]')) {
     item.classList.toggle('is-active', item.dataset.page === (name === 'collisions' ? 'organize' : name))
@@ -172,6 +173,7 @@ function showPage(name) {
 const stepCards = ['auth-card', 'analysis-card', 'preview-card', 'result-card']
 
 function showStep(step) {
+  if (step !== 3 && !$('drawer').hidden) closeDrawer()
   state.step = step
   updateStepbar()
   if (!$('stepbar').hidden) window.scrollTo(0, 0)
@@ -611,8 +613,15 @@ function tierBadge(tier) {
   return badge
 }
 
-function openDrawer(proposal) {
-  $('drawer-title').textContent = proposal.fileName
+let inspectedId = null
+let drawerTimer
+
+function openDrawer(proposal, row) {
+  clearTimeout(drawerTimer)
+  document.querySelector('.proposal.is-inspected')?.classList.remove('is-inspected')
+  inspectedId = proposal.id
+  row.classList.add('is-inspected')
+  $('drawer-title').textContent = proposal.fromPath.split(/[\\/]/).pop()
   const body = $('drawer-body')
   body.replaceChildren()
   const addKv = (label, value) => {
@@ -631,7 +640,7 @@ function openDrawer(proposal) {
 
   const actions = $('drawer-actions')
   actions.replaceChildren()
-  const openFile = el('button', 'btn btn-sm', '打开文件')
+  const openFile = el('button', 'btn btn-primary', '打开文件')
   openFile.type = 'button'
   const openStatus = el('div', 'hint')
   openStatus.setAttribute('role', 'status')
@@ -646,7 +655,7 @@ function openDrawer(proposal) {
       openFile.disabled = false
     }
   })
-  body.append(openStatus)
+  body.prepend(openStatus)
   const rename = el('button', 'btn btn-sm', '重命名…')
   rename.type = 'button'
   rename.disabled = proposal.attempted || proposal.status === 'excluded' || state.taskStatus !== 'ready'
@@ -684,7 +693,7 @@ function openDrawer(proposal) {
       applyName.disabled = false
     }
   })
-  body.append(renameForm)
+  body.prepend(renameForm)
   const retarget = el('button', 'btn btn-sm', '改目标…')
   retarget.type = 'button'
   retarget.disabled = proposal.attempted || proposal.status === 'excluded' || state.taskStatus !== 'ready'
@@ -693,7 +702,7 @@ function openDrawer(proposal) {
   })
   const exclude = el('button', 'btn btn-sm btn-danger', '排除此文件')
   exclude.type = 'button'
-  exclude.disabled = proposal.attempted || proposal.status === 'excluded'
+  exclude.disabled = rename.disabled
   exclude.addEventListener('click', async () => {
     await patchProposals([{ op: 'exclude', proposalIds: [proposal.id] }])
     closeDrawer()
@@ -702,20 +711,25 @@ function openDrawer(proposal) {
 
   const drawer = $('drawer')
   drawer.hidden = false
-  requestAnimationFrame(() => drawer.classList.add('is-open'))
+  body.scrollTop = 0
+  drawer.classList.add('is-open')
 }
 
 function closeDrawer() {
   const drawer = $('drawer')
+  inspectedId = null
+  document.querySelector('.proposal.is-inspected')?.classList.remove('is-inspected')
+  clearTimeout(drawerTimer)
   drawer.classList.remove('is-open')
-  setTimeout(() => {
+  drawerTimer = setTimeout(() => {
     drawer.hidden = true
   }, 160)
 }
 
 function renderProposalRow(proposal, onSelectionChange = () => {}) {
-  const row = el('div', 'proposal')
+  const row = el('div', 'proposal preview-columns')
   row.dataset.id = proposal.id
+  row.classList.toggle('is-inspected', inspectedId === proposal.id)
 
   const check = document.createElement('input')
   check.type = 'checkbox'
@@ -730,22 +744,10 @@ function renderProposalRow(proposal, onSelectionChange = () => {}) {
   })
 
   const body = el('div')
-  const nameLine = el('div', 'file-name')
-  nameLine.append(el('span', undefined, proposal.fileName))
-  const plannedName = proposal.targetPath.split(/[\\/]/).pop()
-  const originalName = proposal.fromPath.split(/[\\/]/).pop()
-  if (plannedName !== originalName) nameLine.append(el('strong', 'to', '→ ' + plannedName))
-  nameLine.append(el('span', `tag tag-${proposal.status}`, proposal.attempted ? '已执行' : STATUS_LABEL[proposal.status] ?? proposal.status))
-  body.append(nameLine)
-
-  const paths = el('div', 'path-line')
-  paths.append(el('span', undefined, proposal.fromPath))
-  paths.append(el('span', undefined, ' → '))
-  paths.append(el('span', 'to', proposal.targetPath))
-  body.append(paths)
-
+  body.append(movementLine(proposal.fromPath, proposal.targetPath, state.previewScopeRoots))
+  const status = el('span', 'tag tag-' + proposal.status, proposal.attempted ? '已执行' : STATUS_LABEL[proposal.status] ?? proposal.status)
   if (state.folderTerms.length) body.append(evidenceLine(proposal, state.folderTerms))
-  else if (proposal.reason) body.append(el('div', 'reason-line', proposal.reason))
+  else if (proposal.reason) body.title = proposal.reason
   const suggested = state.suggestNamesFromContent && suggestedStem(proposal, state.automaticTargets.get(proposal.id))
   if (suggested && state.taskStatus === 'ready') {
     body.append(el('div', 'path-line', '正文建议名 · ' + suggested + (proposal.fileName.match(/\.[^.]+$/)?.[0] ?? '')))
@@ -765,12 +767,12 @@ function renderProposalRow(proposal, onSelectionChange = () => {}) {
   detail.type = 'button'
   detail.addEventListener('click', (event) => {
     event.stopPropagation()
-    openDrawer(proposal)
+    openDrawer(proposal, row)
   })
   actions.append(detail)
 
-  row.append(check, tierBadge(proposal.confidenceTier), body, actions)
-  row.addEventListener('click', () => openDrawer(proposal))
+  row.append(check, tierBadge(proposal.confidenceTier), body, status, actions)
+  row.addEventListener('click', () => openDrawer(proposal, row))
   return row
 }
 
@@ -829,6 +831,7 @@ function renderPreviewGroup(entry, onSelectionChange = () => {}) {
       return
     }
     const fragment = document.createDocumentFragment()
+    if (items.length) fragment.append(movementHeader(true))
     for (const item of items.sort((a, b) => a.fileName.localeCompare(b.fileName))) {
       fragment.append(renderProposalRow(item, syncSelection))
     }
@@ -1016,6 +1019,7 @@ function renderPreview() {
     more.hidden = shown >= files.length
     more.textContent = '继续显示文件（已显示 ' + shown + ' / ' + files.length + '，勾选范围包含全部匹配项）'
   }
+  if (files.length) rows.append(movementHeader(true))
   rows.append(more)
   more.onclick = appendPage
   appendPage()
@@ -1302,16 +1306,26 @@ function renderResultList(page = 0) {
   $('result-prev').disabled = state.resultPage === 0
   $('result-next').disabled = state.resultPage === pages - 1
   $('result-reset').disabled = !filter && !$('result-query').value
+  let headerShown = false
   for (const item of rows.slice(state.resultPage * size, (state.resultPage + 1) * size)) {
     if (item.directory) {
       host.append(resultFolderButton(item.directory))
       continue
     }
-    const row = el('div', 'result-row')
+    if (!headerShown) {
+      host.append(movementHeader(false))
+      headerShown = true
+    }
+    const row = el('div', 'result-row result-columns')
     const info = el('div')
-    info.append(el('div', 'file-name', resultPath(item)))
-    const other = item.result === 'success' ? '原位置 · ' + item.fromPath : '整理目标 · ' + item.toPath
-    info.append(el('div', 'path-line', other))
+    const paths = el('details', 'result-paths')
+    const summary = el('summary')
+    summary.append(movementLine(item.fromPath, item.toPath, state.previewScopeRoots, item.result))
+    summary.title = '展开完整路径'
+    paths.append(summary, el('div', 'path-line', '原路径：' + item.fromPath),
+      el('div', 'path-line', '目标路径：' + item.toPath),
+      el('div', 'path-line', '当前位置：' + resultPath(item)))
+    info.append(paths)
     if (item.errorCode) info.append(el('div', 'reason-line', [item.errorCode, explainError(item.errorCode), item.message].join(' ')))
     if (words.length && item.evidence) {
       const p = item.evidence
@@ -1319,7 +1333,7 @@ function renderResultList(page = 0) {
     }
     const reveal = el('button', 'btn btn-sm', '定位')
     reveal.onclick = () => void revealPath(resultPath(item))
-    row.append(info, reveal, el('span', item.errorCode ? 'status-bad' : 'status-ok', resultLabels[item.result] ?? item.result))
+    row.append(info, el('span', item.errorCode ? 'status-bad' : 'status-ok', resultLabels[item.result] ?? item.result), reveal)
     host.append(row)
   }
 }

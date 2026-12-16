@@ -205,8 +205,47 @@
       .group-title input { accent-color: var(--accent); }
 
       .proposal {
-        display: grid; grid-template-columns: 18px 56px 1fr auto; gap: 12px; align-items: start;
-        padding: 10px 10px; border-radius: 10px; cursor: pointer;
+        border-bottom:1px solid var(--border); cursor:pointer;
+      }
+      .preview-columns, #result-card .result-columns {
+        display:grid; gap:8px; align-items:center; padding:6px 10px; border-radius:4px;
+        grid-template-columns:18px 56px minmax(0,1fr) 58px 132px;
+      }
+      #result-card .result-columns { grid-template-columns:minmax(0,1fr) 58px 60px; }
+      .preview-columns .tag { justify-self:start; white-space:nowrap; }
+      .preview-columns .row-actions { justify-content:flex-end; }
+      .movement-header { color:var(--muted); background:var(--surface-2); font-size:12px; margin-top:6px; }
+      .movement-header > :last-child { text-align:right; }
+      .movement, .movement-route, .movement-name { display:grid; gap:8px; align-items:center; min-width:0; }
+      .movement { grid-template-columns:minmax(0, 42fr) minmax(0, 58fr); font-size:12px; }
+      .movement-name { grid-template-columns:32px minmax(0,1fr); }
+      .movement-title { font-weight:500; font-size:13px; }
+      .movement-route { grid-template-columns:minmax(0,1fr) 42px minmax(0,1fr); }
+      .movement-title, .previous-name, .movement-route span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .movement-route .movement-source, .movement-route .movement-target { direction:rtl; text-align:left; }
+      .movement-source, .previous-name, .direction, .not-moved .movement-target { color:var(--muted); }
+      .movement-target, .not-moved .movement-source { color:var(--accent-strong); }
+      .previous-name { font-size:11px; margin-top:2px; }
+      .direction { text-align:center; }
+      .file-kind { background:var(--surface-2); color:var(--muted); border:1px solid currentColor; font:600 10px/18px var(--font); border-radius:4px; text-align:center; }
+      .file-kind[data-kind^=DOC] { color:var(--accent-strong); }
+      .file-kind[data-kind^=XLS] { color:var(--ok); }
+      .file-kind[data-kind=PDF] { color:var(--danger); }
+      .file-kind[data-kind^=PPT] { color:var(--orange); }
+      .result-paths summary { list-style:none; cursor:pointer; }
+      .result-paths .movement-name::after { content:'▸'; color:var(--muted); }
+      .result-paths[open] .movement-name::after { content:'▾'; }
+      .result-paths .movement-name { grid-template-columns:32px minmax(0,1fr) 14px; }
+      .result-columns.result-row:hover { background:var(--surface-2); }
+      #preview-groups, #result-items { container-type:inline-size; }
+      @container (max-width:760px) {
+        .movement { grid-template-columns:minmax(0,1fr); gap:3px; }
+        .movement-route { display:flex; gap:6px; font-size:11px; }
+        .movement-route .direction { flex:none; }
+        .movement-header .movement-route { display:none; }
+        .movement-header .movement > span::after { content:' · 原目录 → 目标目录'; }
+        .preview-columns { grid-template-columns:16px 52px minmax(0,1fr) 58px 54px; gap:5px; }
+        .preview-columns .row-actions button { width:100%; padding:3px 1px; white-space:nowrap; }
       }
       .proposal:hover { background: var(--surface-2); }
       .proposal input[type="checkbox"] { margin-top: 3px; accent-color: var(--accent); }
@@ -262,8 +301,9 @@
         transform: translateX(100%); transition: transform .18s ease; z-index: 30; display: flex; flex-direction: column;
       }
       .drawer.is-open { transform: translateX(0); }
+      @starting-style { .drawer.is-open { transform:translateX(100%); } }
       .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
-      .drawer-head h3 { margin: 0; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+      .drawer-head h3 { max-height:4.5em; overflow:auto; margin: 0; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
       .drawer-head button { flex: none; white-space: nowrap; }
       .drawer-body { padding: 16px 18px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
       .drawer-body .kv { display: flex; flex-direction: column; gap: 3px; }
@@ -271,7 +311,12 @@
       .drawer-body .kv div { font-family: var(--mono); font-size: 11px; word-break: break-all; }
       .drawer-rename { border-top: 1px solid var(--border); padding-top: 10px; }
       .drawer-rename input { width: 100%; margin-bottom: 8px; }
-      .drawer-actions { margin-top: auto; padding: 14px 18px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px; }
+      .drawer-actions { background:var(--accent-weak); padding:12px 14px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+      .drawer-actions .btn { padding:9px 4px; font-size:13px; font-weight:600; }
+      .drawer-actions .btn:not(.btn-danger,.btn-primary) { color:var(--accent-strong); border-color:var(--accent); }
+      .drawer-head, .drawer-actions { flex:none; }
+      .drawer-body { min-height:0; }
+      .proposal.is-inspected { background:var(--accent-weak); box-shadow:inset 3px 0 var(--accent); outline:1px solid var(--accent); outline-offset:-1px; }
 
       .modal { position: fixed; inset: 0; background: rgba(16, 24, 40, .45); display: flex; align-items: center; justify-content: center; z-index: 40; }
       .modal-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 20px 22px; width: 92%; max-width: 620px; max-height: 88vh; overflow: auto; }
@@ -343,7 +388,7 @@
       #result-back { white-space:nowrap; }
       #result-categories small { display:block; margin-top:3px; font-weight:400; }
       #result-card .card-head { flex-wrap: wrap; }
-      #result-card .result-row { grid-template-columns: minmax(0, 1fr) auto auto; overflow-wrap: anywhere; }
+      #result-card .result-row { overflow-wrap: anywhere; }
       #result-pages { margin-top: 14px; justify-content: center; }
       #revert-details summary { cursor: pointer; }
       #explorer { display:flex; gap:14px; align-items:center; padding:9px 24px; background:var(--surface); border-bottom:1px solid var(--border); position:sticky; top:134px; z-index:4; }
@@ -908,8 +953,8 @@
         <h3 id="drawer-title">依据</h3>
         <button id="drawer-close" class="btn btn-sm" type="button">关闭</button>
       </div>
-      <div class="drawer-body" id="drawer-body"></div>
       <div class="drawer-actions" id="drawer-actions"></div>
+      <div class="drawer-body" id="drawer-body"></div>
     </aside>
 
     <div id="retarget-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="retarget-title" hidden>

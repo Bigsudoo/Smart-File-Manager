@@ -98,3 +98,11 @@ test('D-05：空主题与未归类主题共用一组并保留各自目标', () =
   assert.equal(group.items[1], unclassified)
   assert.equal(group.pendingItems.length, 1)
 })
+
+test('FR-07、FR-10：目录列仅省略共同授权根，跨目录保留来源', () => {
+  const dirs = runInNewContext(groupingScript + '\nmovementDirectories')
+  const roots = ['D:/示例', 'E:/样本']
+  assert.deepEqual([...dirs('D:/示例/甲.pdf', 'd:/示例/教学/课件/乙.pdf', roots)], ['根目录', '教学 › 课件'])
+  assert.deepEqual([...dirs('D:/示例/甲.pdf', 'E:/样本/甲.pdf', roots)], ['D: › 示例', 'E: › 样本'])
+  assert.deepEqual([...dirs('D:/示例/甲.pdf', 'D:/示例副本/甲.pdf', roots)], ['D: › 示例', 'D: › 示例副本'])
+})

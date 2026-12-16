@@ -132,3 +132,66 @@ function matchesPreviewFilter(item, filter) {
   if (filter === 'review') return item.confidenceTier === 'low'
   return filter === 'all' || item.status === filter
 }
+
+// FR-07、FR-10：只省略共同授权根。保留跨根路径，避免两个来源看起来相同。
+function movementDirectories(from, to, roots) {
+  const paths = [from, to].map(path => targetDirectory(path).replaceAll('\\', '/').replace(/\/+$/, ''))
+  const keys = paths.map(previewPathKey)
+  let base = ''
+  for (const root of roots) {
+    const path = root.replaceAll('\\', '/').replace(/\/+$/, '')
+    const key = previewPathKey(path)
+    if (path.length > base.length && keys.every(dir => dir === key || dir.startsWith(key + '/'))) base = path
+  }
+  return paths.map(path => {
+    const relative = base ? path.slice(base.length + 1) : path
+    return relative.replaceAll('/', ' › ') || (base ? '根目录' : '/')
+  })
+}
+
+function movementLine(from, to, roots, result) {
+  const line = el('div', 'movement')
+  const oldName = from.split(/[\\/]/).pop()
+  const newName = to.split(/[\\/]/).pop()
+  const undone = result === 'reverted'
+  const stayed = result === 'failed' || result === 'skipped'
+  const name = stayed || undone ? oldName : newName
+  const ext = name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.') + 1).toUpperCase() : ''
+  const badge = el('span', 'file-kind', ext.slice(0, 4) || '文件')
+  badge.dataset.kind = ext
+  const file = el('div', 'movement-name')
+  const text = el('div')
+  const title = el('div', 'movement-title', name)
+  title.title = name
+  text.append(title)
+  if (oldName !== newName) {
+    const alternate = stayed || undone ? '原目标名：' + newName : '原名：' + oldName
+    const previous = el('div', 'previous-name', alternate)
+    previous.title = alternate
+    text.append(previous)
+  }
+  file.append(badge, text)
+  const [origin, destination] = movementDirectories(from, to, roots)
+  const source = el('span', 'movement-source')
+  source.append(el('bdi', '', origin))
+  const target = el('span', 'movement-target')
+  target.append(el('bdi', '', destination))
+  source.title = '原路径：' + from
+  target.title = (stayed || undone ? '原定目标：' : '目标路径：') + to
+  const route = el('div', 'movement-route')
+  route.append(source, el('span', 'direction', stayed ? '未移动' : undone ? '←' : '→'), target)
+  route.classList.toggle('not-moved', stayed || undone)
+  line.append(file, route)
+  return line
+}
+
+function movementHeader(preview) {
+  const header = el('div', 'movement-header ' + (preview ? 'preview-columns' : 'result-columns'))
+  const columns = el('div', 'movement')
+  const route = el('div', 'movement-route')
+  route.append(el('span', '', '原目录'), el('span'), el('span', '', '目标目录'))
+  columns.append(el('span', '', '文件名'), route)
+  if (preview) header.append(el('span'), el('span', '', '置信度'))
+  header.append(columns, el('span', '', '状态'), el('span', '', '操作'))
+  return header
+}
