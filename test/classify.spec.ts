@@ -130,12 +130,28 @@ describe('歧义判定：analyzeRuleMatches', () => {
     assert.equal(conflict.classification.subdir, '未归类')
   })
 
-  it('唯一命中且置信 high：不歧义（不送模型）', () => {
+  it('D-01：文件名和正文重复一个主题词只给中档，仍无需模型', () => {
     const analysis = analyzeRuleMatches(file('实验报告.docx'), '本次实验完成度较高')
     assert.equal(analysis.classification.subdir, '实验报告')
-    assert.equal(analysis.classification.confidenceTier, 'high')
+    assert.equal(analysis.classification.confidenceTier, 'medium')
     assert.equal(analysis.isAmbiguous, false)
     assert.deepEqual(analysis.ambiguityReasons, [])
+  })
+
+  it('D-01：同组字段只计一次，独立字段支持唯一用途才给高档，矛盾优先', () => {
+    const classify = (text: string) => analyzeRuleMatches(file('采购订单.xlsx'), text).classification
+    assert.equal(classify('供应商 供货商 供应商').confidenceTier, 'medium')
+    assert.equal(classify('采购订单 采购单 订购单').confidenceTier, 'medium')
+    const strong = classify('供应商 供货商 交货日期')
+    assert.equal(strong.confidenceTier, 'high')
+    assert.deepEqual(strong.keywords, ['供应商', '交货日期'])
+    const finance = analyzeRuleMatches(file('财务报表.md'), '资产 负债 净利润').classification
+    assert.equal(finance.subdir, '财务报表')
+    assert.equal(finance.confidenceTier, 'high')
+    for (const text of ['学号 总评成绩', '供应商 交货日期 学号 总评成绩', '库存台账 库位 期末余额 明细', '一只小鸟落在窗台上']) {
+      assert.equal(classify(text).confidenceTier, 'low', text)
+      assert.equal(classify(text).subdir, '未归类')
+    }
   })
 
   it('标题含主题词或泛用词时，不把材料的主题当作实际用途', () => {

@@ -54,7 +54,7 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
  * 分类提示词版本：参与缓存键计算。
  * 修改 classify() 的提示词或词表时必须递增，否则旧缓存会被错误复用（BR-07）。
  */
-export const CLASSIFY_PROMPT_VERSION = 'classify-v15'
+export const CLASSIFY_PROMPT_VERSION = 'classify-v16'
 
 const COMPACT_CLASSIFICATION_SCHEMA = {
   type: 'object',
@@ -81,6 +81,8 @@ const COMPACT_CLASSIFICATION_SCHEMA = {
 
 /** 发送给模型的单条文件信息：文件名、相对路径与最多 800 字正文片段（BR-08 预览可核对）。 */
 export interface ModelFilePayload {
+  /** 文件名缺乏正文支持时只用编号关联响应，不向模型透露名称或路径。 */
+  bodyOnly?: boolean
   fileName: string
   relPath: string
   fileType: string
@@ -308,8 +310,8 @@ export class OpenAIClient {
       JSON.stringify(
         files.map((file, index) => ({
           id: index + 1,
-          fileName: file.fileName,
-          relPath: file.relPath,
+          fileName: file.bodyOnly ? undefined : file.fileName,
+          relPath: file.bodyOnly ? undefined : file.relPath,
           fileType: file.fileType,
           snippet: file.snippet,
         })),

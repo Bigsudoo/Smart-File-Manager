@@ -81,16 +81,17 @@ beforeEach(async () => {
   scanRoot = await makeTempDir('folio-ambiguity-scan-')
   db = openDatabase(join(workDir, 'folio.db'))
 
-  // 非歧义：唯一命中「实验」+ 正文证据 → high
-  await touch(scanRoot, '实验报告.txt', '本实验完成了数据采集与结论整理')
+  // 非歧义：两项不同的正文字段共同支持实验报告。
+  await touch(scanRoot, '实验报告.txt', '实验目的与实验结果，数据采集与结论整理')
   // 歧义：未命中任何规则
   await touch(scanRoot, '苹果.txt', '水果的营养价值')
 })
 
 afterEach(async () => {
   db.close()
-  await cleanup(workDir)
+  // 先删除含有目录联接的扫描目录，再删除它指向的工作目录，避免悬空联接导致清理失败。
   await cleanup(scanRoot)
+  await cleanup(workDir)
 })
 
 describe('歧义闸门：只送歧义子集', () => {
@@ -183,9 +184,9 @@ describe('歧义闸门：只送歧义子集', () => {
   })
 
   it('文件名用途明确时仍提取并保存正文，无冲突则跳过模型', async () => {
-    await touch(scanRoot, '财务部电子发票.txt', '金额与付款日期')
+    await touch(scanRoot, '财务部电子发票.txt', '开票日期与金额')
     await touch(scanRoot, '项目会议纪要.txt', '整理参会人员与待办事项')
-    await touch(scanRoot, '房屋租赁合同.txt', '约定租赁期限')
+    await touch(scanRoot, '房屋租赁合同.txt', '约定合同期限')
     const rec = recorder()
     const service = await newService(rec.factory)
     const taskId = await scanNewTask(service)
@@ -202,6 +203,24 @@ describe('歧义闸门：只送歧义子集', () => {
       assert.ok(proposal.snippet.length > 0)
       assert.doesNotMatch(proposal.reason, /跳过正文提取/)
     }
+  })
+
+  it('正文无对应线索时只按正文复核，拒绝复述原名的模型结果', async () => {
+    const name = '项目计划.md'
+    const text = '沿着湖边漫步，夕阳的倒影消失在水面。'
+    await touch(scanRoot, name, text)
+    const rec = recorder(files => files.map(({ fileName }) => ({
+      fileName, subdir: '项目计划', topic: '项目计划', keywords: ['项目计划', '项目排期'],
+      confidenceTier: 'high', reason: '项目计划',
+    })))
+    const service = await newService(rec.factory)
+    const item = proposalOf(service, await scanNewTask(service), name)
+    assert.equal(item.confidenceTier, 'low')
+    assert.equal(item.targetPath, join(scanRoot, '未归类', name))
+    assert.match(item.reason, /正文未找到支持/)
+    const payload = rec.calls.flat().find(entry => entry.fileName === name)
+    assert.equal(payload?.bodyOnly, true)
+    assert.equal(payload?.snippet, text)
   })
 
   it('文件名与正文冲突时模型、预览和缓存命中共用扫描片段，模型高档仍需复核', async context => {

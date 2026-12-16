@@ -342,6 +342,8 @@ describe('本机模型归纳上级主题', () => {
         assert.match(prompt, /2–8 字的名词性用途/)
         assert.match(prompt, /禁止时间短语、动词短语和泛词/)
         assert.match(prompt, /吊装作业等施工作业不属于课程作业/)
+        assert.doesNotMatch(prompt, /周末\.txt|错误目录/)
+        assert.match(prompt, /按拍摄日期收藏生活照片/)
         const reusable = prompt.split('\n').find((line) => line.startsWith('可复用的小类'))!
         assert.match(reusable, /钥匙签收/)
         assert.match(reusable, /工作记录/)
@@ -357,7 +359,7 @@ describe('本机模型归纳上级主题', () => {
       return Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }] })
     })
     const [suggestion] = await client.classify([{
-      fileName: '周末.txt', relPath: '周末.txt', fileType: 'document', snippet: '按拍摄日期收藏生活照片。',
+      fileName: '周末.txt', relPath: '错误目录/周末.txt', bodyOnly: true, fileType: 'document', snippet: '按拍摄日期收藏生活照片。',
     }], undefined, ['钥匙签收', '工作记录', 'XX相关'])
     assert.equal(suggestion?.subdir, '影像相册')
     assert.deepEqual(await client.groupCategories([{ subdir: '影像相册', count: 1 }], []), [

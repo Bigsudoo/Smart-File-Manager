@@ -1,5 +1,6 @@
 import { basename, dirname } from 'node:path'
 import { titlePurposes } from './category-catalog.ts'
+import { independentKeywords } from './content-purpose.ts'
 import { canonicalLeaf, isCategoryTopic, isConcreteTopic, LEAF_EVIDENCE, LEAF_TOPICS } from './category-topics.ts'
 import type { CategoryPlacement } from './category-placement.ts'
 import { analyzeRuleMatches, type Classification } from './classify.ts'
@@ -190,7 +191,7 @@ export function confirmedHighKeywords(
   const terms = verifiedCategoryKeywords(basename(file.absPath), classification.snippet,
     [...rules.matchedKeywords, ...classification.keywords])
   const supported = terms.filter((term) => rules.matchedKeywords.includes(term) || confirmed.owners.get(term)?.has(target))
-  const distinct = supported.filter((term) => !supported.some((other) => other !== term && other.includes(term)))
+  const distinct = independentKeywords(classification.subdir, supported)
   if (distinct.length < 2) return
 
   const text = evidenceText(basename(file.absPath), classification.snippet)

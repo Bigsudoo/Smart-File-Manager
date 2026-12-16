@@ -29,8 +29,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   db.close()
-  await cleanup(workDir)
+  // 先删除含有目录联接的扫描目录，再删除它指向的工作目录，避免悬空联接导致清理失败。
   await cleanup(scanRoot)
+  await cleanup(workDir)
 })
 
 function createService(
@@ -177,7 +178,7 @@ describe('扫描复用已确认叶子', () => {
   }
 
   async function scanFollowup(service: TaskService, root = scanRoot, name = '再次交付.txt') {
-    await touch(root, name, content)
+    await touch(root, name, name === '采购合同.txt' ? '合同约定交付期限。' : content)
     const task = await service.createTask({ rangeRoots: [root] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const proposal = service.listProposals(task.id).items.find(({ fileName }) => fileName === name)
@@ -632,7 +633,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
 
   for (const [name, topic, leaf] of examples) {
     it(`关闭模型后${leaf}实际进入两级目录并且不提顶层`, async () => {
-      await touch(scanRoot, name, '本季度已确认相关事项。')
+      await touch(scanRoot, name, leaf + '已确认相关事项。')
       const service = new TaskService(db, fakePolicy())
       service.patchModelConfig({ mode: 'rules' })
       const task = await service.createTask({ rangeRoots: [scanRoot] })
@@ -728,7 +729,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
   })
 
   it('整批都能映射时不发出任何模型请求', async () => {
-    for (const [name] of examples) await touch(scanRoot, name, '本季度已确认相关事项。')
+    for (const [name, , leaf] of examples) await touch(scanRoot, name, leaf + '已确认相关事项。')
     let groupingCalls = 0
     const leafCalls: ModelFilePayload[] = []
     const service = createService(async () => { groupingCalls += 1; return [] }, leafCalls)
@@ -841,7 +842,7 @@ describe('本机模型归纳目录树', () => {
 
   it('预设会议纪要、教学管理与两字作业均可保留叶子', async () => {
     const samples = [['会议纪要-周会.txt', '会议纪要', '文书档案'], ['教学大纲.txt', '教学管理', '教学相关'], ['课程作业-甲.txt', '作业', '教学相关']]
-    for (const [name] of samples) await touch(scanRoot, name!, '请根据此处列明的安排办理。')
+    for (const [name] of samples) await touch(scanRoot, name!, name!.replace('.txt', '') + '的具体安排。')
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
       categoryIndex: index + 1, topic: '其他资料', subdir,
     })))
@@ -1119,7 +1120,7 @@ describe('本机模型归纳目录树', () => {
       await touch(scanRoot, fileName, content)
       await touch(scanRoot, '测量结果.txt', '测量过程已有结果和结论')
       await touch(otherRoot, fileName, content)
-      await touch(otherRoot, '进货笔记.txt', '采购双方确认交货期限')
+      await touch(otherRoot, '进货笔记.txt', '笔记摘要，采购双方确认交货期限')
       const leafCalls: ModelFilePayload[] = []
       const service = createService(async (categories) => {
         const topic = categories.some(({ subdir }) => subdir === '笔记') ? '文书档案' : '教学相关'
@@ -1163,7 +1164,7 @@ describe('本机模型归纳目录树', () => {
 
   it('主题和用途同名时保留有区分度的原用途，避免生成重复层级', async () => {
     await touch(scanRoot, '测量结果.txt', '测量过程已有结果和结论')
-    await touch(scanRoot, '现场笔记.txt', '采购双方确认交货期限')
+    await touch(scanRoot, '现场笔记.txt', '笔记摘要，采购双方确认交货期限')
     const service = createService(async (categories) => categories.map(({ subdir }, index) => {
       const topic = subdir === '测量结果' ? '学术科研' : subdir
       return { categoryIndex: index + 1, topic, subdir: topic }
@@ -1181,7 +1182,7 @@ describe('本机模型归纳目录树', () => {
 
   it('白名单外的大类保留可信用途作为一级目录，并沿用兜底主题', async () => {
     const name = '项目周会笔记.txt'
-    await touch(scanRoot, name, '值班主管确认人员分工并安排下一次复核。')
+    await touch(scanRoot, name, '笔记摘要，值班主管确认人员分工并安排下一次复核。')
     const service = createService(async ([category]) => [{ categoryIndex: 1, topic: '行政协调', subdir: category!.subdir }])
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
@@ -1194,7 +1195,7 @@ describe('本机模型归纳目录树', () => {
 
   it('模型未归纳出大类时保留未映射小类并归入其他资料', async () => {
     const name = '写景笔记.txt'
-    await touch(scanRoot, name, '内容按观察顺序分三节讲解。')
+    await touch(scanRoot, name, '笔记摘要，内容按观察顺序分三节讲解。')
     const service = createService(async () => [])
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
@@ -1209,7 +1210,7 @@ describe('本机模型归纳目录树', () => {
     const notice = '内部通道封闭.md'
     const homework = '课程作业-路由配置.txt'
     await touch(scanRoot, notice, '西侧通道因吊装作业临时封闭，请访客绕行北门。')
-    await touch(scanRoot, homework, '请按规定时间提交配置图。')
+    await touch(scanRoot, homework, '请按规定时间提交作业配置图。')
     const modelInputs: ModelFilePayload[] = []
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
       categoryIndex: index + 1, topic: subdir === '作业' ? '教学相关' : '规章制度', subdir,
@@ -1225,7 +1226,7 @@ describe('本机模型归纳目录树', () => {
   it('兜底落位拒绝空的、保留名和实际被排除的叶子路径', async () => {
     const leaves = new Map([['笔记', ''], ['测量结果', '未归类'], ['出版图书', '其他资料'], ['交付凭证', '禁用用途']])
     const documents = [...leaves.keys()].map((leaf) => `${leaf}.txt`)
-    for (const name of documents) await touch(scanRoot, name, '此处记录已核查的具体事项。')
+    for (const name of documents) await touch(scanRoot, name, name === '笔记.txt' ? '笔记摘要。' : '此处记录已核查的具体事项。')
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
       categoryIndex: index + 1, topic: '未归类', subdir: leaves.get(subdir)!,
     })), [], (fileName) => fileName.replace(/\.txt$/, ''))
@@ -1299,7 +1300,7 @@ describe('本机模型归纳目录树', () => {
 
   it('同一主题下稀疏的实验小类合并，排除项和文件较多的小类保留原路径', async () => {
     const experiments = ['测量方案', '测量方案模板-01', '测量方案模板-02', '测量任务书', '测量数据处理', '测量指导书']
-    for (const name of [...experiments, '课件']) await touch(scanRoot, `${name}.txt`, '示例文件内容。')
+    for (const name of [...experiments, '课件']) await touch(scanRoot, `${name}.txt`, name === '课件' ? '教学课件。' : '示例文件内容。')
     let experimentalTopic = '教学相关'
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
       categoryIndex: index + 1, topic: subdir === '课件' ? '教学相关' : experimentalTopic,
@@ -1344,7 +1345,7 @@ describe('本机模型归纳目录树', () => {
 
   it('只补试同一批遗漏的用途，保留已通过校验的主题', async () => {
     await touch(scanRoot, '测量结果.txt', '测量过程已有结果和结论')
-    await touch(scanRoot, '进货笔记.txt', '采购双方确认交货期限')
+    await touch(scanRoot, '进货笔记.txt', '笔记摘要，采购双方确认交货期限')
     const calls: Array<{ names: string[]; knownTopics: string[] }> = []
     const service = createService(async (categories, knownTopics) => {
       calls.push({ names: categories.map(({ subdir }) => subdir), knownTopics })
@@ -1365,7 +1366,7 @@ describe('本机模型归纳目录树', () => {
   })
 
   it('补试后仍未对齐的用途只统计一次，已归纳的用途保留原大类', async () => {
-    await touch(scanRoot, '进货笔记.txt', '采购双方约定了交付日期。')
+    await touch(scanRoot, '进货笔记.txt', '笔记摘要，采购双方约定了交付日期。')
     await touch(scanRoot, '测量结果.txt', '测量有完整结果与结论。')
     const service = createService(async (categories) => categories.flatMap(({ subdir }, index) =>
       subdir === '笔记' ? [{ categoryIndex: index + 1, topic: '文书档案', subdir }] : []))
@@ -1380,8 +1381,8 @@ describe('本机模型归纳目录树', () => {
   })
 
   it('父目录命中排除或指向授权范围外时回退，其他目录建议仍有效', async () => {
-    await touch(scanRoot, '财务部电子发票.txt', '付款金额和日期')
-    await touch(scanRoot, '技术文档-服务器部署.txt', '上线前先校验固件版本')
+    await touch(scanRoot, '财务部电子发票.txt', '发票金额和日期')
+    await touch(scanRoot, '技术文档-服务器部署.txt', '技术文档中说明上线前先校验固件版本')
     await touch(scanRoot, '项目会议纪要.txt', '会议讨论和负责人')
     await symlink(workDir, join(scanRoot, '系统与技术'), process.platform === 'win32' ? 'junction' : 'dir')
     const service = createService(async () => [])
@@ -1400,7 +1401,7 @@ describe('本机模型归纳目录树', () => {
 
   it('模型输出非法时保留需复核，规则模式继续直接应用用途分类', async () => {
     await touch(scanRoot, '测量结果.txt', '测量过程已有结果和结论')
-    await touch(scanRoot, '现场笔记.txt', '采购双方确认交货期限')
+    await touch(scanRoot, '现场笔记.txt', '笔记摘要，采购双方确认交货期限')
     let groupingCalls = 0
     const service = createService(async () => {
       groupingCalls++
@@ -1433,7 +1434,7 @@ describe('本机模型归纳目录树', () => {
     const report = '测量结果.txt'
     const contract = '进货笔记.txt'
     await touch(scanRoot, report, '测量结果和结论。')
-    await touch(scanRoot, contract, '采购与交付约定。')
+    await touch(scanRoot, contract, '笔记摘要，采购与交付约定。')
     let response: 'complete' | 'partial' | 'timeout' | 'different' = 'complete'
     let groupingCalls = 0
     const service = createService(async (categories) => {
@@ -1518,7 +1519,7 @@ describe('本机模型归纳目录树', () => {
 
   it('具体大类被排除时进入其他资料，所有候选均非法时提示指定目标', async () => {
     await touch(scanRoot, '测量结果.txt', '测量结果和结论。')
-    await touch(scanRoot, '进货笔记.txt', '采购与交付约定。')
+    await touch(scanRoot, '进货笔记.txt', '笔记摘要，采购与交付约定。')
     let usePresetLeaf = true
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
       categoryIndex: index + 1, subdir: usePresetLeaf ? subdir : '自造用途', topic: '学术科研',
@@ -1567,7 +1568,7 @@ it('FR-06、BR-01：混合目录无需模型也能按用途合并同义词，预
     ['客户名录.txt', '商业与运营', '客户资料'],
     ['出差行程.txt', '出行与旅行', '差旅行程'],
   ] as const
-  for (const [name] of cases) await touch(scanRoot, name, '示例')
+  for (const [name, , leaf] of cases) await touch(scanRoot, name, leaf + '示例')
   const before = await snapshotTree(scanRoot)
   const task = await service.createTask({ rangeRoots: [scanRoot] })
   await scanAndWait(service, task.id)

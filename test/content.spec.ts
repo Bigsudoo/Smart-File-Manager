@@ -13,6 +13,7 @@ import { basename, join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
+import { PURPOSES } from '../src/domain/category-catalog.ts'
 import { extractSnippet, readPreview } from '../src/domain/content.ts'
 import { assessPdfText, extractText } from '../src/shared/text-extract.mjs'
 import { cleanup, fakePolicy, makeTempDir, scanAndWait, touch } from './helpers.ts'
@@ -246,6 +247,31 @@ describe('extractText', () => {
 })
 
 describe('正文参与分类', () => {
+  it('FR-06：错名 Excel、旧规则和所有扩展用途缺少正文支持时均不按名称归档', async () => {
+    const root = join(dir, 'root')
+    const names = [...PURPOSES.map(([, leaf]) => leaf), '实验报告', '合同', '技术文档', '课件', '作业', '笔记', '会议纪要']
+    const text = '天刚亮，溪水从山坡流过，白鹭在浅滩上寻找食物。'
+    for (const name of names) await touch(root, name + '.md', text)
+    const headers = ['学号', '姓名', '行政班', '总评成绩', '成绩状态', 'S015', '计科2411', '78.00', '合格']
+    await writeFile(join(root, '灯泡采购订单.xlsx'), makeZip({
+      'xl/workbook.xml': '<workbook><sheets><sheet name="成绩单"/></sheets></workbook>',
+      'xl/worksheets/sheet1.xml': '<worksheet>' + headers.map(value =>
+        `<c t="inlineStr"><is><t>${value}</t></is></c>`).join('') + '</worksheet>',
+    }))
+    const task = await service.createTask({ rangeRoots: [root] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const { items } = service.listProposals(task.id, { limit: 1000 })
+    assert.equal(items.length, names.length + 1)
+    for (const item of items) {
+      assert.equal(item.confidenceTier, 'low', item.fileName)
+      assert.match(item.targetPath, /未归类/, item.fileName)
+      if (item.fileName.endsWith('.xlsx')) {
+        assert.match(item.reason, /采购订单.*成绩单.*冲突/)
+        assert.match(item.snippet, /学号.*总评成绩/)
+      } else assert.equal(item.snippet, text)
+    }
+  })
+
   it('大 DOCX 先用本机取样分类，无内容的编号 Office 项跳过模型（FR-06）', async () => {
     const root = await makeTempDir('folio-docx-scan-')
     const namedCalls: string[] = []

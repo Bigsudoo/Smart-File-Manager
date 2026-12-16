@@ -21,6 +21,7 @@ import { DomainError, isDomainError } from './errors.ts'
 import { clearStoredApplicationData } from './application-data.ts'
 import { assertWritableTarget, emptyExclusions, foldPath as foldFilesystemPath, isWithin } from './paths.ts'
 import { categoryPlacementReason, confirmedHighKeywords, correctModelTopic, modelCategoryReason, NEW_CATEGORY_CONFIRMATION, reviewModelLeaf, verifiedCategoryKeywords, type ConfirmedCategoryEvidence } from './category-confidence.ts'
+import { independentKeywords } from './content-purpose.ts'
 import type { ConfirmedLeafCache } from './category-memory.ts'
 import { placeCategory, resolveLocalTopic, type CategoryPlacement, type CategoryPlacementInput } from './category-placement.ts'
 import { deriveCategoryRoots, pickScopeRoot } from './category-roots.ts'
@@ -279,7 +280,6 @@ interface CategoryTree {
   unmatchedLeaves: Set<string>
   confirmedEvidence: ConfirmedCategoryEvidence
   grouped: boolean
-  modelGrouping: boolean
 }
 
 interface CategoryLeaf {
@@ -759,11 +759,17 @@ export class TaskService {
       // 目标目录本身也要过 BR-04/BR-05/BR-06；不合法则降级为未归类并标 low。
       const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(canonicalLeaf(candidate.subdir))
       let finalDir = classification.modelReviewDirectory ?? placement?.targetDir ?? join(scopeRoot, broadLeaf ? UNCLASSIFIED_GROUP : leaf)
-      // D-01：模型模式下，只有单关键词得来的"高档"（如文件名命中 + documentOnly）要压回中档；
-      // 正文里核验到 ≥2 个类别词的文件，证据已经满足高档条件，不因模型可用而降级。
-      let finalTier: ConfidenceTier = classification.modelLeafReviewTier ?? (placement?.topicSource === 'user' ? 'medium' : broadLeaf ? 'low' : highKeywords ? 'high' : placement?.reusedLeaf || placement?.topicSource === 'dominant' ? 'medium' : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
-        : ((placement && (placement.topicSource !== 'mapped' || categoryTree?.modelGrouping) || modelMap?.has(file.absPath))
-            && classification.confidenceTier === 'high' && classification.keywords.length < 2) ? 'medium' : classification.confidenceTier)
+      // D-01：所有来源统一排除重复、包含关系的关键词。
+      let finalTier: ConfidenceTier = classification.modelLeafReviewTier ?? (
+        placement?.topicSource === 'user' ? 'medium'
+        : broadLeaf ? 'low'
+        : highKeywords ? 'high'
+        : placement?.reusedLeaf || placement?.topicSource === 'dominant' ? 'medium'
+        : placement?.topic === UNCLASSIFIED_GROUP || placement?.fallback === 'default' ? 'low'
+        : classification.confidenceTier)
+      if (finalTier === 'high' && !highKeywords && independentKeywords(leaf, classification.keywords).length < 2) {
+        finalTier = 'medium'
+      }
       let topic = placement?.topic ??
         (broadLeaf && !classification.modelReviewDirectory ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))
       let reason = broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
@@ -1872,7 +1878,7 @@ export class TaskService {
     task: Task,
     supervisor: ModelSupervisor,
     entries: Array<{ file: ScannedFile; snippet: string }>,
-    conflicts: ReadonlyMap<string, string>,
+    conflicts: ReadonlyMap<string, NonNullable<RuleMatchAnalysis['contentReview']>>,
     control?: ScanControl,
   ): Promise<SemanticPlan> {
     const result: SemanticPlan = { matches: [], groups: [] }
@@ -1961,7 +1967,7 @@ export class TaskService {
     if (ambiguous.length === 0) return result
 
     const conflicts = new Map(ambiguous.flatMap(({ file, analysis }) =>
-      analysis.contentConflict ? [[file.absPath, analysis.contentConflict] as const] : []))
+      analysis.contentReview ? [[file.absPath, analysis.contentReview] as const] : []))
     const weakPurpose = new Set(ambiguous.filter(({ analysis }) => analysis.ambiguityReasons.includes('weak-purpose'))
       .map(({ file }) => file.absPath))
     const additionalCategories = new Map<string, string>()
@@ -1978,6 +1984,12 @@ export class TaskService {
     const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
       const category = normalizeCategoryName(classification.subdir)
       if (!category) return null
+      const conflict = conflicts.get(file.absPath)
+      // 模型或旧缓存只复述已被正文否定的文件名时，保留本地未归类建议。
+      const bodyKeywords = conflict && independentKeywords(canonicalLeaf(category),
+        verifiedCategoryKeywords('', classification.snippet, classification.keywords))
+      if (conflict && canonicalLeaf(category) === canonicalLeaf(conflict.named) &&
+        (conflict.conflict || !bodyKeywords || bodyKeywords.length < 2)) return null
       const root = pickScopeRoot(file.absPath, scopes)
       const fileName = basename(file.absPath)
       const review = reviewModelLeaf(fileName, category, classification.reason)
@@ -1997,7 +2009,7 @@ export class TaskService {
         ...classification,
         subdir,
         topic: redirect?.topic ?? (isNew ? subdir : classification.topic),
-        keywords: verifiedCategoryKeywords(fileName, classification.snippet, classification.keywords),
+        keywords: bodyKeywords ?? verifiedCategoryKeywords(fileName, classification.snippet, classification.keywords),
         modelReviewDirectory,
         modelLeafReviewTier: review?.confidenceTier,
         modelHighCandidate: !redirect && !aliasTier && classification.confidenceTier === 'high' && !weakPurpose.has(file.absPath),
@@ -2009,10 +2021,9 @@ export class TaskService {
           : modelCategoryReason(classification.reason, isNew, leaf !== subdir) +
             (review?.reasonSuffix ?? ''),
       }
-      const conflict = conflicts.get(file.absPath)
       if (conflict) {
         accepted.modelLeafReviewTier = 'low'
-        accepted.reason = conflict + '；' + accepted.reason
+        accepted.reason = conflict.reason + '；' + accepted.reason
       }
       result.set(file.absPath, accepted)
       return accepted
@@ -2073,6 +2084,7 @@ export class TaskService {
             relPath: entry.file.relPath,
             fileType: entry.file.fileType,
             snippet: entry.snippet.slice(0, 800),
+            bodyOnly: conflicts.has(entry.file.absPath),
           })),
           undefined,
           [...additionalCategories.values()].slice(-30),
@@ -2110,7 +2122,8 @@ export class TaskService {
           if (accepted) {
             proposalEvidenceLog()?.modelReasons.set(accepted, suggestion.reason)
             this.writeModelCache(entry.key, { ...classification, subdir: accepted.subdir })
-          } else failures.set(entry.file.absPath, '本地模型建议的目录未通过校验')
+          } else failures.set(entry.file.absPath, conflicts.has(entry.file.absPath)
+            ? '模型建议未通过正文或目录校验' : '本地模型建议的目录未通过校验')
         }))
       } catch (error) {
         // 服务失联时停止排队，单批超时或输出错误继续处理其余候选（E06）。
@@ -2198,7 +2211,7 @@ export class TaskService {
     const config = this.storedModelConfig()
     const apiKey = this.modelEnabled(config) ? this.effectiveApiKey(config) : null
     const groupCategories = apiKey === null ? undefined : this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey }).groupCategories
-    const tree: CategoryTree = { placements: new Map(), unplaced: new Set(), usedFallback: false, unmatchedLeaves: new Set(), confirmedEvidence: new Map(), grouped: this.modelEnabled(config), modelGrouping: Boolean(groupCategories) }
+    const tree: CategoryTree = { placements: new Map(), unplaced: new Set(), usedFallback: false, unmatchedLeaves: new Set(), confirmedEvidence: new Map(), grouped: this.modelEnabled(config) }
     const leafMemory: ConfirmedLeafCache = new Map()
 
     const scopes = task.rangeRoots.map((scope) => scope.path)

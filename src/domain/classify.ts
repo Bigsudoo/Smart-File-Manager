@@ -10,7 +10,7 @@
 
 import type { ConfidenceTier, FileType, ScannedFile } from './types.ts'
 import { PURPOSES, titlePurposes } from './category-catalog.ts'
-import { conflictingPurpose } from './content-purpose.ts'
+import { contentEvidence, independentKeywords } from './content-purpose.ts'
 import { scanTiming } from './scan-timing.ts'
 
 export interface Classification {
@@ -40,7 +40,7 @@ export type RuleSource = 'common' | 'corpus' | 'mixed'
 interface Rule {
   keyword: string | string[] | RegExp
   subdir: string
-  /** 与文档类扩展名同时命中时提升为 high。 */
+  /** 仅标题规则可用此标志限定文档类型。 */
   documentOnly: boolean
   fileNameOnly?: boolean
   /** 主题词要求完整用途标题；同义词组只凭文件名落位，最高为中档。 */
@@ -100,14 +100,13 @@ export interface RuleMatchAnalysis {
   matchedKeywords: string[]
   isAmbiguous: boolean
   ambiguityReasons: AmbiguityReason[]
-  contentConflict?: string
+  contentReview?: { named: string; reason: string; conflict: boolean }
   ruleSource?: RuleSource
 }
 
 interface MatchedRule {
   rule: Rule
   keyword: string
-  tier: ConfidenceTier
   source: string
   supportsPurpose: boolean
 }
@@ -161,24 +160,15 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
     // 章节和分册标记是书籍的兜底线索。已有明确用途的标题（如「第8章复习题」）沿用其用途。
     if (rule.subdir === '书籍' && matched.some((entry) => entry.supportsPurpose && entry.rule.subdir !== '书籍')) continue
 
-    const tier: ConfidenceTier = rule.fileNameOnly
-      ? 'medium'
-      : inSnippet
-      ? isDocument
-        ? 'high'
-        : 'medium'
-      : rule.documentOnly && isDocument
-        ? 'high'
-        : 'medium'
     const source = inName ? (inSnippet === keyword ? '文件名与正文' : '文件名') : '正文'
     const supportsPurpose = Boolean(inName && (grouped || rule.keyword instanceof RegExp || !rule.weakEvidence || title.endsWith(rule.subdir)))
-    matched.push({ rule, keyword, tier, source, supportsPurpose })
+    matched.push({ rule, keyword, source, supportsPurpose })
   }
 
   for (const [subdir, keyword] of purposes) {
     matched.push({
       rule: { keyword, subdir, documentOnly: false, fileNameOnly: true, source: 'common' },
-      keyword, tier: 'medium', source: '文件名', supportsPurpose: true,
+      keyword, source: '文件名', supportsPurpose: true,
     })
   }
 
@@ -240,25 +230,43 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   }
 
   const named = first.rule.subdir
-  const other = first.supportsPurpose && snippet && conflictingPurpose(named, snippet)
-  if (other) {
-    const reason = '文件名指向「' + named + '」，正文线索指向「' + other + '」，两者冲突，需复核'
+  const evidence = contentEvidence(named, snippet, /\.(?:xlsx?|csv)$/iu.test(baseName))
+  // 旧规则中的书籍章节、扩展名等仅适用于文件名，不可充当正文依据。
+  if (!evidence.has(named)) {
+    const term = RULES.filter(rule => rule.subdir === named && rule.subdir !== '书籍' && rule.keyword !== 'ppt')
+      .map(rule => matchKeyword(rule.keyword, loweredSnippet)).find(Boolean)
+    if (term) evidence.set(named, [term])
+    else if (named === '书籍' && /\bisbn\b|出版社|出版发行/iu.test(snippet)) evidence.set(named, ['出版信息'])
+  }
+  if (literalBodyKeywords.length >= 2 && new Set(literalBody.map(entry => entry.rule.subdir)).size === 1) {
+    evidence.set(literalBody[0]!.rule.subdir, literalBodyKeywords)
+  }
+  const others = [...evidence.keys()].filter(leaf => leaf !== named)
+  const unsupported = first.supportsPurpose && snippet.trim() && !evidence.has(named)
+  if (others.length || unsupported) {
+    const keywords = [...new Set([...matchedKeywords, ...evidence.values()].flat())]
+    const reason = others.length
+      ? (first.supportsPurpose ? '文件名' : '正文关键词') + '指向「' + named + '」，正文线索指向「' + others.join('、') + '」，两者冲突，需复核'
+      : `文件名指向「${named}」，正文未找到支持该用途的线索，需复核`
     return {
-      contentConflict: reason, isAmbiguous: true, ambiguityReasons: ['rule-conflict'],
-      matchedKeywords, matchedSubdirs: [...new Set([...matchedSubdirs, other])],
-      classification: { subdir: UNCLASSIFIED, topic: null, keywords: matchedKeywords, snippet, confidenceTier: 'low', reason },
+      contentReview: { named, reason, conflict: others.length > 0 }, isAmbiguous: true,
+      ambiguityReasons: [others.length ? 'rule-conflict' : 'weak-purpose'],
+      matchedKeywords: keywords, matchedSubdirs: [...new Set([...matchedSubdirs, ...others])],
+      classification: { subdir: UNCLASSIFIED, topic: null, keywords, snippet, confidenceTier: 'low', reason },
     }
   }
 
-  const useStrongBody = strongBody && typeof first.rule.keyword === 'string'
-  const keywords = useStrongBody ? literalBodyKeywords : [first.keyword]
+  // D-01：文件格式、同义词、同一字段组和文件名重复出现在正文中都不构成第二条证据。
+  const terms = independentKeywords(named, evidence.get(named) ?? [])
+  const useStrongBody = isDocument && matchedSubdirs.length === 1 && terms.length >= 2
+  const keywords = useStrongBody ? terms : [...new Set([first.keyword, ...terms])]
   const classification: Classification = {
     subdir: first.rule.subdir,
     topic: first.rule.subdir,
     keywords,
     snippet,
-    confidenceTier: useStrongBody ? 'high' : matchedSubdirs.length > 1 && first.tier === 'high' ? 'medium' : first.tier,
-    reason: `${useStrongBody ? '正文' : first.source}包含「${keywords.join('、')}」，按用途归入「${first.rule.subdir}」${
+    confidenceTier: useStrongBody ? 'high' : 'medium',
+    reason: `${useStrongBody ? '正文' : terms.length ? '文件名与正文' : first.source}包含「${keywords.join('、')}」，按用途归入「${first.rule.subdir}」${
       snippet === '' && snippetNote !== null ? `；${snippetNote}` : ''
     }`,
   }
@@ -266,14 +274,14 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   const reasons: AmbiguityReason[] = []
   if (matchedSubdirs.length > 1) reasons.push('rule-conflict')
   // 置信不足，且没有正文证据（或本身多候选）时，才值得付出模型调用成本。
-  if (first.tier !== 'high' && (((!first.rule.fileNameOnly || !isDocument) && snippet === '') || matchedSubdirs.length > 1)) {
+  if (!useStrongBody && ((!isDocument && snippet === '') || matchedSubdirs.length > 1)) {
     reasons.push('medium-confidence')
   }
 
   return {
     classification,
     matchedSubdirs,
-    matchedKeywords,
+    matchedKeywords: useStrongBody ? [...new Set([...matchedKeywords, ...terms])] : matchedKeywords,
     isAmbiguous: reasons.length > 0,
     ambiguityReasons: reasons,
     ruleSource: useStrongBody && literalBody.some(({ rule }) => rule.source !== first.rule.source)
