@@ -375,12 +375,33 @@
         border-bottom:1px solid var(--border); position:sticky; top:134px; z-index:4; }
       #result-explorer .searchbox { border-radius:7px; }
       #result-query { width:clamp(180px,25vw,400px); color:var(--text); }
-      #search-result { height:clamp(240px, 48vh, 640px); overflow:auto; padding:8px 12px 12px 0; margin:16px 0; border-block:1px solid var(--border); overflow-wrap:anywhere; }
+      #search-result { height:clamp(240px, 48vh, 640px); overflow:auto; padding:8px 12px 12px 0; margin:16px 0; border-block:1px solid var(--border); overflow-wrap:anywhere; container-type:inline-size; }
       #search-result:empty::before { display:block; padding:24px 0; color:var(--muted); content:'想找哪份文件？试试「帮我找一份和演出安排有关的文件」，再追问「只看 PDF」。'; }
       .search-question { margin:14px 0 14px auto; width:fit-content; max-width:80%; background:var(--accent-weak); padding:10px 14px; border-radius:14px 14px 3px 14px; }
-      .search-answer { max-width:90%; line-height:1.7; }
+      .search-answer { max-width:100%; line-height:1.7; }
       .search-answer summary { cursor:pointer; color:var(--accent); margin-top:10px; }
       .search-answer .row { margin-top:8px; }
+      .search-table { margin-top:10px; border:1px solid var(--border); border-radius:10px; background:var(--surface); overflow:hidden; }
+      .search-row { display:grid; grid-template-columns:minmax(150px,1.05fr) minmax(0,1.35fr) minmax(0,1.35fr) auto; gap:10px; align-items:center; padding:7px 12px; border-bottom:1px solid var(--border); font-size:12px; min-width:0; }
+      .search-rows .search-row:last-child { border-bottom:0; }
+      .search-header { color:var(--muted); background:var(--surface-2); padding-block:6px; }
+      .search-header > :last-child { text-align:right; }
+      .search-row:hover { background:var(--surface-2); }
+      .search-row .movement-name { grid-template-columns:32px minmax(0,1fr); }
+      .search-row .movement-title { font-size:13px; }
+      .search-path { color:var(--accent-strong); font-family:var(--mono); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .search-snippet { color:var(--faint); line-height:1.5; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+      .search-actions { justify-content:flex-end; flex-wrap:nowrap; gap:6px; }
+      .search-more { border-top:1px solid var(--border); }
+      .search-more summary { margin-top:0; padding:8px 12px; font-size:12px; }
+      .search-more .search-row:last-child { border-bottom:0; }
+      @container (max-width:760px) {
+        .search-row { grid-template-columns:minmax(0,1fr) auto; gap:4px 10px; }
+        .search-header { display:none; }
+        .search-row .search-path, .search-row .search-snippet { grid-column:1 / -1; white-space:normal; }
+        .search-snippet { -webkit-line-clamp:3; }
+        .search-row .search-actions { grid-row:1; grid-column:2; }
+      }
       .search-compose input { flex:1; min-width:0; }
       .result-directory { width:100%; background:transparent; color:inherit; font:inherit; border:0; text-align:left; cursor:pointer; }
       .result-directory:hover, .result-directory:focus { background:var(--accent-weak); }

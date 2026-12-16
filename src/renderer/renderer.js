@@ -2329,6 +2329,61 @@ async function runSearch(strategy = 'localModel') {
   }
 }
 
+function searchResultRow(item, scope) {
+  const row = el('div', 'search-row')
+  const name = el('div', 'movement-name')
+  const extension = item.name.lastIndexOf('.') > 0 ? item.name.slice(item.name.lastIndexOf('.') + 1).toUpperCase() : ''
+  const badge = el('span', 'file-kind', extension.slice(0, 4) || '文件')
+  badge.dataset.kind = extension
+  const text = el('div')
+  const title = el('div', 'movement-title', item.name)
+  title.title = item.name
+  const metaText = [
+    item.type,
+    typeof item.size === 'number' ? `${item.size} B` : '',
+    item.modifiedAt ? new Date(item.modifiedAt).toLocaleString() : '',
+  ].filter(Boolean).join(' · ')
+  const meta = el('div', 'previous-name', metaText || '—')
+  meta.title = metaText || '—'
+  text.append(title, meta)
+  name.append(badge, text)
+  row.append(name)
+  const path = el('span', 'search-path', item.path)
+  path.title = item.path
+  row.append(path)
+  const snippet = el('span', 'search-snippet', item.snippet || '—')
+  snippet.title = item.snippet || ''
+  row.append(snippet)
+  const actions = el('div', 'row-actions search-actions')
+  if (item.actions?.includes('open')) {
+    const open = el('button', 'btn btn-sm', '打开文件')
+    open.type = 'button'
+    open.addEventListener('click', async () => {
+      try {
+        await invoke('POST /v1/search/open', { fileId: item.fileId, scope })
+        setStatus('已交给系统默认应用')
+      } catch (error) {
+        setStatus(`打开失败：${error.message}`)
+      }
+    })
+    actions.append(open)
+  }
+  const reveal = el('button', 'btn btn-sm', '在文件夹中显示')
+  reveal.type = 'button'
+  reveal.disabled = !item.actions?.includes('revealInFolder')
+  reveal.addEventListener('click', async () => {
+    try {
+      const result = await invoke('POST /v1/search/reveal', { fileId: item.fileId, scope })
+      setStatus(result.revealed ? '已在资源管理器中定位' : '无法定位文件')
+    } catch (error) {
+      setStatus(`定位失败：${error.message}`)
+    }
+  })
+  actions.append(reveal)
+  row.append(actions)
+  return row
+}
+
 function renderSearchResults(host, result, scope) {
   const items = result.items.filter(item => !item.stale)
   const first = items[0]
@@ -2337,53 +2392,22 @@ function renderSearchResults(host, result, scope) {
     ? count + items.length + ' 份可用文件，最匹配的是「' + first.name + '」。'
     : '当前范围内没有找到可用文件。可以换个关键词，或检查目录索引。'))
   host.append(el('div', 'hint', result.note + (result.staleCount ? ' · 已忽略 ' + result.staleCount + ' 条失效记录' : '')))
-  const more = el('details')
+  if (!items.length) return
+  const table = el('div', 'search-table')
+  const header = el('div', 'search-row search-header')
+  header.append(el('span', '', '文件名'), el('span', '', '所在位置'), el('span', '', '匹配片段'), el('span', '', '操作'))
+  table.append(header)
+  const visible = el('div', 'search-rows')
+  const more = el('details', 'search-more')
   if (items.length > 3) more.append(el('summary', '', '查看其余 ' + (items.length - 3) + ' 份文件'))
   for (const [index, item] of items.entries()) {
-    const card = el('div', 'list-card')
-    const head = el('div', 'file-name')
-    head.append(el('span', undefined, item.name))
-    card.append(head)
-    card.append(el('div', 'path-line', item.path))
-    if (item.snippet) card.append(el('div', 'reason-line', `匹配片段：${item.snippet}`))
-    card.append(
-      el(
-        'div',
-        'path-line',
-        `${item.type} · ${item.size} B · ${new Date(item.modifiedAt).toLocaleString()}`,
-      ),
-    )
-    const actions = el('div', 'row')
-    if (item.actions?.includes('open')) {
-      const open = el('button', 'btn btn-sm', '打开文件')
-      open.type = 'button'
-      open.addEventListener('click', async () => {
-        try {
-          await invoke('POST /v1/search/open', { fileId: item.fileId, scope })
-          setStatus('已交给系统默认应用')
-        } catch (error) {
-          setStatus(`打开失败：${error.message}`)
-        }
-      })
-      actions.append(open)
-    }
-    const reveal = el('button', 'btn btn-sm', '在文件夹中显示')
-    reveal.type = 'button'
-    reveal.disabled = !item.actions?.includes('revealInFolder')
-    reveal.addEventListener('click', async () => {
-      try {
-        const result = await invoke('POST /v1/search/reveal', { fileId: item.fileId, scope })
-        setStatus(result.revealed ? '已在资源管理器中定位' : '无法定位文件')
-      } catch (error) {
-        setStatus(`定位失败：${error.message}`)
-      }
-    })
-    actions.append(reveal)
-    card.append(actions)
-    const target = index < 3 ? host : more
-    target.append(card)
+    const row = searchResultRow(item, scope)
+    if (index < 3) visible.append(row)
+    else more.append(row)
   }
-  if (items.length > 3) host.append(more)
+  table.append(visible)
+  if (items.length > 3) table.append(more)
+  host.append(table)
 }
 
 async function clearApplicationData() {
