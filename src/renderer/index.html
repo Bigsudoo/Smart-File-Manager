@@ -282,16 +282,16 @@
       .empty-state { text-align: center; padding: 60px 20px; color: var(--muted); }
       .empty-state h2 { font-size: 15px; margin: 0 0 6px; color: var(--text); }
 
-      .content:has(.page:not([hidden]) #preview-card:not([hidden])) { max-width: none; padding: 0; }
-      .page:has(#preview-card:not([hidden])) {
+      .content:has(.page:not([hidden]) :is(#preview-card,#result-card):not([hidden])) { max-width: none; padding: 0; }
+      .page:has(:is(#preview-card,#result-card):not([hidden])) {
         display: grid; grid-template-columns: clamp(180px, 19vw, 260px) minmax(0, 1fr);
         gap: 18px; padding-right: 20px; align-items: start;
       }
-      #categories {
+      #categories, #result-categories {
         position: sticky; top: 188px; height: calc(100vh - 188px); overflow: auto;
         background: var(--surface); border-right: 1px solid var(--border); padding: 18px 12px;
       }
-      #categories h2 { margin: 0 10px 14px; font-size: 14px; }
+      :is(#categories,#result-categories) h2 { margin: 0 10px 14px; font-size: 14px; }
       .category {
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
         width: 100%; padding: 11px 10px; margin-bottom: 3px; text-align: left;
@@ -300,7 +300,7 @@
       .category span { overflow-wrap: anywhere; }
       .category:hover { background: var(--surface-2); }
       .category[aria-pressed=true] { color: var(--accent-strong); background: var(--accent-weak); font-weight: 600; }
-      #preview-card { margin: 18px 0; min-width: 0; }
+      :is(#preview-card,#result-card) { margin: 18px 0; min-width: 0; }
       #preview-card .card-head { flex-wrap: wrap; }
       #analysis-card { padding: 32px; }
       #analysis-card .row { margin-top: 22px; }
@@ -320,15 +320,20 @@
       }
       #source-tabs .view-tab { white-space: nowrap; max-width: 380px; overflow: hidden; text-overflow: ellipsis; flex: none; }
       #source-tabs .is-active { background: var(--accent-weak); color: var(--accent-strong); }
-      #result-query { min-width: 220px; flex: 1; }
+      #result-explorer { display:flex; gap:12px; align-items:center; padding:9px 24px; background:var(--surface);
+        border-bottom:1px solid var(--border); position:sticky; top:134px; z-index:4; }
+      #result-explorer .searchbox { border-radius:7px; }
+      #result-query { width:clamp(180px,25vw,400px); color:var(--text); }
+      #result-back { white-space:nowrap; }
+      #result-categories small { display:block; margin-top:3px; font-weight:400; }
       #result-card .card-head { flex-wrap: wrap; }
       #result-card .result-row { grid-template-columns: minmax(0, 1fr) auto auto; overflow-wrap: anywhere; }
       #result-pages { margin-top: 14px; justify-content: center; }
       #revert-details summary { cursor: pointer; }
       #explorer { display:flex; gap:14px; align-items:center; padding:9px 24px; background:var(--surface); border-bottom:1px solid var(--border); position:sticky; top:134px; z-index:4; }
-      #breadcrumbs { display:flex; align-items:center; flex:1; min-width:0; overflow:auto; gap:7px; color:var(--muted); }
-      #breadcrumbs button { border:none; background:none; white-space:nowrap; padding:6px; color:var(--accent-strong); }
-      #breadcrumbs button:last-child { color:var(--text); font-weight:600; }
+      :is(#breadcrumbs,#result-crumbs) { display:flex; align-items:center; flex:1; min-width:0; overflow:auto; gap:7px; color:var(--muted); }
+      :is(#breadcrumbs,#result-crumbs) button { border:none; background:none; white-space:nowrap; padding:6px; color:var(--accent-strong); }
+      :is(#breadcrumbs,#result-crumbs) button:last-child { color:var(--text); font-weight:600; }
       #explorer .searchbox { border-radius:7px; }
       #explorer input { width:clamp(180px,25vw,400px); color:var(--text); }
 
@@ -441,6 +446,14 @@
             </div>
           </div>
         </header>
+        <div id="result-explorer" hidden>
+          <button type="button" id="result-back" class="btn btn-sm" hidden>← 返回汇总</button>
+          <nav id="result-crumbs" aria-label="执行结果路径"></nav>
+          <label class="searchbox">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg>
+            <input type="search" id="result-query" aria-label="搜索本次整理" />
+          </label>
+        </div>
         <div id="explorer" hidden>
           <nav aria-label="预览路径" id="breadcrumbs"></nav>
           <label class="searchbox"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg><input type="search" id="folder-query" aria-label="搜索当前分类及子目录" /></label>
@@ -588,6 +601,10 @@
               </dialog>
             </div>
 
+            <aside id="result-categories" hidden>
+              <h2>文件分类</h2>
+              <nav id="result-category-list" aria-label="执行结果分类"></nav>
+            </aside>
             <div class="card" id="result-card" hidden>
               <div class="card-head">
                 <h2><span class="step-chip">STEP 4</span> 执行结果</h2>
@@ -597,7 +614,6 @@
               </div>
               <div class="summary-tiles" id="result-tiles"></div>
               <div class="row">
-                <input type="search" id="result-query" aria-label="搜索本次整理" placeholder="搜索本次整理的内容片段、关键词、原名、新名或目录" />
                 <select id="result-filter" aria-label="执行状态">
                   <option value="">全部状态</option><option value="success">成功</option>
                   <option value="failed">失败</option><option value="skipped">跳过</option>
@@ -931,6 +947,7 @@
     <script src="./preview-tools.js"></script>
     <script src="./compare.js"></script>
     <script src="./preview-controls.js"></script>
+    <script src="./result-navigation.js"></script>
     <script src="./renderer.js"></script>
     <script src="./guide.js"></script>
   </body>

@@ -88,6 +88,9 @@ const state = {
   resultItems: [],
   resultPage: 0,
   resultGroup: null,
+  resultTree: null,
+  resultFolder: null,
+  resultReturn: null,
   category: null,
   visibleItems: [],
   previewGroupsCollapsed: false,
@@ -424,7 +427,9 @@ function clearTaskPreview() {
   state.hasResult = false
   state.sourceRoot = null
   state.resultItems = []
-  state.resultGroup = null
+  state.resultGroup = state.resultTree = state.resultFolder = state.resultReturn = null
+  $('result-category-list').replaceChildren()
+  $('result-crumbs').replaceChildren()
   $('source-tabs').replaceChildren()
   $('result-items').replaceChildren()
   $('retry-failed').onclick = null
@@ -1285,48 +1290,45 @@ function askConfirm({ title, lines, okText = '确认' }) {
 
 const resultLabels = { success: '成功', failed: '失败', skipped: '跳过', reverted: '已撤销' }
 
-function resultPath(item) {
-  return item.result === 'success' ? item.toPath : item.fromPath
-}
-
 function resultGroup(item) {
   const label = resultLabels[item.result] ?? item.result
-  return label + ' · ' + (item.errorCode
-    ? item.errorCode + ' ' + explainError(item.errorCode)
-    : targetDirectory(resultPath(item)))
+  return label + ' · ' + targetDirectory(resultPath(item)) +
+    (item.errorCode ? ' · ' + item.errorCode + ' ' + explainError(item.errorCode) : '')
 }
 
 function resetResultView() {
   $('result-query').value = ''
-  $('result-query').placeholder = '搜索本次整理的关键词、正文片段、原名、新名或目录'
   $('result-filter').value = ''
-  state.resultGroup = null
   renderResultList()
 }
 
 function renderResultList(page = 0) {
   const host = $('result-items')
+  if (!state.resultFolder) return
   host.replaceChildren()
+  renderResultNavigation()
+  const scoped = state.resultFolder.files
   const filter = $('result-filter').value
   const words = searchTerms($('result-query').value)
   const summary = !words.length && !filter && !state.resultGroup
   let rows
   if (summary) {
     const groups = new Map()
-    for (const item of state.resultItems) {
+    for (const item of scoped) {
       const key = resultGroup(item)
-      groups.set(key, (groups.get(key) ?? 0) + 1)
+      if (!groups.has(key)) groups.set(key, { count: 0, folder: state.resultTree.locations.get(item) })
+      groups.get(key).count++
     }
-    rows = [...groups].sort((a, b) => b[1] - a[1])
+    rows = [...groups].sort((a, b) => b[1].count - a[1].count)
     $('result-caption').textContent = '共 ' + rows.length + ' 组。可搜索原名、新名、目录、分类关键词和已提取的正文片段，多个词用空格分开。'
   } else {
-    rows = state.resultItems.filter((item) => {
+    rows = scoped.filter((item) => {
       if (filter && filter !== item.result) return false
       if (state.resultGroup && resultGroup(item) !== state.resultGroup) return false
       return true
     })
     rows = rankedFiles(rows, words, true)
-    $('result-caption').textContent = (state.resultGroup ?? '本次整理') + ' · 匹配 ' + rows.length + ' 个文件' +
+    $('result-caption').textContent = (state.resultGroup ?? state.resultFolder.label) + ' · 匹配 ' + rows.length + ' 个文件' +
       (words.length && !rows.length ? '。请尝试更短的关键词，未提取正文的文件只能按名称、路径和分类依据查找。' : '')
   }
   const size = 20
@@ -1336,18 +1338,15 @@ function renderResultList(page = 0) {
   $('result-page').textContent = (state.resultPage + 1) + ' / ' + pages
   $('result-prev').disabled = state.resultPage === 0
   $('result-next').disabled = state.resultPage === pages - 1
-  $('result-reset').disabled = summary
+  $('result-reset').disabled = !filter && !$('result-query').value
+  $('result-filter').hidden = Boolean(state.resultGroup)
   for (const item of rows.slice(state.resultPage * size, (state.resultPage + 1) * size)) {
     const row = el('div', 'result-row')
     if (summary) {
-      const [key, count] = item
+      const [key, {count, folder}] = item
       const open = el('button', 'btn btn-sm', '查看明细')
-      open.onclick = () => {
-        state.resultGroup = key
-        $('result-query').placeholder = '在当前分组搜索正文、关键词或文件名'
-        $('result-query').focus()
-        renderResultList()
-      }
+      open.dataset.group = key
+      open.onclick = () => openResultGroup(key, folder)
       row.append(el('span', undefined, key), el('strong', undefined, count + ' 个文件'), open)
     } else {
       const info = el('div')
@@ -1374,6 +1373,9 @@ function renderExecution(report) {
   $('revert-items').replaceChildren()
   $('revert-details').hidden = true
   state.resultItems = report.items
+  state.resultTree = buildResultTree(report.items, state.previewScopeRoots)
+  state.resultFolder = state.resultTree
+  state.resultReturn = state.resultGroup = null
   $('result-summary').textContent = '共 ' + report.items.length + ' 个文件'
   const tiles = $('result-tiles')
   tiles.replaceChildren()
@@ -1384,7 +1386,9 @@ function renderExecution(report) {
     tile.append(el('b', undefined, String(count)), el('span', undefined, label))
     tile.onclick = () => {
       state.resultGroup = null
-      $('result-query').placeholder = '搜索本次整理的关键词、正文片段、原名、新名或目录'
+      state.resultFolder = state.resultTree
+      state.resultReturn = null
+      $('result-query').value = ''
       $('result-filter').value = key
       renderResultList()
     }
@@ -2466,14 +2470,9 @@ $('resume-scan').addEventListener('click', resumeScan)
 $('cancel-scan').addEventListener('click', cancelScan)
 $('refresh').addEventListener('click', checkHealth)
 for (const id of ['result-query', 'result-filter']) {
-  $(id).addEventListener('input', () => {
-    if (id === 'result-filter') {
-      state.resultGroup = null
-      $('result-query').placeholder = '搜索本次整理的关键词、正文片段、原名、新名或目录'
-    }
-    renderResultList()
-  })
+  $(id).addEventListener('input', () => renderResultList())
 }
+$('result-back').onclick = returnToResultSummary
 $('result-reset').onclick = resetResultView
 $('result-prev').onclick = () => renderResultList(state.resultPage - 1)
 $('result-next').onclick = () => renderResultList(state.resultPage + 1)

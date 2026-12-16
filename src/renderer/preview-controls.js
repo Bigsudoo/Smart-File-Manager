@@ -22,6 +22,8 @@ function evidenceLine(item, terms) {
 function updateExplorer() {
   const active = !$('stepbar').hidden && state.step === 3
   $('explorer').hidden = !active
+  $('result-explorer').hidden = $('stepbar').hidden || state.step !== 4
+  $('result-categories').hidden = state.step !== 4
   $('global-search').parentElement.hidden = active || (!$('stepbar').hidden && state.step === 4)
   if (!$('conflict-list').closest('.page').hidden) $('global-search').parentElement.hidden = true
   if (active) promptConflicts()

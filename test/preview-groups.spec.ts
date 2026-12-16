@@ -6,6 +6,32 @@ import { runInNewContext } from 'node:vm'
 type Proposal = { topic: string | null; targetPath: string; status: string }
 type Group = { label: string; children: Map<string, Group>; items: Proposal[]; pendingItems: Proposal[] }
 const groupingScript = readFileSync(new URL('../src/renderer/preview-groups.js', import.meta.url), 'utf8')
+const resultScript = readFileSync(new URL('../src/renderer/result-navigation.js', import.meta.url), 'utf8')
+const resultTree = runInNewContext(groupingScript + '\n' + resultScript + '\nbuildResultTree')
+
+test('FR-10：结果按真实所在目录分组，失败和撤销均回到原位置', () => {
+  const items = ['success', 'failed', 'reverted'].map(result => ({
+    result, fromPath: 'D:/甲/待办/原件.txt', toPath: 'D:/乙/文书档案/会议纪要/新名.txt',
+  }))
+  const tree = resultTree(items, ['D:/甲', 'D:/乙'])
+  assert.equal(tree.children.length, 2)
+  assert.equal(tree.locations.get(items[0]).label, '会议纪要')
+  assert.equal(tree.locations.get(items[0]).parent.label, '文书档案')
+  assert.equal(tree.locations.get(items[1]).files.length, 2)
+  assert.equal(tree.locations.get(items[2]).label, '待办')
+})
+
+test('FR-10：不同目录下同名分类独立计数，分类包含子目录的结果', () => {
+  const files = ['甲/教学/一.txt', '乙/教学/二.txt', '甲/教学/教案/三.txt'].map(path => ({
+    result: 'success', toPath: 'D:/' + path,
+  }))
+  const tree = resultTree(files, ['D:/甲', 'D:/乙'])
+  assert.equal(tree.children.length, 2)
+  assert.equal(tree.children[0].files.length, 2)
+  assert.equal(tree.children[1].files.length, 1)
+  assert.equal(tree.locations.get(files[2]).parent, tree.children[0])
+})
+
 const collect = runInNewContext(`${groupingScript}\ncollectPreviewGroups`) as
   (proposals: Proposal[], roots: string[]) => Map<string, Group>
 
