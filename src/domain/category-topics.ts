@@ -147,10 +147,12 @@ export function isBroadCategoryLeaf(leaf: string | null): boolean {
 
 function categoryDirectoryCandidates(root: string, parent: string, leaf: string | null, allowPresetRoot: boolean): string[] {
   const parentDir = join(root, parent)
-  if (parent === UNCLASSIFIED_GROUP || !isUsableCategoryLeaf(leaf) || leaf.toLowerCase() === parent.toLowerCase()) return [parentDir]
+  if (parent === UNCLASSIFIED_GROUP) return [parentDir]
+  const fallback = parent === OTHER_TOPIC ? parentDir : join(parentDir, OTHER_TOPIC)
+  if (!isUsableCategoryLeaf(leaf) || leaf.toLowerCase() === parent.toLowerCase()) return [fallback]
   const nested = join(parentDir, leaf)
-  if (allowPresetRoot && FOLDED_PRESET_SUBDIRS.has(leaf.toLowerCase())) return [join(root, leaf), nested, parentDir]
-  return [nested, parentDir]
+  if (allowPresetRoot && FOLDED_PRESET_SUBDIRS.has(leaf.toLowerCase())) return [join(root, leaf), nested, fallback]
+  return [nested, fallback]
 }
 
 export async function chooseCategoryDirectory(

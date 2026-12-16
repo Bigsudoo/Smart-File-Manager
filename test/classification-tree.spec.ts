@@ -237,7 +237,7 @@ describe('扫描复用已确认叶子', () => {
     assert.doesNotMatch(proposal.reason, reused)
   })
 
-  it('历史确认过的泛词仍只落父目录并标为低档', async () => {
+  it('历史确认过的泛词落入大类下的其他资料并标为低档', async () => {
     let selectedLeaf = leaf
     const service = memoryService(() => topic, () => selectedLeaf)
     const { task } = await seedHistory(service)
@@ -249,7 +249,7 @@ describe('扫描复用已确认叶子', () => {
     selectedLeaf = '记录'
     const proposal = await scanFollowup(service)
     assert.deepEqual(confirmedLeaves(db, proposal.taskId, scanRoot, topic), new Set(['记录']))
-    assert.equal(proposal.targetPath, join(scanRoot, topic, proposal.fileName))
+    assert.equal(proposal.targetPath, join(scanRoot, topic, '其他资料', proposal.fileName))
     assert.equal(proposal.confidenceTier, 'low')
     assert.doesNotMatch(proposal.reason, reused)
   })
@@ -679,7 +679,22 @@ describe('使用小类映射确定大类（FR-06）', () => {
     assert.deepEqual(proposal?.keywords, ['会议纪要'])
   })
 
-  it('年度工作报告由模型归纳大类，小类留空', async () => {
+  it('FR-08：同根同名且正文相同仅推理一次，两个来源均进入预览并触发目标冲突', async () => {
+    const calls: ModelFilePayload[] = []
+    const service = createService(async () => [], calls, () => calls.length === 1 ? '合同' : '服务协议')
+    for (const path of ['第六批资料.txt', '子目录/第六批资料.txt']) {
+      await touch(scanRoot, path, '设备巡检服务协议 双方约定巡检服务的交付范围和验收办法。')
+    }
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const items = service.listProposals(task.id).items
+    assert.equal(calls.length, 1)
+    assert.equal(items.length, 2)
+    assert.equal(items[0]?.targetPath, items[1]?.targetPath)
+    assert.deepEqual(items.map(item => item.status).sort(), ['conflict', 'pending'])
+  })
+
+  it('年度工作报告由模型归纳大类，泛词归入其他资料', async () => {
     const name = '年度工作报告.docx'
     await touch(scanRoot, name, '本年度已提交所有数据。')
     const requests: Parameters<GroupCategories>[0][] = []
@@ -690,7 +705,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     assert.deepEqual(requests, [[{ subdir: '报告', count: 1 }]])
-    assert.equal(service.listProposals(task.id).items[0]?.targetPath, join(scanRoot, '文书档案', name))
+    assert.equal(service.listProposals(task.id).items[0]?.targetPath, join(scanRoot, '文书档案', '其他资料', name))
   })
 
   it('两份章节 PDF 由本地规则直接落学术科研的书籍目录', async () => {
@@ -728,7 +743,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
 })
 
 describe('本机模型归纳目录树', () => {
-  it('具体大类优先采用两级目录，组合目标被排除时回落到大类', async () => {
+  it('具体大类优先采用两级目录，组合目标被排除时回落到大类下的其他资料', async () => {
     const name = '设备采购合同.txt'
     await touch(scanRoot, name, '双方确认设备数量、交付日期和验收流程。')
     const service = createService(async () => [{ categoryIndex: 1, topic: '文书档案', subdir: '合同' }])
@@ -742,7 +757,7 @@ describe('本机模型归纳目录树', () => {
     const second = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [nested] } })
     assert.equal((await scanAndWait(service, second.id)).status, 'completed')
     const [proposal] = service.listProposals(second.id).items
-    assert.equal(proposal?.targetPath, join(categoryDir, name))
+    assert.equal(proposal?.targetPath, join(categoryDir, '其他资料', name))
     assert.equal(proposal?.topic, '文书档案')
   })
 
@@ -770,7 +785,7 @@ describe('本机模型归纳目录树', () => {
     assert.match(proposal?.reason ?? '', /未分大类.*待用户确认/)
   })
 
-  it('泛词与短叶子强制低档，执行只建立父目录并忽略字母大小写', async () => {
+  it('泛词与短叶子强制低档，执行时归入其他资料并忽略字母大小写', async () => {
     assert.equal(isBroadCategoryLeaf('Project DOCUMENT'), true)
     assert.equal(isBroadCategoryLeaf('Project document'), true)
     const cases = [
@@ -788,14 +803,14 @@ describe('本机模型归纳目录树', () => {
     const proposals = service.listProposals(task.id).items
     for (const { name, topic } of cases) {
       const proposal = proposals.find(({ fileName }) => fileName === name)
-      assert.equal(proposal?.targetPath, join(scanRoot, topic, name))
+      assert.equal(proposal?.targetPath, join(scanRoot, topic, topic === '其他资料' ? '' : '其他资料', name))
       assert.equal(proposal?.confidenceTier, 'low')
       assert.match(proposal?.reason ?? '', /用途名过于宽泛，需复核/)
     }
     assert.equal(service.patchProposals(task.id, [{ op: 'confirm', proposalIds: proposals.map(({ id }) => id) }]).applied, cases.length)
     assert.equal((await service.execute(task.id)).counts.success, cases.length)
     for (const topic of new Set(cases.map((item) => item.topic))) {
-      assert.ok((await readdir(join(scanRoot, topic), { withFileTypes: true })).every((entry) => entry.isFile()))
+      assert.ok((await readdir(join(scanRoot, topic, topic === '其他资料' ? '' : '其他资料'), { withFileTypes: true })).every((entry) => entry.isFile()))
     }
   })
 
@@ -812,7 +827,7 @@ describe('本机模型归纳目录树', () => {
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       const [proposal] = service.listProposals(task.id).items
       const parent = leaf === '材料' ? '未归类' : topic
-      const directory = broad ? join(scanRoot, parent) : join(scanRoot, parent, leaf)
+      const directory = broad ? join(scanRoot, parent, parent === '未归类' ? '' : '其他资料') : join(scanRoot, parent, leaf)
       assert.ok(proposal)
       assert.equal(proposal.targetPath, join(directory, name))
       assert.equal(proposal.confidenceTier, broad ? 'low' : 'medium')
@@ -891,7 +906,7 @@ describe('本机模型归纳目录树', () => {
     const parent = join(scanRoot, '教学相关')
     const leaf = join(parent, '课件')
     const service = createService(async () => [{ categoryIndex: 1, topic: '教学相关', subdir: '教学材料' }])
-    for (const [dirs, target] of [[[], leaf], [[leaf], parent]] as const) {
+    for (const [dirs, target] of [[[], leaf], [[leaf], join(parent, '其他资料')]] as const) {
       const task = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [...dirs] } })
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       const [proposal] = service.listProposals(task.id).items
@@ -1237,7 +1252,7 @@ describe('本机模型归纳目录树', () => {
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const [proposal] = service.listProposals(task.id).items
-    assert.equal(proposal?.targetPath, join(scanRoot, '学术科研', name))
+    assert.equal(proposal?.targetPath, join(scanRoot, '学术科研', '其他资料', name))
     assert.equal(proposal?.topic, '学术科研')
   })
 

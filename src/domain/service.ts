@@ -1938,12 +1938,23 @@ export class TaskService {
     const apiKey = this.effectiveApiKey(config)
     if (apiKey === null) throw new DomainError('E_MODEL_UNAVAILABLE', '未配置 API Key', {})
 
-    const ambiguous = this.ambiguousFiles(files, snippets)
+    // 同一范围内同名且正文证据一致的文件只推理一次，仍为每个来源单独生成建议。
+    const scopes = task.rangeRoots.map((scope) => scope.path)
+    const representatives = new Map<string, string>()
+    const copies = new Map<string, string>()
+    const ambiguous = this.ambiguousFiles(files, snippets).filter(({ file }) => {
+      const snippet = snippets?.get(file.absPath)?.snippet.trim()
+      if (!snippet) return true
+      const key = JSON.stringify([pickScopeRoot(file.absPath, scopes), foldFilesystemPath(basename(file.absPath)), snippet])
+      const first = representatives.get(key)
+      if (first) copies.set(file.absPath, first)
+      else representatives.set(key, file.absPath)
+      return !first
+    })
     const result = new Map<string, Classification>()
     onProgress?.(0, ambiguous.length)
     if (ambiguous.length === 0) return result
 
-    const scopes = task.rangeRoots.map((scope) => scope.path)
     const weakPurpose = new Set(ambiguous.filter(({ analysis }) => analysis.ambiguityReasons.includes('weak-purpose'))
       .map(({ file }) => file.absPath))
     const additionalCategories = new Map<string, string>()
@@ -2007,7 +2018,16 @@ export class TaskService {
       pending.push({ file, key, snippet })
     }
     onProgress?.(result.size, ambiguous.length)
-    if (pending.length === 0) return result
+    function includeCopies() {
+      for (const [path, first] of copies) {
+        const classification = result.get(first)
+        if (classification) result.set(path, classification)
+        const failure = failures.get(first)
+        if (failure) failures.set(path, failure)
+      }
+      return result
+    }
+    if (pending.length === 0) return includeCopies()
 
     const supervisor = this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey })
     const semantic = await this.prepareSemanticPlan(task, supervisor, pending, control)
@@ -2151,7 +2171,7 @@ export class TaskService {
     await runBatches(remaining)
 
     this.pruneModelCache()
-    return result
+    return includeCopies()
   }
 
   /** FR-06：模型归纳主题和单级用途名称，目录层级由应用按范围构造。 */
