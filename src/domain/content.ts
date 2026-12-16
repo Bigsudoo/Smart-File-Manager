@@ -141,7 +141,7 @@ class ParseWorkerClient {
     const id = ++this.seq
     return new Promise<SnippetResult>((resolve, reject) => {
       this.waiters.set(id, { resolve, reject })
-      worker.postMessage({ id, path })
+      worker.postMessage({ id, path, kind: 'extractSnippet' })
     })
   }
 }

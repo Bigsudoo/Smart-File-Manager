@@ -662,8 +662,8 @@ describe('使用小类映射确定大类（FR-06）', () => {
     const [proposal] = service.listProposals(task.id).items
     assert.equal(proposal?.targetPath, join(scanRoot, '文书档案', '合同', name))
     assert.deepEqual(proposal?.keywords, ['合同'])
-    assert.equal(proposal?.confidenceTier, 'medium')
-    assert.match(proposal?.reason ?? '', /文件名包含「合同」.*跳过正文提取/)
+    assert.equal(proposal?.confidenceTier, 'low')
+    assert.match(proposal?.reason ?? '', /文件名包含「合同」.*正文不可用/)
   })
 
   it('模型小类使用组内别名时，另一组内词也可以支撑该小类', async () => {
@@ -710,7 +710,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
 
   it('两份章节 PDF 由本地规则直接落学术科研的书籍目录', async () => {
     const names = ['第一节 文明图景.pdf', '第五节 近代转型.pdf']
-    for (const name of names) await touch(scanRoot, name, '非空 PDF 夹具，标题规则会跳过正文。')
+    for (const name of names) await touch(scanRoot, name, '非空 PDF 夹具，无有效文字层。')
     const leafCalls: ModelFilePayload[] = []
     let groupingCalls = 0
     const service = createService(async () => { groupingCalls++; return [] }, leafCalls)
@@ -720,8 +720,8 @@ describe('使用小类映射确定大类（FR-06）', () => {
     assert.equal(proposals.length, 2)
     for (const { fileName, targetPath, confidenceTier, reason } of proposals) {
       assert.equal(targetPath, join(scanRoot, '学术科研', '书籍', fileName))
-      assert.equal(confidenceTier, 'medium')
-      assert.match(reason, /文件名用途明确，本次跳过正文提取/)
+      assert.equal(confidenceTier, 'low')
+      assert.match(reason, /正文不可用/)
     }
     assert.deepEqual(leafCalls, [])
     assert.equal(groupingCalls, 0)

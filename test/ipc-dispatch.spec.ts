@@ -165,7 +165,8 @@ describe('端到端链路（经 IPC 表面）', () => {
     assert.equal(listed.status, 200)
     const page = listed.body as { items: Array<{ id: string; confidenceTier: string }>; counts: { total: number } }
     assert.equal(page.counts.total, 1)
-    assert.equal(page.items[0]?.confidenceTier, 'high')
+    // 夹具仅有 PDF 扩展名，无有效文字层，仍允许用户核对后手动确认。
+    assert.equal(page.items[0]?.confidenceTier, 'low')
 
     const patched = await invoke('PATCH /v1/tasks/' + taskId + '/proposals', {
       operations: [{ op: 'confirm', proposalIds: [page.items[0]!.id] }],

@@ -774,6 +774,10 @@ export class TaskService {
         finalTier = 'low'
         reason = `${reason}；两级目录未通过路径校验，待用户指定目标`
       }
+      if (parsed && !parsed.snippet.trim() && file.fileType === 'document') {
+        finalTier = 'low'
+        reason += '；正文不可用，无法核对文件名，需复核'
+      }
       const modelFailure = modelFailures?.get(file.absPath)
       if (modelFailure) reason = `${modelFailure}，已回退规则；${reason}`
       if (parsed?.note && !reason.includes(parsed.note)) reason = `${reason}；${parsed.note}`
@@ -795,7 +799,7 @@ export class TaskService {
       writeProposal(fileId, {
         targetPath: join(finalDir, basename(file.absPath)),
         keywords: (finalTier === 'high' && highKeywords) || classification.keywords,
-        snippet: classification.snippet, confidenceTier: finalTier, status: 'pending', reason, topic,
+        snippet: parsed?.snippet ?? classification.snippet, confidenceTier: finalTier, status: 'pending', reason, topic,
       }, evidence?.forPlacement({ candidate, leaf, fromModel: Boolean(modelMap?.has(file.absPath)), broad: broadLeaf, unplaced, placement }))
     }
 
@@ -1868,13 +1872,14 @@ export class TaskService {
     task: Task,
     supervisor: ModelSupervisor,
     entries: Array<{ file: ScannedFile; snippet: string }>,
+    conflicts: ReadonlyMap<string, string>,
     control?: ScanControl,
   ): Promise<SemanticPlan> {
     const result: SemanticPlan = { matches: [], groups: [] }
     const embedTexts = supervisor.embedTexts
     if (!embedTexts) return result
     const candidates = entries.flatMap(({ file, snippet }, index) => {
-      if (snippet.trim().length < 40) return []
+      if (conflicts.has(file.absPath) || snippet.trim().length < 40) return []
       return [{ index, kind: extname(file.absPath).toLowerCase(), text: `${basename(file.absPath)}\n${snippet}` }]
     })
     // 小批任务直接分类，避免额外加载向量模型。
@@ -1955,6 +1960,8 @@ export class TaskService {
     onProgress?.(0, ambiguous.length)
     if (ambiguous.length === 0) return result
 
+    const conflicts = new Map(ambiguous.flatMap(({ file, analysis }) =>
+      analysis.contentConflict ? [[file.absPath, analysis.contentConflict] as const] : []))
     const weakPurpose = new Set(ambiguous.filter(({ analysis }) => analysis.ambiguityReasons.includes('weak-purpose'))
       .map(({ file }) => file.absPath))
     const additionalCategories = new Map<string, string>()
@@ -2002,6 +2009,11 @@ export class TaskService {
           : modelCategoryReason(classification.reason, isNew, leaf !== subdir) +
             (review?.reasonSuffix ?? ''),
       }
+      const conflict = conflicts.get(file.absPath)
+      if (conflict) {
+        accepted.modelLeafReviewTier = 'low'
+        accepted.reason = conflict + '；' + accepted.reason
+      }
       result.set(file.absPath, accepted)
       return accepted
     }
@@ -2030,7 +2042,8 @@ export class TaskService {
     if (pending.length === 0) return includeCopies()
 
     const supervisor = this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey })
-    const semantic = await this.prepareSemanticPlan(task, supervisor, pending, control)
+    // 名实冲突必须单独判断，不能套用历史相似项或分组代表的结论。
+    const semantic = await this.prepareSemanticPlan(task, supervisor, pending, conflicts, control)
     const resolved = new Set<number>()
     for (const { index, category } of semantic.matches) {
       const entry = pending[index]!

@@ -11,6 +11,7 @@
 
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { Worker } from 'node:worker_threads'
 import { existsSync } from 'node:fs'
 import { symlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -181,7 +182,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(existsSync(join(scanRoot, '苹果.txt')), true)
   })
 
-  it('文件名用途明确时，本地规则分类并跳过正文和模型', async () => {
+  it('文件名用途明确时仍提取并保存正文，无冲突则跳过模型', async () => {
     await touch(scanRoot, '财务部电子发票.txt', '金额与付款日期')
     await touch(scanRoot, '项目会议纪要.txt', '整理参会人员与待办事项')
     await touch(scanRoot, '房屋租赁合同.txt', '约定租赁期限')
@@ -198,9 +199,49 @@ describe('歧义闸门：只送歧义子集', () => {
       const proposal = proposalOf(service, taskId, name)
       assert.ok(dirname(proposal.targetPath).endsWith(target))
       assert.equal(proposal.confidenceTier, 'medium')
-      assert.equal(proposal.snippet, '')
-      assert.match(proposal.reason, /跳过正文提取/)
+      assert.ok(proposal.snippet.length > 0)
+      assert.doesNotMatch(proposal.reason, /跳过正文提取/)
     }
+  })
+
+  it('文件名与正文冲突时模型、预览和缓存命中共用扫描片段，模型高档仍需复核', async context => {
+    const sends = context.mock.method(Worker.prototype, 'postMessage')
+    const name = '财务报表.md'
+    const text = '演出安排：演员提前到达舞台彩排，主持人核对节目单。'
+    await touch(scanRoot, name, text)
+    const rec = recorder(files => files.map(({ fileName }) => ({
+      fileName, subdir: '演出安排', topic: '演出安排', keywords: ['舞台', '演员'],
+      confidenceTier: 'high', reason: '演员彩排和节目单',
+    })))
+    const service = await newService(rec.factory)
+    for (let round = 0; round < 2; round++) {
+      const item = proposalOf(service, await scanNewTask(service), name)
+      assert.equal(item.snippet, text)
+      const parses = sends.mock.calls.filter(call => {
+        const message = call.arguments[0] as { path?: string; kind?: string }
+        return message?.kind === 'extractSnippet' && message.path === join(scanRoot, name)
+      })
+      assert.equal(parses.length, round + 1, '每轮扫描只向正文解析 worker 提交一次该文件')
+      assert.equal(item.targetPath, join(scanRoot, '创作与设计', '演出安排', name))
+      assert.equal(item.confidenceTier, 'low')
+      assert.match(item.reason, /财务报表.*演出安排.*冲突.*模型建议/)
+    }
+    assert.deepEqual(rec.calls.flat().filter(entry => entry.fileName === name).map(entry => entry.snippet), [text])
+  })
+
+  it('冲突时模型离线仍保存片段并留待复核，正文只有单个弱词不触发复核', async () => {
+    const text = '教育经历、工作经历、求职意向及个人技能'
+    await touch(scanRoot, '财务报表.md', text)
+    await touch(scanRoot, '季度财务报表.md', '本季度营业收入包括舞台租赁费用。')
+    const rec = recorder(() => { throw new Error('offline') })
+    const service = await newService(rec.factory)
+    const id = await scanNewTask(service)
+    const item = proposalOf(service, id, '财务报表.md')
+    assert.equal(item.snippet, text)
+    assert.equal(item.confidenceTier, 'low')
+    assert.match(item.reason, /财务报表.*求职简历.*冲突/)
+    assert.ok(!rec.calls.flat().some(file => file.fileName === '季度财务报表.md'))
+    assert.equal(proposalOf(service, id, '季度财务报表.md').confidenceTier, 'medium')
   })
 
   it('非歧义文件不发请求，模型只收到未命中的文件', async () => {

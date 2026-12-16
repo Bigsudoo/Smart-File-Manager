@@ -1,6 +1,5 @@
 import { extname } from 'node:path'
 import { isTextLike } from '../shared/text-extract.mjs'
-import { analyzeRuleMatches } from './classify.ts'
 import { extractPdfOcr, extractPdfText, extractSnippet, OFFICE_MAX_BYTES, PDF_MAX_BYTES, type SnippetResult } from './content.ts'
 import type { ScanControl } from './scan.ts'
 import { scanTiming } from './scan-timing.ts'
@@ -8,9 +7,9 @@ import type { ScannedFile, ScanJob } from './types.ts'
 
 type ParseJob = Pick<ScanJob, 'phase' | 'total' | 'processed' | 'currentPath'> & { control: ScanControl }
 
+/** FR-06、PM-03：每次扫描建立任务内片段快照，规则、模型和建议层共用。 */
 export async function collectScanSnippets(
   files: ScannedFile[], job: ParseJob, readPath: (path: string) => Promise<string | null>,
-  includeRuleMatches = false,
 ): Promise<Map<string, SnippetResult>> {
   const snippets = new Map<string, SnippetResult>()
   const timing = scanTiming()
@@ -19,11 +18,6 @@ export async function collectScanSnippets(
   for (const file of files) {
     if (file.fileType !== 'document' && file.fileType !== 'other') {
       timing?.skipText('format')
-      continue
-    }
-    if (!includeRuleMatches && !analyzeRuleMatches(file).isAmbiguous) {
-      timing?.skipText('name')
-      snippets.set(file.absPath, { snippet: '', note: '文件名用途明确，本次跳过正文提取' })
       continue
     }
     const extension = extname(file.absPath).toLowerCase()

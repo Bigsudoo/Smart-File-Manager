@@ -98,12 +98,14 @@ describe('scan', () => {
     assert.ok(!names.some((name) => name.includes('main.py')))
   })
 
-  it('置信档符合 D-01：文档+用途关键词 high、仅关键词 medium、无关键词 low', async () => {
+  it('FR-06：文件名明确但正文解析失败时保留候选目录并标为需复核', async () => {
     const taskId = await scannedTask()
     const items = service.listProposals(taskId).items
     const byName = new Map(items.map((item) => [item.fileName, item]))
-    assert.equal(byName.get('实验三-实验报告.pdf')?.confidenceTier, 'high')
-    assert.equal(byName.get('课件1.pptx')?.confidenceTier, 'medium')
+    assert.equal(byName.get('实验三-实验报告.pdf')?.confidenceTier, 'low')
+    assert.equal(byName.get('课件1.pptx')?.confidenceTier, 'low')
+    assert.match(byName.get('课件1.pptx')!.reason, /正文不可用/)
+    assert.ok(byName.get('实验三-实验报告.pdf')?.targetPath.includes('实验报告'))
     assert.equal(byName.get('随便.txt')?.confidenceTier, 'low')
     assert.ok(byName.get('随便.txt')?.targetPath.includes('未归类'))
   })
@@ -118,7 +120,7 @@ describe('scan', () => {
     const page = service.listProposals(taskId)
     assert.equal(page.counts.total, 3)
     assert.equal(page.counts.pending, 3)
-    assert.equal(page.counts.needReview, 1)
+    assert.equal(page.counts.needReview, 3)
   })
 })
 

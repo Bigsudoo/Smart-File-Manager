@@ -10,6 +10,7 @@
 
 import type { ConfidenceTier, FileType, ScannedFile } from './types.ts'
 import { PURPOSES, titlePurposes } from './category-catalog.ts'
+import { conflictingPurpose } from './content-purpose.ts'
 import { scanTiming } from './scan-timing.ts'
 
 export interface Classification {
@@ -99,6 +100,7 @@ export interface RuleMatchAnalysis {
   matchedKeywords: string[]
   isAmbiguous: boolean
   ambiguityReasons: AmbiguityReason[]
+  contentConflict?: string
   ruleSource?: RuleSource
 }
 
@@ -234,6 +236,17 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
       matchedKeywords,
       isAmbiguous: true,
       ambiguityReasons: [matchedKeywords.length > 0 ? 'weak-purpose' : 'unmatched'],
+    }
+  }
+
+  const named = first.rule.subdir
+  const other = first.supportsPurpose && snippet && conflictingPurpose(named, snippet)
+  if (other) {
+    const reason = '文件名指向「' + named + '」，正文线索指向「' + other + '」，两者冲突，需复核'
+    return {
+      contentConflict: reason, isAmbiguous: true, ambiguityReasons: ['rule-conflict'],
+      matchedKeywords, matchedSubdirs: [...new Set([...matchedSubdirs, other])],
+      classification: { subdir: UNCLASSIFIED, topic: null, keywords: matchedKeywords, snippet, confidenceTier: 'low', reason },
     }
   }
 

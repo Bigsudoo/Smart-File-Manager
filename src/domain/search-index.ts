@@ -72,7 +72,7 @@ export async function buildSearchIndex(
       } catch {
         return null
       }
-    }, true)
+    })
     const now = new Date().toISOString()
     const rules = readExclusions()
     assertWritableTarget(root, [root], rules, policy)
