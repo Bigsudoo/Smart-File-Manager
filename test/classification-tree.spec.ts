@@ -1552,3 +1552,28 @@ describe('本机模型归纳目录树', () => {
     ].sort())
   })
 })
+
+it('FR-06、BR-01：混合目录无需模型也能按用途合并同义词，预览不移动文件', async () => {
+  const service = new TaskService(db, fakePolicy())
+  const cases = [
+    ['设计作品集.zip', '创作与设计', '作品集'],
+    ['春季演出日程.txt', '创作与设计', '演出安排'],
+    ['晚会节目单.txt', '创作与设计', '演出安排'],
+    ['员工工资条.txt', '人事与求职', '薪酬明细'],
+    ['季度损益表.txt', '财务与税务', '财务报表'],
+    ['新平台项目排期.txt', '办公与项目', '项目计划'],
+    ['家庭电费账单.txt', '家庭与生活', '生活账单'],
+    ['门诊化验单.txt', '医疗与健康', '医学检验'],
+    ['客户名录.txt', '商业与运营', '客户资料'],
+    ['出差行程.txt', '出行与旅行', '差旅行程'],
+  ] as const
+  for (const [name] of cases) await touch(scanRoot, name, '示例')
+  const before = await snapshotTree(scanRoot)
+  const task = await service.createTask({ rangeRoots: [scanRoot] })
+  await scanAndWait(service, task.id)
+  const rows = service.listProposals(task.id, {}).items
+  for (const [name, topic, leaf] of cases) {
+    assert.equal(rows.find(item => item.fileName === name)?.targetPath, join(scanRoot, topic, leaf, name))
+  }
+  assert.deepEqual(await snapshotTree(scanRoot), before)
+})

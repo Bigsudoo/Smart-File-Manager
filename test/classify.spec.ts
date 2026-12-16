@@ -7,8 +7,9 @@
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { PURPOSES, titlePurposes } from '../src/domain/category-catalog.ts'
 import { correctModelTopic, modelCategoryEvidenceText, reviewModelLeaf } from '../src/domain/category-confidence.ts'
-import { canonicalLeaf, isBroadCategoryLeaf, LEAF_EVIDENCE } from '../src/domain/category-topics.ts'
+import { canonicalLeaf, isBroadCategoryLeaf, isConcreteTopic, LEAF_EVIDENCE, LEAF_TOPICS } from '../src/domain/category-topics.ts'
 import { CLASSIFICATION_SUBDIRS, RuleBasedAdapter, UNCLASSIFIED_GROUP, analyzeRuleMatches } from '../src/domain/classify.ts'
 import type { FileType, ScannedFile } from '../src/domain/types.ts'
 
@@ -296,5 +297,41 @@ describe('文件名同义词组（FR-06）', () => {
     assert.equal(result.classification.subdir, '未归类')
     assert.deepEqual(result.ambiguityReasons, ['weak-purpose'])
     assert.ok(result.matchedKeywords.includes('讲义'))
+  })
+})
+
+describe('FR-06：跨场景用途白名单', () => {
+  it('所有用途、别名、证据及固定大类一致，同义词不会派生平行目录', () => {
+    const leaves = new Set<string>()
+    for (const [topic, leaf, ...aliases] of PURPOSES) {
+      assert.ok(!leaves.has(leaf) && leaf.length >= 2 && leaf.length <= 8, leaf)
+      leaves.add(leaf)
+      assert.ok(isConcreteTopic(topic))
+      assert.equal(LEAF_TOPICS.get(leaf), topic)
+      assert.ok(CLASSIFICATION_SUBDIRS.has(leaf))
+      for (const term of [leaf, ...aliases]) {
+        assert.equal(canonicalLeaf(term), leaf, term)
+        assert.deepEqual([...titlePurposes(term).keys()], [leaf], term)
+        assert.equal(analyzeRuleMatches(file(term + '.pdf')).classification.subdir, leaf, term)
+        assert.ok(LEAF_EVIDENCE.get(leaf)?.includes(term))
+      }
+    }
+    assert.ok(CLASSIFICATION_SUBDIRS.size <= 120)
+  })
+
+  it('区分完整词、交叠词及真正的用途冲突', () => {
+    for (const [name, expected] of [
+      ['本月报价单.xlsx', '报价单'], ['本周报销单.pdf', '票据'], ['周工作总结.docx', '工作周报'],
+      ['新产品推广方案.pptx', '营销方案'], ['新产品推广文案.docx', '宣传文案'],
+      ['年度项目计划.pptx', '项目计划'], ['王明_ＣＶ.pdf', '求职简历'], ['My_Cover_Letter.pdf', '求职信'],
+      ['简历-个人简历.pdf', '求职简历'], ['opencv.pdf', '未归类'], ['报告.pdf', '未归类'],
+      ['新建文档.pdf', '未归类'], ['周报名表.xlsx', '未归类'],
+    ] as const) assert.equal(analyzeRuleMatches(file(name)).classification.subdir, expected, name)
+    assert.deepEqual(correctModelTopic('求职_个人简历.pdf', '人事与求职'), { topic: '人事与求职', leaf: '求职简历' })
+    assert.equal(analyzeRuleMatches(file('全家福.jpg', 'image')).classification.subdir, '家庭相册')
+    const conflict = analyzeRuleMatches(file('个人简历与体检报告.pdf'))
+    assert.equal(conflict.classification.confidenceTier, 'low')
+    assert.equal(conflict.classification.subdir, '未归类')
+    assert.ok(conflict.ambiguityReasons.includes('rule-conflict'))
   })
 })

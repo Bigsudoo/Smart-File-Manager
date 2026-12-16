@@ -61,19 +61,24 @@ function checkBudget(locations, limit, label) {
 }
 
 function checkRuleBudget(text) {
-  const source = ts.createSourceFile(classifyPath, text, ts.ScriptTarget.Latest)
-  const declaration = source.statements.filter(ts.isVariableStatement)
-    .flatMap((statement) => [...statement.declarationList.declarations])
-    .find(({ name }) => ts.isIdentifier(name) && name.text === 'RULES')
-  const rules = declaration?.initializer
-  if (!rules || !ts.isArrayLiteralExpression(rules) || rules.elements.some(ts.isSpreadElement)) {
-    violations.push(`${classifyPath}:1 无法按条目检查 RULES 上限 ${ruleLimit}，请保留可直接计数的规则数组`)
-    return
+  function countEntries(path, sourceText, identifier) {
+    const source = ts.createSourceFile(path, sourceText, ts.ScriptTarget.Latest)
+    const declaration = source.statements.filter(ts.isVariableStatement)
+      .flatMap(statement => [...statement.declarationList.declarations])
+      .find(({ name }) => ts.isIdentifier(name) && name.text === identifier)
+    const init = declaration?.initializer
+    const array = init && ts.isAsExpression(init) ? init.expression : init
+    if (!array || !ts.isArrayLiteralExpression(array) || array.elements.some(ts.isSpreadElement)) {
+      violations.push(path + ':1 无法按条目检查 ' + identifier + '，请保留可直接计数的数组')
+      return 0
+    }
+    return array.elements.length
   }
-  console.log(`RULES 条目数：${rules.elements.length} / 上限 ${ruleLimit}`)
-  if (rules.elements.length > ruleLimit) {
-    violations.push(`${classifyPath}:${lineAt(text, rules.elements[ruleLimit].getStart(source))} RULES 超过 ${ruleLimit} 条，请合并同义词或拆分规则模块`)
-  }
+  const catalog = 'src/domain/category-catalog.ts'
+  const base = countEntries(classifyPath, text, 'RULES')
+  const extra = countEntries(catalog, readFileSync(join(root, catalog), 'utf8'), 'PURPOSES')
+  console.log('分类规则条目数：' + (base + extra) + ' / 上限 ' + ruleLimit)
+  if (base + extra > ruleLimit) violations.push('分类规则超过 ' + ruleLimit + ' 条，请合并同义词')
 }
 
 const sqlIdentifier = '[\\w$]+|"[^"\\r\\n]+"|`[^`\\r\\n]+`|\\[[^\\]\\r\\n]+\\]'

@@ -9,6 +9,7 @@
  */
 
 import type { ConfidenceTier, FileType, ScannedFile } from './types.ts'
+import { PURPOSES, titlePurposes } from './category-catalog.ts'
 import { scanTiming } from './scan-timing.ts'
 
 export interface Classification {
@@ -83,6 +84,7 @@ const RULES: Rule[] = [
 
 const UNCLASSIFIED = '未归类'
 export const CLASSIFICATION_SUBDIRS: ReadonlySet<string> = new Set([
+  ...PURPOSES.map(([, leaf]) => leaf),
   ...RULES.map((rule) => rule.subdir),
   UNCLASSIFIED,
 ])
@@ -143,8 +145,11 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   const isDocument = file.fileType === 'document'
 
   const matched: MatchedRule[] = []
+  const purposes = titlePurposes(title)
   for (const rule of RULES) {
     if (rule.fileNameOnly && rule.documentOnly && !isDocument) continue
+    // 演示文稿的格式不能盖过明确的用途，如「项目计划.pptx」。
+    if (purposes.size && rule.keyword === 'ppt' && !title.includes('ppt')) continue
     const grouped = Array.isArray(rule.keyword)
     const inName = matchKeyword(rule.keyword, loweredName)
     const inSnippet = (!rule.fileNameOnly || grouped && rule.subdir !== '书籍') &&
@@ -168,6 +173,13 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
     matched.push({ rule, keyword, tier, source, supportsPurpose })
   }
 
+  for (const [subdir, keyword] of purposes) {
+    matched.push({
+      rule: { keyword, subdir, documentOnly: false, fileNameOnly: true, source: 'common' },
+      keyword, tier: 'medium', source: '文件名', supportsPurpose: true,
+    })
+  }
+
   const matchedSubdirs = [...new Set(matched.map((entry) => entry.rule.subdir))]
   const matchedKeywords = [...new Set(matched.map(({ keyword }) => keyword))]
   const bodyMatches = matched.filter(({ source }) => source !== '文件名')
@@ -175,6 +187,14 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   const literalBody = bodyMatches.filter(({ rule }) => typeof rule.keyword === 'string')
   const literalBodyKeywords = [...new Set(literalBody.map(({ keyword }) => keyword))]
   const strongBody = isDocument && matchedSubdirs.length === 1 && literalBodyKeywords.length >= 2
+  // 不按词表顺序在多个明确用途间猜测，交给歧义闸门或用户复核。
+  if (purposes.size && new Set(matched.filter(entry => entry.supportsPurpose).map(entry => entry.rule.subdir)).size > 1) {
+    return {
+      classification: { subdir: UNCLASSIFIED, topic: null, keywords: matchedKeywords, snippet,
+        confidenceTier: 'low', reason: '文件名包含多种用途：' + matchedSubdirs.join('、') + '，需复核' },
+      matchedSubdirs, matchedKeywords, isAmbiguous: true, ambiguityReasons: ['rule-conflict'],
+    }
+  }
   const first = matched.find((entry) => entry.supportsPurpose) ?? (strongBody ? literalBody[0] : undefined)
   if (!first && isDocument &&
     /\bisbn\s*[-:]?\s*(?:\d[-\s]*){10,13}/iu.test(snippet) &&

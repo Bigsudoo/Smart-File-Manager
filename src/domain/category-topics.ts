@@ -1,4 +1,5 @@
 import { join, parse } from 'node:path'
+import { EXTRA_TOPICS, PURPOSES, PURPOSE_NAMES } from './category-catalog.ts'
 import { CLASSIFICATION_SUBDIRS, lacksDocumentEvidence, UNCLASSIFIED_GROUP, type Classification } from './classify.ts'
 import type { CategoryGrouping } from './model.ts'
 import type { ScannedFile } from './types.ts'
@@ -37,11 +38,12 @@ const CATEGORY_LEAF_ALIASES = new Map<string, string>([
 export function canonicalLeaf(leaf: string): string
 export function canonicalLeaf(leaf: string | null): string | null
 export function canonicalLeaf(leaf: string | null): string | null {
-  return leaf === null ? null : CATEGORY_LEAF_ALIASES.get(leaf) ?? leaf
+  return leaf === null ? null : CATEGORY_LEAF_ALIASES.get(leaf) ?? PURPOSE_NAMES.get(leaf.normalize('NFKC').trim().toLowerCase()) ?? leaf
 }
 
 export const CATEGORY_TOPICS = [
-  '规章制度', '教学相关', '学术科研', '系统与技术', '申请与证明', '文书档案', OTHER_TOPIC, UNCLASSIFIED_GROUP,
+  '规章制度', '教学相关', '学术科研', '系统与技术', '申请与证明', '文书档案',
+  ...(Object.keys(EXTRA_TOPICS) as (keyof typeof EXTRA_TOPICS)[]), OTHER_TOPIC, UNCLASSIFIED_GROUP,
 ] as const
 
 export type CategoryTopic = (typeof CATEGORY_TOPICS)[number]
@@ -61,7 +63,9 @@ export const LEAF_EVIDENCE: ReadonlyMap<string, readonly string[]> = new Map([
   ['文献', ['论文', '文献', '期刊', '引用']],
   ['申请材料', ['申请', '证明', '表格']],
   ['物品管理', ['物品', '交接', '清点', '盘点']],
-  ['宣传文案', ['小红书推文', '产品推广', '宣传推文']],
+  ...PURPOSES.map(([, leaf, ...aliases]): [string, string[]] => [
+    leaf, [leaf, ...aliases, ...(leaf === '宣传文案' ? ['产品推广'] : [])],
+  ]),
   ['报告', ['报告', '汇报', '评估', '调研']],
   ['笔记', ['笔记', '摘录', '随记', '心得']],
   ['教材与参考资料', ['教材', '参考书', '参考资料', '教科书']],
@@ -70,6 +74,7 @@ export const LEAF_EVIDENCE: ReadonlyMap<string, readonly string[]> = new Map([
 ])
 
 export const LEAF_TOPICS: ReadonlyMap<string, CategoryTopic> = new Map([
+  ...PURPOSES.map(([topic, leaf]) => [leaf, topic] as [string, CategoryTopic]),
   ['会议纪要', '文书档案'],
   ['合同', '文书档案'],
   ['通知公告', '规章制度'],

@@ -331,7 +331,7 @@ describe('本机模型归纳上级主题', () => {
   const categories = [{ subdir: '水费账单', count: 2 }, { subdir: '电费账单', count: 3 }]
   const config = { baseUrl: 'http://127.0.0.1:11434/v1', model: 'demo-model', apiKey: 'local' }
 
-  it('小类约束为具体名词，六个大类均不匹配时要求使用其他资料', async () => {
+  it('小类约束为具体名词，具体大类均不匹配时要求使用其他资料', async () => {
     const client = new OpenAIClient(config, async (_url, init) => {
       const body = JSON.parse(String(init?.body))
       const schema = body.response_format.json_schema
@@ -466,8 +466,7 @@ describe('本机模型归纳上级主题', () => {
   })
 
   it('同一批允许使用白名单中的全部大类，避免合并无关用途', async () => {
-    const summaries = ['通知', '作业', '论文', '代码', '证件', '纪要', '照片', '占位文档']
-      .map((subdir) => ({ subdir, count: 1 }))
+    const summaries = CATEGORY_TOPICS.map((_, index) => ({ subdir: '用途' + index, count: 1 }))
     const groups = CATEGORY_TOPICS.map((name, index) => ({ name, leaves: [summaries[index]!.subdir] }))
     const client = new OpenAIClient(config, async () => Response.json({
       choices: [{ message: { content: JSON.stringify({ groups }) } }],

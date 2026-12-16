@@ -1,4 +1,5 @@
 import { basename, dirname } from 'node:path'
+import { titlePurposes } from './category-catalog.ts'
 import { canonicalLeaf, isCategoryTopic, isConcreteTopic, LEAF_EVIDENCE, LEAF_TOPICS } from './category-topics.ts'
 import type { CategoryPlacement } from './category-placement.ts'
 import { analyzeRuleMatches, type Classification } from './classify.ts'
@@ -95,6 +96,8 @@ function findLeafEvidence(leaf: string, originalLeaf: string, evidence: string):
 export function correctModelTopic(fileName: string, category: string): { topic: string; leaf: string | null } | undefined {
   if (!isCategoryTopic(category)) return
   const title = modelCategoryEvidenceText(fileName, '')
+  const purposes = [...titlePurposes(title).keys()].filter(leaf => LEAF_TOPICS.get(leaf) === category)
+  if (purposes.length) return { topic: category, leaf: purposes.length === 1 ? purposes[0]! : null }
   const matches = [...LEAF_TOPICS].filter(([leaf, topic]) => topic === category && title.includes(leaf))
   return { topic: category, leaf: matches.length === 1 ? matches[0]![0] : null }
 }
