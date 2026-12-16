@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { TaskService } from '../src/domain/service.ts'
@@ -247,7 +247,7 @@ describe('extractText', () => {
 })
 
 describe('正文参与分类', () => {
-  it('FR-06：错名 Excel、旧规则和所有扩展用途缺少正文支持时均不按名称归档', async () => {
+  it('FR-06：正文缺少本类别线索时保留文件名结论，出现其他类别证据时按冲突复核', async () => {
     const root = join(dir, 'root')
     const names = [...PURPOSES.map(([, leaf]) => leaf), '实验报告', '合同', '技术文档', '课件', '作业', '笔记', '会议纪要']
     const text = '天刚亮，溪水从山坡流过，白鹭在浅滩上寻找食物。'
@@ -263,12 +263,17 @@ describe('正文参与分类', () => {
     const { items } = service.listProposals(task.id, { limit: 1000 })
     assert.equal(items.length, names.length + 1)
     for (const item of items) {
-      assert.equal(item.confidenceTier, 'low', item.fileName)
-      assert.match(item.targetPath, /未归类/, item.fileName)
       if (item.fileName.endsWith('.xlsx')) {
+        assert.equal(item.confidenceTier, 'low', item.fileName)
+        assert.match(item.targetPath, /未归类/, item.fileName)
         assert.match(item.reason, /采购订单.*成绩单.*冲突/)
         assert.match(item.snippet, /学号.*总评成绩/)
-      } else assert.equal(item.snippet, text)
+      } else {
+        const expected = item.fileName.replace(/\.md$/, '')
+        assert.equal(item.confidenceTier, 'low', item.fileName)
+        assert.equal(basename(dirname(item.targetPath)), expected, item.fileName)
+        assert.equal(item.snippet, text)
+      }
     }
   })
 

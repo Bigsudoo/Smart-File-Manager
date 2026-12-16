@@ -1985,7 +1985,7 @@ export class TaskService {
       const category = normalizeCategoryName(classification.subdir)
       if (!category) return null
       const conflict = conflicts.get(file.absPath)
-      // 模型或旧缓存只复述已被正文否定的文件名时，保留本地未归类建议。
+      // 已有明确冲突时拒绝原分类，缺少正文支持时必须有独立正文证据才能建议原分类。
       const bodyKeywords = conflict && independentKeywords(canonicalLeaf(category),
         verifiedCategoryKeywords('', classification.snippet, classification.keywords))
       if (conflict && canonicalLeaf(category) === canonicalLeaf(conflict.named) &&
@@ -1993,7 +1993,7 @@ export class TaskService {
       const root = pickScopeRoot(file.absPath, scopes)
       const fileName = basename(file.absPath)
       const review = reviewModelLeaf(fileName, category, classification.reason)
-      const redirect = category === UNCLASSIFIED_GROUP ? undefined : correctModelTopic(fileName, category)
+      const redirect = conflict || category === UNCLASSIFIED_GROUP ? undefined : correctModelTopic(fileName, category)
       const modelReviewDirectory = redirect
         ? await chooseCategoryDirectory(root, redirect.topic, redirect.leaf, false, checkDirectory)
         : undefined

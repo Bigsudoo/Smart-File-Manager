@@ -205,22 +205,21 @@ describe('歧义闸门：只送歧义子集', () => {
     }
   })
 
-  it('正文无对应线索时只按正文复核，拒绝复述原名的模型结果', async () => {
+  it('无正文支持时保留文件名候选待复核，模型只接收正文', async () => {
     const name = '项目计划.md'
     const text = '沿着湖边漫步，夕阳的倒影消失在水面。'
     await touch(scanRoot, name, text)
     const rec = recorder(files => files.map(({ fileName }) => ({
-      fileName, subdir: '项目计划', topic: '项目计划', keywords: ['项目计划', '项目排期'],
+      fileName, subdir: '项目计划', topic: '项目计划', keywords: ['项目计划'],
       confidenceTier: 'high', reason: '项目计划',
     })))
     const service = await newService(rec.factory)
     const item = proposalOf(service, await scanNewTask(service), name)
     assert.equal(item.confidenceTier, 'low')
-    assert.equal(item.targetPath, join(scanRoot, '未归类', name))
-    assert.match(item.reason, /正文未找到支持/)
-    const payload = rec.calls.flat().find(entry => entry.fileName === name)
-    assert.equal(payload?.bodyOnly, true)
-    assert.equal(payload?.snippet, text)
+    assert.ok(dirname(item.targetPath).endsWith('项目计划'))
+    assert.match(item.reason, /项目计划/)
+    assert.equal(item.snippet, text)
+    assert.equal(rec.calls.flat().find(entry => entry.fileName === name)?.bodyOnly, true)
   })
 
   it('文件名与正文冲突时模型、预览和缓存命中共用扫描片段，模型高档仍需复核', async context => {

@@ -148,9 +148,29 @@ describe('歧义判定：analyzeRuleMatches', () => {
     const finance = analyzeRuleMatches(file('财务报表.md'), '资产 负债 净利润').classification
     assert.equal(finance.subdir, '财务报表')
     assert.equal(finance.confidenceTier, 'high')
-    for (const text of ['学号 总评成绩', '供应商 交货日期 学号 总评成绩', '库存台账 库位 期末余额 明细', '一只小鸟落在窗台上']) {
+    for (const text of ['学号 总评成绩', '供应商 交货日期 学号 总评成绩', '库存台账 库位 期末余额 明细']) {
       assert.equal(classify(text).confidenceTier, 'low', text)
       assert.equal(classify(text).subdir, '未归类')
+    }
+    const filenameOnly = analyzeRuleMatches(file('采购订单.xlsx'), '一只小鸟落在窗台上').classification
+    assert.equal(filenameOnly.subdir, '采购订单')
+    assert.equal(filenameOnly.confidenceTier, 'low')
+    assert.match(filenameOnly.reason, /正文缺少支持/)
+    const construction = analyzeRuleMatches(file('课程作业.txt'), '西侧通道因吊装作业临时封闭，请绕行。')
+    assert.equal(construction.classification.confidenceTier, 'low')
+    assert.equal(construction.isAmbiguous, true)
+  })
+
+  it('周报保留回顾属性，面向未来的工作计划和项目计划保留独立用途', () => {
+    for (const [name, text, leaf] of [
+      ['周度工作报告.md', '本周完成联调验收，下周计划整理文档。', '工作周报'],
+      ['工作计划表.md', '下周计划对接供应方，确定工作目标与计划完成时间。', '工作计划'],
+      ['项目计划表.md', '项目里程碑和项目资源分配已明确。', '项目计划'],
+      ['项目月度计划.md', '项目里程碑和项目资源分配已明确。', '项目计划'],
+    ] as const) {
+      const result = analyzeRuleMatches(file(name), text)
+      assert.equal(result.classification.subdir, leaf)
+      assert.equal(result.classification.confidenceTier, 'high')
     }
   })
 

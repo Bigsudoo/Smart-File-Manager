@@ -36,7 +36,8 @@ export async function resolveLocalTopic(
   if (chosen && (!checkDirectory || await checkDirectory(join(root, chosen, leaf)))) {
     return { topic: chosen, topicSource: 'user' }
   }
-  const dominant = db && dominantTopicFor(db, taskId, root, leaf, cache)
+  // 旧版把课程作业放入办公目录的自动历史不能覆盖预设教学归属。
+  const dominant = leaf !== '作业' && db && dominantTopicFor(db, taskId, root, leaf, cache)
   if (dominant && (!checkDirectory || await checkDirectory(join(root, dominant, leaf)))) {
     return { topic: dominant, topicSource: 'dominant' }
   }
@@ -75,7 +76,7 @@ export async function placeCategory(
   // 「报告」只描述形式。模型给出这个通用名时，保留大类落点，具体用途由用户指定。
   const genericReport = leaf === '报告'
   const usableLeaf = !broadLeaf && !genericReport && isUsableCategoryLeaf(leaf) ? leaf : null
-  const mayInfer = !explicit && topic !== UNCLASSIFIED_GROUP && usableLeaf !== null
+  const mayInfer = !explicit && topic !== UNCLASSIFIED_GROUP && usableLeaf !== null && usableLeaf !== '作业'
   const batchTopic = mayInfer && batchTopics?.size === 1 ? [...batchTopics][0] : undefined
   const dominant = mayInfer && usableLeaf !== null && !batchTopic
     ? dominantTopicFor(db, taskId, root, usableLeaf, cache) : undefined

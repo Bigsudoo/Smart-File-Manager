@@ -901,6 +901,24 @@ describe('本机模型归纳目录树', () => {
     }
   })
 
+  it('课程作业和作业提交归一到教学相关的作业，不另造小类或错误大类', async () => {
+    const files = new Map([['下周三前.md', '作业提交'], ['下次课前上传.txt', '课程作业']])
+    for (const [name, text] of [['下周三前.md', '请在下周三前提交改写稿与自评。'], ['下次课前上传.txt', '请在下次课前把作业上传。']] as const) {
+      await touch(scanRoot, name, text)
+    }
+    let groupingCalls = 0
+    const service = createService(async () => { groupingCalls += 1; return [] }, [], (name) => files.get(name)!)
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    assert.equal(groupingCalls, 0, '已知用途不应再请求模型归纳大类')
+    for (const [name] of files) {
+      const proposal = service.listProposals(task.id).items.find(({ fileName }) => fileName === name)
+      assert.equal(proposal?.targetPath, join(scanRoot, '教学相关', '作业', name))
+      assert.equal(proposal?.confidenceTier, 'medium')
+      assert.ok(!existsSync(join(scanRoot, '办公与项目')))
+    }
+  })
+
   it('归纳返回的别名先归一再校验目录，规范叶子被排除时回落到大类', async () => {
     const name = '周四交接.txt'
     await touch(scanRoot, name, '双方逐项核对了交接内容。')

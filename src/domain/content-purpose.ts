@@ -11,7 +11,9 @@ const fields: Record<string, string[][]> = {
   票据: [['发票号码', '发票代码'], ['开票日期'], ['价税合计'], ['纳税人识别号']],
   实验报告: [['实验目的'], ['实验器材', '实验仪器'], ['实验步骤', '实验过程', '测量过程', '数据测量'], ['实验结果', '实验结论']],
   考试资料: [['单选题', '选择题'], ['填空题'], ['判断题'], ['简答题'], ['满分']],
-  工作周报: [['本周完成', '本周工作'], ['下周计划', '下周工作']],
+  工作周报: [['本周完成', '本周工作成果', '本周工作回顾'], ['下周计划', '下周工作']],
+  工作计划: [['计划完成时间', '计划起止时间'], ['计划目标', '工作目标'], ['拟开展事项', '计划任务']],
+  项目计划: [['项目里程碑', '里程碑计划'], ['项目排期', '项目起止时间'], ['项目资源计划', '项目资源分配']],
   差旅行程: [['出差人员'], ['出差事由'], ['出差地点'], ['出差时间']],
   薪酬明细: [['基本工资'], ['应发工资', '应发合计'], ['实发工资', '实发合计'], ['绩效工资']],
   软件测试: [['用例编号', '测试编号'], ['前置条件'], ['预期结果'], ['实际结果']],
@@ -40,10 +42,13 @@ export function contentEvidence(named: string, snippet: string, spreadsheet: boo
   if (!text) return candidates
   const mentions = titlePurposes(text)
   for (const [leaf, groups] of Object.entries(fields)) {
+    // 周报的“下周计划”是常见栏目，本栏单独出现不能证明是周报。
+    if (leaf === '工作周报' && !mentions.has(leaf) && !groups[0]!.some(term => text.includes(term))) continue
     const hits = groups.map(group => group.find(term => text.includes(term))).filter((term): term is string => !!term)
     const mention = mentions.get(leaf)
+    const extraHit = hits.find(term => !mention?.includes(term) && PURPOSE_NAMES.get(term) !== leaf)
     if (hits.length >= 2) candidates.set(leaf, hits)
-    else if (mention && hits.length && !mention.includes(hits[0]!)) candidates.set(leaf, [mention, ...hits])
+    else if (mention && extraHit) candidates.set(leaf, [mention, extraHit])
     else if (named === leaf && hits.length) candidates.set(leaf, hits)
   }
   // Excel 抽取器将工作表名和各列表头用空格连接。

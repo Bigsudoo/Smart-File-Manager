@@ -143,6 +143,7 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   const loweredName = baseName.toLowerCase()
   const title = loweredName.replace(/\.[^.]+$/, '').replace(/\s*[（(]\d+[）)]\s*$/u, '').trim()
   const loweredSnippet = snippet.toLowerCase()
+  const educationSnippet = loweredSnippet.replace(/(?:吊装|施工|动火|高空|高处|焊接|带电|爆破|起重|装卸|检修|现场)作业/gu, '')
   const isDocument = file.fileType === 'document'
 
   const matched: MatchedRule[] = []
@@ -154,7 +155,7 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
     const grouped = Array.isArray(rule.keyword)
     const inName = matchKeyword(rule.keyword, loweredName)
     const inSnippet = (!rule.fileNameOnly || grouped && rule.subdir !== '书籍') &&
-      matchKeyword(rule.keyword, loweredSnippet)
+      matchKeyword(rule.keyword, rule.subdir === '作业' && inName ? educationSnippet : loweredSnippet)
     const keyword = inName || inSnippet
     if (!keyword) continue
     // 章节和分册标记是书籍的兜底线索。已有明确用途的标题（如「第8章复习题」）沿用其用途。
@@ -234,7 +235,7 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   // 旧规则中的书籍章节、扩展名等仅适用于文件名，不可充当正文依据。
   if (!evidence.has(named)) {
     const term = RULES.filter(rule => rule.subdir === named && rule.subdir !== '书籍' && rule.keyword !== 'ppt')
-      .map(rule => matchKeyword(rule.keyword, loweredSnippet)).find(Boolean)
+      .map(rule => matchKeyword(rule.keyword, named === '作业' ? educationSnippet : loweredSnippet)).find(Boolean)
     if (term) evidence.set(named, [term])
     else if (named === '书籍' && /\bisbn\b|出版社|出版发行/iu.test(snippet)) evidence.set(named, ['出版信息'])
   }
@@ -242,15 +243,12 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
     evidence.set(literalBody[0]!.rule.subdir, literalBodyKeywords)
   }
   const others = [...evidence.keys()].filter(leaf => leaf !== named)
-  const unsupported = first.supportsPurpose && snippet.trim() && !evidence.has(named)
-  if (others.length || unsupported) {
+  if (others.length) {
     const keywords = [...new Set([...matchedKeywords, ...evidence.values()].flat())]
-    const reason = others.length
-      ? (first.supportsPurpose ? '文件名' : '正文关键词') + '指向「' + named + '」，正文线索指向「' + others.join('、') + '」，两者冲突，需复核'
-      : `文件名指向「${named}」，正文未找到支持该用途的线索，需复核`
+    const reason = (first.supportsPurpose ? '文件名' : '正文关键词') + '指向「' + named + '」，正文线索指向「' + others.join('、') + '」，两者冲突，需复核'
     return {
-      contentReview: { named, reason, conflict: others.length > 0 }, isAmbiguous: true,
-      ambiguityReasons: [others.length ? 'rule-conflict' : 'weak-purpose'],
+      contentReview: { named, reason, conflict: true }, isAmbiguous: true,
+      ambiguityReasons: ['rule-conflict'],
       matchedKeywords: keywords, matchedSubdirs: [...new Set([...matchedSubdirs, ...others])],
       classification: { subdir: UNCLASSIFIED, topic: null, keywords, snippet, confidenceTier: 'low', reason },
     }
@@ -258,6 +256,15 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
 
   // D-01：文件格式、同义词、同一字段组和文件名重复出现在正文中都不构成第二条证据。
   const terms = independentKeywords(named, evidence.get(named) ?? [])
+  if (first.supportsPurpose && snippet.trim() && !terms.length) {
+    const reason = `文件名指向「${named}」，正文缺少支持该用途的线索，保留候选待复核`
+    return {
+      contentReview: { named, reason, conflict: false }, isAmbiguous: true,
+      ambiguityReasons: ['weak-purpose'], matchedKeywords, matchedSubdirs,
+      classification: { subdir: named, topic: named, keywords: [first.keyword], snippet,
+        confidenceTier: 'low', modelLeafReviewTier: 'low', reason },
+    }
+  }
   const useStrongBody = isDocument && matchedSubdirs.length === 1 && terms.length >= 2
   const keywords = useStrongBody ? terms : [...new Set([first.keyword, ...terms])]
   const classification: Classification = {
