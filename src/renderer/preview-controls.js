@@ -26,7 +26,6 @@ function updateExplorer() {
   $('result-categories').hidden = state.step !== 4
   $('global-search').parentElement.hidden = active || (!$('stepbar').hidden && state.step === 4)
   if (!$('conflict-list').closest('.page').hidden || !$('search-result').closest('.page').hidden) $('global-search').parentElement.hidden = true
-  if (active) promptConflicts()
 }
 
 function resetFolderSearch() {
@@ -254,27 +253,24 @@ function pendingCollisions() {
 function renderReviews() {
   const collisions = pendingCollisions()
   const names = nameSuggestions(state.proposals)
-  const related = relatedNames(state.proposals, names)
-  state.relatedNames = related
-  $('review-conflicts').hidden = !collisions.length || state.taskStatus !== 'ready'
-  $('review-conflicts').textContent = '处理目标冲突（' + collisions.length + '）'
-  $('review-related').hidden = !related.length || state.taskStatus !== 'ready'
-  $('review-related').textContent = '核对同名（' + related.length + ' 组）'
+  const conflictIds = new Set(state.conflicts.map(row => row.proposalId))
+  state.relatedNames = relatedNames(state.proposals.filter(item => !conflictIds.has(item.id)), names)
+  const review = $('review-conflicts')
+  review.hidden = state.taskStatus !== 'ready' || (!collisions.length && !state.relatedNames.length)
+  review.classList.toggle('btn-danger', collisions.length > 0)
+  review.textContent = collisions.length ? `处理同名文件（${collisions.length} 项冲突）`
+    : `处理同名文件（${state.relatedNames.length} 组）`
   $('review-names').hidden = !names.length || state.taskStatus !== 'ready'
   $('review-names').textContent = '批量采纳改名（' + names.length + '）'
-  $('review-tools').hidden = $('review-names').hidden && $('review-related').hidden && $('review-conflicts').hidden
-  promptConflicts()
+  $('review-tools').hidden = $('review-names').hidden && review.hidden
 }
 
 const collisionDrafts = new Map()
 
-function promptConflicts(force = false) {
-  if (state.step !== 3 || $('stepbar').hidden || state.taskStatus !== 'ready' ||
-      document.querySelector('dialog[open], .modal:not([hidden])')) return
-  const rows = pendingCollisions()
-  if (!rows.length || (!force && rows.every(row => state.notifiedConflicts.has(row.id)))) return
+function openNameReview() {
+  if (state.busy || state.taskStatus !== 'ready') return
   showPage('collisions')
-  renderCollisions(rows)
+  renderCollisions(pendingCollisions())
 }
 
 // 同一建议可能同时命中原名和建议名。按建议 ID 同步勾选，独立于整理预览的执行选择。
@@ -301,22 +297,9 @@ function relatedEditor() {
     update()
   }
   rename.onclick = () => reviewNames([...selected.values()], true)
-  move.onclick = async () => {
-    const items = [...selected.values()]
-    const operation = await askTargetDirectory(items, targetDirectory(items[0].targetPath))
-    if (!operation || state.busy) return
-    const page = move.closest('.page')
-    state.busy = page.inert = $('nav').inert = true
-    try {
-      const result = await patchProposals([operation])
-      if (result) refreshRelatedReview()
-    } finally {
-      state.busy = page.inert = $('nav').inert = false
-      updatePreviewToolbar()
-    }
-  }
+  move.onclick = () => moveReviewedItems([...selected.values()])
   return (card, item) => {
-    const row = el('div', 'related-file')
+    const row = el('div', 'name-check-row related-file')
     const check = el('input')
     check.type = 'checkbox'
     check.setAttribute('aria-label', '选择 ' + item.fromPath)
@@ -324,7 +307,7 @@ function relatedEditor() {
     entries.get(item.id).checks.push(check)
     check.onchange = () => { select(item, check.checked); update() }
     const label = el('label')
-    label.append(check, ' ' + item.fromPath, el('div', 'path-line', '→ ' + item.targetPath))
+    label.append(check, movementLine(item.fromPath, item.targetPath, state.previewScopeRoots))
     const edit = el('button', 'btn btn-sm', '改名')
     edit.onclick = () => reviewNames([item], true)
     row.append(label, edit)
@@ -333,10 +316,25 @@ function relatedEditor() {
   }
 }
 
+async function moveReviewedItems(items) {
+  if (!items.length || state.busy) return
+  const operation = await askTargetDirectory(items, targetDirectory(items[0].targetPath))
+  if (!operation || state.busy) return
+  const page = $('collision-tools').closest('.page')
+  state.busy = page.inert = $('nav').inert = true
+  try {
+    const result = await patchProposals([operation])
+    if (result) refreshRelatedReview()
+  } finally {
+    state.busy = page.inert = $('nav').inert = false
+    updatePreviewToolbar()
+  }
+}
+
 function refreshRelatedReview() {
-  if ($('review-related').hidden) showPage('organize')
+  if ($('review-conflicts').hidden) showPage('organize')
   else {
-    renderCollisions([])
+    renderCollisions(pendingCollisions())
     $('collision-status').textContent = $('status').textContent
   }
 }
@@ -346,12 +344,25 @@ function renderCollisions(rows) {
   host.replaceChildren()
   const apply = $('apply-conflicts')
   const all = $('collision-all')
+  const move = $('collision-move')
   const policy = $('collision-policy')
   const status = $('collision-status')
   const back = $('collision-back')
   status.textContent = policy.value = ''
-  $('collision-title').textContent = '处理同名文件 · ' + rows.length + ' 项目标冲突'
-  for (const control of [all.parentElement, $('collision-count'), policy, apply]) control.hidden = !rows.length
+  const pending = pendingCollisions()
+  const toggle = $('collision-switch')
+  toggle.hidden = !pending.length || !state.relatedNames.length
+  toggle.textContent = rows.length ? `其他同名（${state.relatedNames.length} 组）` : `目标冲突（${pending.length} 项）`
+  toggle.onclick = () => renderCollisions(rows.length ? [] : pendingCollisions())
+  $('collision-title').textContent = rows.length ? `目标冲突 · ${rows.length} 项` : `其他同名 · ${state.relatedNames.length} 组`
+  $('page-sub').textContent = rows.length ? '核对同一目标位置的文件，选择保留两份或跳过。' : '原名或建议名相同，分属不同目录时可以保留同名。'
+  const header = movementHeader(false)
+  header.className = 'name-check-row movement-header'
+  header.children[1].remove()
+  header.prepend(el('span'))
+  header.classList.toggle('with-policy', Boolean(rows.length))
+  $('collision-columns').replaceChildren(header)
+  for (const control of [all.parentElement, $('collision-count'), move, policy, apply]) control.hidden = !rows.length
   $('related-tools').hidden = Boolean(rows.length)
   const relatedHost = $('related-names')
   relatedHost.replaceChildren()
@@ -360,15 +371,9 @@ function renderCollisions(rows) {
   if (!rows.length) {
     const related = state.relatedNames
     const addMember = relatedEditor()
-    $('collision-title').textContent = '核对同名文件'
-    $('page-title').textContent = '核对同名文件'
-    $('page-sub').textContent = '仅供对比，目标冲突在整理预览中单独处理'
-    const details = el('details')
-    details.open = true
-    details.append(el('summary', '', '原名或建议名相同 · ' + related.length + ' 组（可选核对）'),
-      el('p', 'hint', '不同目录可保留同名文件。采纳改名后会重新检查。'))
+    const details = el('div')
     for (const { labels, members } of related) {
-      const card = el('div', 'list-card')
+      const card = el('div', 'name-group')
       const first = members[0]
       const compare = el('button', 'btn btn-sm', '对比预览')
       compare.onclick = () => compareConflict({ fromPath:first.fromPath, proposalId:first.id, incoming:first }, [], members)
@@ -393,18 +398,16 @@ function renderCollisions(rows) {
     all.checked = count === choices.length
     all.indeterminate = count > 0 && !all.checked
     $('collision-count').textContent = '已选 ' + count + ' 项'
-    policy.disabled = !count
+    move.disabled = policy.disabled = !count
     apply.disabled = !choices.some(c => c.draft.checked && c.draft.strategy)
   }
   for (const row of rows) {
-    state.notifiedConflicts.add(row.id)
     const draft = collisionDrafts.get(row.id) || {
       checked:true, custom:false, stem:row.targetPath.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''),
       strategy:row.resolved || state.conflictPolicy === 'rename' ? 'keepBoth' : state.conflictPolicy === 'skip' ? 'skipFile' : '',
     }
     collisionDrafts.set(row.id, draft)
-    const card = el('div', 'list-card')
-    const head = el('div','row')
+    const card = el('div', 'name-check-row with-policy')
     const check = el('input')
     check.type = 'checkbox'
     check.setAttribute('aria-label','选择 ' + row.fromPath)
@@ -412,7 +415,7 @@ function renderCollisions(rows) {
     check.onchange = () => { draft.checked = check.checked; update() }
     const compare = el('button','btn btn-sm','对比预览')
     compare.onclick = () => compareConflict(row, rows)
-    head.append(check, el('strong','',row.fileName), compare)
+    const route = movementLine(row.fromPath, row.originalTargetPath || row.targetPath, state.previewScopeRoots)
     const controls = el('div','row')
     const select = el('select')
     select.setAttribute('aria-label',row.fileName + ' 的处理方式')
@@ -441,9 +444,8 @@ function renderCollisions(rows) {
       if (draft.custom) { input.focus(); input.select() }
     }
     select.onchange = () => { refresh(); update() }
-    controls.append(select,edit,hint,input,suffix)
-    card.append(head,el('div','path-line','来源 ' + row.fromPath),
-      el('div','path-line','目标 ' + (row.originalTargetPath || row.targetPath)),controls)
+    controls.append(compare,select,edit,hint,input,suffix)
+    card.append(check,route,controls)
     choices.push({row,draft,check,select,refresh,input})
     refresh()
     host.append(card)
@@ -451,6 +453,10 @@ function renderCollisions(rows) {
   all.onchange = () => {
     for (const c of choices) c.check.checked = c.draft.checked = all.checked
     update()
+  }
+  move.onclick = () => {
+    const ids = new Set(choices.filter(c => c.draft.checked).map(c => c.row.proposalId))
+    return moveReviewedItems(state.proposals.filter(item => ids.has(item.id)))
   }
   policy.onchange = () => {
     for (const c of choices) if (c.draft.checked) {

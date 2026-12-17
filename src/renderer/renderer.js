@@ -82,7 +82,6 @@ const state = {
   folderTerms: [],
   categoryTree: null,
   reviewedConflicts: new Set(),
-  notifiedConflicts: new Set(),
   conflictPolicy: 'skip',
   suggestNamesFromContent: false,
   resultItems: [],
@@ -282,14 +281,23 @@ async function addDirectory() {
   }
 }
 
+function addExcludedPaths(paths) {
+  const added = appendExcludedDirectories(state.exclusions.dirs, paths)
+  if (added) invalidatePreview()
+  renderExclusions()
+  setStatus(`本次新增 ${added} 个排除目录，已添加 ${state.exclusions.dirs.length} 个排除目录`)
+}
+
 async function addExcludeDir(multi = false) {
   try {
-    const { canceled, path, paths } = await invoke('POST /v1/system/pick-directory', { title: '选择要排除的目录', multi })
-    if (canceled) return setStatus('已取消选择')
-    const added = appendExcludedDirectories(state.exclusions.dirs, paths ?? (path ? [path] : []))
-    if (added) invalidatePreview()
-    renderExclusions()
-    setStatus(`已添加 ${added} 个排除目录`)
+    const result = await invoke('POST /v1/system/pick-directory', {
+      title: multi ? '选择父目录，再勾选要排除的子目录' : '选择要排除的目录',
+      multi, listChildren: multi,
+    })
+    if (result.canceled) return setStatus('已取消选择')
+    const paths = result.paths ?? (result.path ? [result.path] : [])
+    if (!multi || paths.length !== 1) return addExcludedPaths(paths)
+    showExclusionChoices(paths[0], result.children ?? [])
   } catch (error) {
     setStatus(`选择目录失败：${error.message}`)
   }
@@ -318,6 +326,7 @@ function removeExclusion(kind, value) {
   const list = state.exclusions[kind]
   if (!Array.isArray(list)) return
   state.exclusions[kind] = list.filter((item) => item !== value)
+  if (kind === 'dirs') setStatus(`已添加 ${state.exclusions.dirs.length} 个排除目录`)
   renderExclusions()
 }
 
@@ -426,7 +435,6 @@ function clearTaskPreview() {
   resetFolderSearch()
   collisionDrafts.clear()
   state.reviewedConflicts.clear()
-  state.notifiedConflicts.clear()
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close()
   state.hasResult = false
   state.sourceRoot = null
@@ -600,7 +608,6 @@ function updatePreviewToolbar() {
   $('revert-recoverable').disabled = !canRevert
   $('refresh-preview').disabled = state.busy
   $('review-names').disabled = state.busy
-  $('review-related').disabled = state.busy
   $('review-conflicts').disabled = state.busy
 }
 
@@ -1825,23 +1832,6 @@ async function saveRules() {
   }
 }
 
-async function enableAutoRenameConflicts() {
-  const button = $('bulk-auto-rename')
-  button.disabled = true
-  setRulesStatus('正在处理同名冲突…')
-  try {
-    const { tasks, renamed, remaining } = await invoke('POST /v1/settings/conflicts/auto-rename')
-    state.conflictPolicy = 'rename'
-    $('set-renameTemplate').value = '{name}_{n}{ext}'
-    setRulesStatus(`已检查 ${tasks} 个任务，已改名 ${renamed} 项，剩余 ${remaining} 条冲突`)
-    if (state.taskId) await loadPreview(state.taskId).catch(() => setStatus('请重新打开任务以刷新预览'))
-  } catch (error) {
-    setRulesStatus(`批量改名失败：${error.message}`)
-  } finally {
-    button.disabled = false
-  }
-}
-
 async function loadAppSettings() {
   try {
     const settings = await invoke('GET /v1/settings')
@@ -2594,8 +2584,6 @@ $('execute-confirmed').addEventListener('click', executeConfirmed)
 $('revert-all').addEventListener('click', () => revertExecution('all'))
 $('revert-recoverable').addEventListener('click', () => revertExecution('recoverableOnly'))
 $('save-rules').addEventListener('click', saveRules)
-$('bulk-auto-rename').addEventListener('click', enableAutoRenameConflicts)
-$('reload-rules').addEventListener('click', () => void loadRules())
 $('add-exclusion-rule').addEventListener('click', addExclusionRule)
 $('pick-rule-dir').addEventListener('click', pickRuleDirectory)
 $('save-exclusion-rules').addEventListener('click', saveExclusionRules)
@@ -2620,7 +2608,7 @@ $('drawer-close').addEventListener('click', closeDrawer)
 for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
   const activate = () => {
     const next = chip.dataset.filter ?? 'all'
-    if (next === 'conflict' && pendingCollisions().length) return promptConflicts(true)
+    if (next === 'conflict' && pendingCollisions().length) return openNameReview()
     state.filter = state.filter === next ? 'all' : next
     renderPreview()
   }
@@ -2634,11 +2622,7 @@ for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
 }
 
 $('folder-query').addEventListener('input', renderPreview)
-$('review-related').onclick = () => {
-  showPage('collisions')
-  renderCollisions([])
-}
-$('review-conflicts').onclick = () => promptConflicts(true)
+$('review-conflicts').onclick = openNameReview
 $('review-names').onclick = () => reviewNames()
 for (const button of document.querySelectorAll('[data-close]')) {
   button.onclick = () => button.closest('dialog').close()
@@ -2647,7 +2631,7 @@ document.body.append($('name-dialog'))
 $('name-dialog').addEventListener('close', () => {
   if (!$('conflict-list').closest('.page').hidden) {
     if ($('name-dialog').returnValue === 'updated') refreshRelatedReview()
-  } else promptConflicts()
+  }
 })
 $('refresh-preview').addEventListener('click', () => {
   if (!state.taskId || state.busy) return

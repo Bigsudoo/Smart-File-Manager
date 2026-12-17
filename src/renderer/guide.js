@@ -3,8 +3,6 @@ function setupGuide() {
   const key = 'folio.guide.seen'
   const dialog = $('guide')
   const steps = [
-    ['rules', 'bulk-auto-rename', '批量改名保留同名文件', '遇到同名文件怎么办？',
-      '存在未处理的同名冲突时，可以在冲突页对比文件、批量选择策略或单独修改名称。这里可以批量为同名文件添加序号。'],
     ['rules', 'set-suggestNamesFromContent', '根据正文关键词自动生成文件名', '给含糊的文件名生成建议',
       '需要时开启正文关键词改名，点击「保存规则」。预览时可以批量采纳，也可以单独改名。建议不会立即改变文件。'],
     ['settings', 'set-modelProvider', '模型来源', '选择分析方式',
@@ -80,7 +78,6 @@ function setupGuide() {
     target.classList.remove('guide-target')
     try { localStorage.setItem(key, '1') } catch { /* 存储不可用时仍可完成引导 */ }
     showPage(origin)
-    promptConflicts()
   }
   $('guide-replay').onclick = start
   let seen = false

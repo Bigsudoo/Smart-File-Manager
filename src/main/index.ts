@@ -13,7 +13,7 @@
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell, Tray, type OpenDialogOptions } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { readdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DomainError } from '../domain/errors.ts'
 import { resolveProposalOpenPath } from '../domain/open-proposal.ts'
@@ -83,7 +83,17 @@ async function bootstrap(): Promise<void> {
       const result = mainWindow
         ? await dialog.showOpenDialog(mainWindow, dialogOptions)
         : await dialog.showOpenDialog(dialogOptions)
-      return formatDirectoryPick(result.canceled, result.filePaths, multi)
+      const selected = formatDirectoryPick(result.canceled, result.filePaths, multi)
+      const parent = selected.paths[0]
+      if (!options.listChildren || !parent || selected.paths.length !== 1) return selected
+      try {
+        const entries = await readdir(parent, { withFileTypes: true })
+        const children = entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
+          .map(entry => join(parent, entry.name)).sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+        return { ...selected, children }
+      } catch {
+        throw new DomainError('E_PERMISSION_DENIED', '无法读取所选目录，请检查目录和访问权限')
+      }
     },
     async saveTextFile(options) {
       const extension = options.fileName.split('.').pop() ?? 'csv'
@@ -169,6 +179,7 @@ async function bootstrap(): Promise<void> {
   }
 
   mainWindow = new BrowserWindow({
+    icon: appIcon,
     autoHideMenuBar: true,
     width: 1180,
     height: 760,
@@ -179,7 +190,6 @@ async function bootstrap(): Promise<void> {
       // preload 是 CommonJS 产物（dist/main/preload.cjs），满足 sandbox: true 的要求（ADR-001 §1.3）。
       sandbox: true,
       preload: join(import.meta.dirname, 'preload.cjs'),
-    icon: appIcon,
     },
   })
   mainWindow.once('ready-to-show', () => {

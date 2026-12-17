@@ -21,6 +21,8 @@ async function exercise() {
   } }
   showPage('rules')
   await loadRules()
+  check(!document.querySelector('#bulk-auto-rename,#reload-rules') && $('set-suggestNamesFromContent'), '规则页操作不正确')
+  await document.querySelector('.brand-mark').decode()
   check(!document.getElementById('set-conflictPolicy'), '规则页仍显示默认重名策略')
   check(state.conflictPolicy === 'ask', '未保留现有的冲突策略')
   await saveRules()
@@ -44,6 +46,21 @@ async function exercise() {
   $('new-search').click()
   check(!$('search-result').children.length && !searchHistory.length, '新对话残留历史')
   showPage('organize')
+  const originalInvoke = window.folio.invoke
+  window.folio.invoke = async () => ({ status: 200, body: {
+    canceled: false, paths: ['D:/示例'], children: ['D:/示例/A', 'D:/示例/B', 'D:/示例/C', 'D:/示例/D'],
+  } })
+  await addExcludeDir(true)
+  const options = $('batch-options').querySelectorAll('input')
+  for (const i of [0, 2, 3]) options[i].click()
+  $('batch-apply').click()
+  check(state.exclusions.dirs.length === 3 && $('status').textContent.includes('已添加 3'), '批量排除计数错误')
+  await addExcludeDir(true)
+  check($('batch-options').querySelector('input').disabled, '重复排除未标记')
+  $('batch-all').click()
+  $('batch-apply').click()
+  check($('status').textContent.includes('新增 1') && $('status').textContent.includes('已添加 4'), '累计排除数量错误')
+  window.folio.invoke = originalInvoke
   $('global-search').value = '演出'
   $('global-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
   check(calls.at(-1).body.strategy === 'keyword', '整理页搜索策略改变')
@@ -91,6 +108,13 @@ async function exercise() {
   check($('drawer').classList.contains('is-open') && !$('drawer').hidden && preview.querySelector('.is-inspected') === rows[1], '切换依据丢失高亮')
   $('drawer-close').click()
   check(!preview.querySelector('.is-inspected'), '关闭后仍高亮')
+  state.conflicts = [{ ...conflict, id: 'collision', proposalId: 'b', resolved: false }]
+  renderReviews()
+  check(!state.relatedNames.length && !$('review-conflicts').hidden && !$('stepbar').hidden, '冲突重复或自动跳转')
+  $('review-conflicts').click()
+  check($('conflict-list').querySelector('.movement-target') && $('collision-switch').hidden, '同名冲突未使用整理列表')
+  $('collision-back').click()
+  state.conflicts = []
   check(rows[0].querySelector('.movement-source').textContent === '根目录', '未省略共同目录')
   const failed = movementLine(file.path, 'D:/示例/目标/新名.pdf', ['D:/示例'], 'failed')
   check(failed.querySelector('.movement-title').textContent === file.name && failed.textContent.includes('未移动'), '失败项误报已移动')

@@ -260,7 +260,7 @@ paths:
       summary: 调起系统目录选择器（FR-01、IF-02）
       description: |
         主进程调用 Electron `dialog.showOpenDialog`。默认单选，multi=true 时允许多选目录；
-        只返回用户通过系统对话框选择的绝对路径，不接受手输路径（FR-01）。
+        所选路径来自系统对话框，不接受手输路径（FR-01）。批量排除可请求列出所选父目录的直接子目录供勾选。
         用户取消时返回 `canceled=true, path=null, paths=[]`，**不视为错误**（IF-02）。
       requestBody:
         required: false
@@ -276,6 +276,10 @@ paths:
                   type: boolean
                   default: false
                   description: 是否允许一次选择多个目录
+                listChildren:
+                  type: boolean
+                  default: false
+                  description: 仅在选中一个目录时返回其直接子目录，用于批量排除
       responses:
         '200':
           description: 选择结果（取消时 canceled=true）
@@ -2492,6 +2496,11 @@ components:
         paths:
           type: array
           description: 所选绝对路径，保留系统对话框返回的顺序。
+          items:
+            type: string
+        children:
+          type: array
+          description: 批量排除候选目录的绝对路径，不含符号链接及目录联接
           items:
             type: string
 
