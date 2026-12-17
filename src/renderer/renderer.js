@@ -444,6 +444,8 @@ function newRound() {
   clearTaskPreview()
   exclusionChildren.clear()
   state.dirs = []
+  $('scan-options').open = false
+  for (const input of document.querySelectorAll('#type-row input')) input.checked = true
   state.exclusions = { dirs: [], keywords: [], extensions: [] }
   $('exclude-keyword').value = ''
   $('exclude-ext').value = ''

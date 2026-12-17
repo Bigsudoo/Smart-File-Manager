@@ -166,6 +166,8 @@
       .chips-inline { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
       .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 11px; color: var(--muted); }
       .pill button { border: 0; background: transparent; color: var(--faint); padding: 0; font-size: 12px; }
+      #scan-options { margin-top:16px; }
+      #scan-options summary { cursor:pointer; color:var(--accent-strong); font-weight:600; width:fit-content; }
       .type-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
       .type-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; cursor: pointer; user-select: none; }
       .type-toggle input { accent-color: var(--accent); }
@@ -635,15 +637,16 @@
               <span id="status" class="hint" role="status"></span>
               <ul class="chip-list" id="dir-list"></ul>
 
-              <div style="margin-top: 18px">
-                <div class="hint">文件类型</div>
-                <div class="type-row" id="type-row">
+              <details id="scan-options">
+                <summary>高级选项</summary>
+                <div class="type-row" id="type-row" role="group" aria-label="文件类型">
+                  <span class="hint">文件类型</span>
                   <label class="type-toggle"><input type="checkbox" value="document" checked /> 文档</label>
                   <label class="type-toggle"><input type="checkbox" value="archive" checked /> 压缩包</label>
                   <label class="type-toggle"><input type="checkbox" value="image" checked /> 图片</label>
-                  <label class="type-toggle"><input type="checkbox" value="video" /> 视频</label>
+                  <label class="type-toggle"><input type="checkbox" value="video" checked /> 视频</label>
                 </div>
-              </div>
+              </details>
 
               <div style="margin-top: 18px">
                 <div class="hint">本次排除项（长期排除请前往“规则”页）</div>

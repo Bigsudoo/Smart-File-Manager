@@ -1470,7 +1470,7 @@ components:
           items:
             type: string
             enum: [document, archive, image, video]
-          default: [document, archive, image]
+          default: [document, archive, image, video]
         exclusions:
           $ref: '#/components/schemas/Exclusions'
         protectedDirPolicy:

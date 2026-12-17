@@ -123,7 +123,7 @@ import type {
 } from './types.ts'
 import { DEFAULT_SETTINGS } from './types.ts'
 
-const DEFAULT_INCLUDE_TYPES: FileType[] = ['document', 'archive', 'image']
+const DEFAULT_INCLUDE_TYPES: FileType[] = ['document', 'archive', 'image', 'video']
 const INSERT_BATCH = 500
 const REVERT_EXPORT_STATUS: Record<ExecutionBatchRevert['result'], string> = {
   completed: '已撤销（completed）', partially_completed: '部分撤销', failed: '撤销失败',

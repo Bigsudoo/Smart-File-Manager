@@ -23,6 +23,15 @@ async function exercise() {
   await loadRules()
   check(!document.querySelector('#bulk-auto-rename,#reload-rules') && $('set-suggestNamesFromContent'), '规则页操作不正确')
   await document.querySelector('.brand-mark').decode()
+  check(!$('scan-options').open && selectedTypes().join() === 'document,archive,image,video', '高级选项初始状态错误')
+  state.dirs = ['D:/示例']
+  const types = [...$('type-row').querySelectorAll('input')]
+  types.forEach(input => input.click())
+  check($('scan').disabled, '全不选时仍可扫描')
+  types.forEach(input => input.click())
+  check(!$('scan').disabled, '恢复类型后无法扫描')
+  state.dirs = []
+  updateScanButton()
   check(!document.getElementById('set-conflictPolicy'), '规则页仍显示默认重名策略')
   check(state.conflictPolicy === 'ask', '未保留现有的冲突策略')
   await saveRules()
