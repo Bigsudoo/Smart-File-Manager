@@ -42,17 +42,20 @@ async function readText() {
     const document = await loading.promise
     const last = Math.min(document.numPages, 4)
     let sample = ''
+    let evidenceText = ''
     for (let pageNumber = 1; pageNumber <= last && sample.length < 400; pageNumber += 1) {
       const page = await document.getPage(pageNumber)
       const content = await page.getTextContent()
       for (const item of content.items) {
         if (typeof item.str !== 'string') continue
         sample = `${sample} ${item.str}`.slice(0, 400)
+        evidenceText = (evidenceText + item.str + (item.hasEOL ? '\n' : ' ')).slice(0, 400)
         if (sample.length === 400) break
       }
       page.cleanup()
     }
-    return assessPdfText(sample)
+    const assessed = assessPdfText(sample)
+    return assessed.snippet ? { ...assessed, evidenceText: evidenceText.trim() } : assessed
   } catch (error) {
     const reason = error?.name === 'PasswordException' ? '文档已加密' : '文档无法解码'
     return { snippet: '', note: `PDF 正文未解析（${reason}）` }

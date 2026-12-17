@@ -1319,7 +1319,7 @@ components:
       properties:
         code:
           type: string
-          enum: [legacy, strongBody, nameAndBody, limitedBody, unsupported, conflict, unreadable, template, modelReview, typeFallback, targetInvalid]
+          enum: [legacy, strongBody, nameAndBody, limitedBody, unsupported, referenceOnly, conflict, unreadable, template, modelReview, typeFallback, targetInvalid]
         source:
           type: string
           enum: [body, fileName, fileType, modelReason, history]

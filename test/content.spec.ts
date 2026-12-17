@@ -247,6 +247,57 @@ describe('extractText', () => {
 })
 
 describe('正文参与分类', () => {
+  it('FR-06：文档清单与索引的条目不参与规则定档或模型候选', async () => {
+    const root = join(dir, 'root')
+    const headers = ['文件名', '分类', '说明']
+    const row = ['会议纪要.docx', '会议纪要', '参会人员、会议决议']
+    const source = row[0]!
+    const names = ['资料台账.csv', '文件索引.tsv', '附件清单.md', '文件一览.json', '档案台账.xlsx', '资料索引.docx']
+    await touch(root, names[0]!, '\uFEFFrelative_path,expected_category,filing_type,notes\n"会议纪要.docx",会议纪要,明确,"参会人员,会议决议\n活动通知"\n票据报销.txt,票据')
+    await touch(root, names[1]!, headers.join('\t') + '\n' + row.join('\t'))
+    await touch(root, names[2]!, '# 文件清单\n\n| 文件名 | 类别 | 说明 |\n| --- | --- | --- |\n| ' + row.join(' | ') + ' |')
+    await touch(root, names[3]!, JSON.stringify([{ fileName: source, category: row[1], notes: row[2] }]))
+    await writeFile(join(root, names[4]!), makeZip({
+      'xl/worksheets/sheet1.xml': '<worksheet>' + [headers, row].map(cells => '<row>' + cells.map(value =>
+        `<c t="inlineStr"><is><t>${value}</t></is></c>`).join('') + '</row>').join('') + '</worksheet>',
+    }))
+    await writeFile(join(root, names[5]!), makeZip({
+      'word/document.xml': '<w:document><w:body><w:tbl>' + [headers, row].map(cells => '<w:tr>' +
+        cells.map(value => `<w:tc><w:p><w:r><w:t>${value}</w:t></w:r></w:p></w:tc>`).join('') +
+        '</w:tr>').join('') + '</w:tbl></w:body></w:document>',
+    }))
+    const mixed = '一页摘要.md'
+    await touch(root, mixed, '会议讨论了场地租用，现场决定周一交接。\n\n## 附件\n\n- 附件：外部通知.docx，正文称开放时段调整为中午。\n')
+    const seen: Array<{ fileName: string; snippet: string }> = []
+    service = new TaskService(db, fakePolicy(), undefined, undefined, undefined, () => ({
+      async test() { return { ok: true, latencyMs: 1, error: null } },
+      async listModels() { return ['fake-model'] },
+      async classify(files) {
+        seen.push(...files)
+        return files.map(({ fileName }) => ({ fileName, subdir: '会议纪要', topic: '会议纪要',
+          keywords: ['会议讨论'], confidenceTier: 'high', reason: '会议讨论' }))
+      },
+    }))
+    for (const mode of ['rules', 'local'] as const) {
+      service.patchModelConfig(mode === 'rules' ? { mode } : { mode, baseUrl: 'http://127.0.0.1:11434/v1', model: 'fake-model' })
+      const task = await service.createTask({ rangeRoots: [root], includeTypes: ['document', 'other'] })
+      assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+      const byName = new Map(service.listProposals(task.id).items.map(item => [item.fileName, item]))
+      for (const name of names) {
+        const item = byName.get(name)
+        assert.ok(item, name)
+        assert.equal(item.confidenceTier, 'low', name)
+        assert.equal(item.targetPath, join(root, '未归类', name))
+        assert.equal(item.confidenceEvidence?.code, 'referenceOnly', `${name}: ${item.confidenceEvidence?.snapshot}`)
+        assert.deepEqual(item.confidenceEvidence?.excerpts, [])
+        assert.match(item.confidenceEvidence?.snapshot ?? '', /会议纪要\.docx/)
+      }
+      if (mode === 'local') assert.ok(byName.get(mixed)?.confidenceEvidence?.excerpts.some(quote => quote.text === '会议讨论'))
+    }
+    assert.deepEqual(seen.map(file => file.fileName), [mixed])
+    assert.doesNotMatch(seen[0]!.snippet, /外部通知|开放时段/)
+  })
+
   it('D-01：保存越过预览截断点的实填结果，模板和报告用同一套正文定档', async () => {
     const root = join(dir, 'root')
     const notice = '冬季开放时段调整为上午九点至下午六点。已预约的参观团体请重新确认抵达时间。下午五点四十停止接待新访客。'

@@ -9,7 +9,7 @@ import { inflateRawSync } from 'node:zlib'
 import { sampleDocx } from './docx-sample.mjs'
 
 const TEXT_EXT = new Set([
-  'txt', 'md', 'markdown', 'csv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'html', 'htm',
+  'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'jsonl', 'ndjson', 'log', 'xml', 'yaml', 'yml', 'ini', 'html', 'htm',
   'js', 'ts', 'py', 'java', 'c', 'cpp', 'cs', 'go', 'rs', 'sql',
 ])
 
@@ -119,12 +119,14 @@ function spreadsheetText(entries, maxChars, preserveRows = false) {
     }
     for (; !row.done; row = rows.next()) {
       if (preserveRows && text) text += '\n'
+      let cellIndex = 0
       for (const match of row.value[1].matchAll(/<c(?=\s|>)([^>]*)>([\s\S]*?)<\/c>/g)) {
         const value = match[2].match(/<v>([^<]*)<\/v>/)?.[1] ?? ''
         const cell = /\bt="s"/.test(match[1]) && /^\d+$/.test(value) ? strings[Number(value)] ?? ''
           : /\bt="inlineStr"/.test(match[1]) ? stripXml(match[2])
           : preserveRows ? stripXml(value) : ''
-        if (cell) text += (preserveRows ? '\t' : ' ') + cell
+        if (preserveRows) text += (cellIndex++ > 0 ? '\t' : '') + cell
+        else if (cell) text += ' ' + cell
         if (text.length >= maxChars) return preserveRows ? text.slice(0, maxChars).trim() : normalize(text, maxChars)
       }
     }

@@ -3,9 +3,18 @@ import { isTextLike } from '../shared/text-extract.mjs'
 import { extractPdfOcr, extractPdfText, extractSnippet, OFFICE_MAX_BYTES, PDF_MAX_BYTES, type SnippetResult } from './content.ts'
 import type { ScanControl } from './scan.ts'
 import { scanTiming } from './scan-timing.ts'
+import { protectDocumentReferences } from './reference-text.ts'
 import type { ScannedFile, ScanJob } from './types.ts'
 
 type ParseJob = Pick<ScanJob, 'phase' | 'total' | 'processed' | 'currentPath'> & { control: ScanControl }
+
+function annotateReferences(result: SnippetResult): SnippetResult {
+  const snapshot = result.evidenceText ?? result.snippet
+  const evidence = protectDocumentReferences(snapshot)
+  if (evidence.text === snapshot) return result
+  return { ...result, evidenceText: snapshot, referenceOnly: evidence.referenceOnly,
+    purposeSnippet: evidence.text.replace(/\0+/g, ' ').trim().slice(0, 400) }
+}
 
 /** FR-06、PM-03：每次扫描建立任务内片段快照，规则、模型和建议层共用。 */
 export async function collectScanSnippets(
@@ -56,7 +65,7 @@ export async function collectScanSnippets(
       const end = timing?.timeTextFile()
       const result = await extractSnippet(path, true)
       end?.(Boolean(result.snippet.trim()))
-      snippets.set(file.absPath, result)
+      snippets.set(file.absPath, annotateReferences(result))
     }))
     job.processed += batch.length
   }
@@ -88,7 +97,9 @@ export async function collectScanSnippets(
         end?.(Boolean(result.snippet.trim()))
       }
     }
-    snippets.set(file.absPath, result)
+    const annotated = annotateReferences(result)
+    snippets.set(file.absPath, annotated.purposeSnippet !== undefined
+      ? annotated : { snippet: result.snippet, note: result.note })
     job.processed += 1
   }
   return snippets

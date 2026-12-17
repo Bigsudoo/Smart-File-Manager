@@ -771,11 +771,12 @@ export class TaskService {
       let finalTier = assessment.tier
       const alternativeForConflict = fromModel && original?.evidence.code === 'conflict' &&
         finalAssessment.tier !== 'low'
-      if (assessment.evidence.code === 'conflict' && !alternativeForConflict) {
+      if (assessment.evidence.code === 'referenceOnly' || assessment.evidence.code === 'conflict' && !alternativeForConflict) {
         finalDir = join(scopeRoot, UNCLASSIFIED_GROUP)
         topic = UNCLASSIFIED_GROUP
       }
-      let reason = broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
+      let reason = assessment.evidence.code === 'referenceOnly' ? assessment.evidence.ruleReason
+        : broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
       let unplaced = !classification.modelReviewDirectory && !placement && Boolean(categoryTree?.unplaced.has(placementKey))
       if (placement) {
         reason = categoryPlacementReason(reason, placement)
@@ -1775,9 +1776,10 @@ export class TaskService {
     const result: Array<{ file: ScannedFile; analysis: RuleMatchAnalysis }> = []
     for (const file of files) {
       const parsed = snippets?.get(file.absPath)
+      if (parsed?.referenceOnly) continue
       if (lacksDocumentEvidence(file, parsed?.snippet ?? '') || file.size === 0 ||
           (parsed?.note === null && !parsed.snippet && isTextLike(file.absPath))) continue
-      const analysis = analyzeRuleMatches(file, parsed?.snippet ?? '', parsed?.note ?? null)
+      const analysis = analyzeRuleMatches(file, parsed?.purposeSnippet ?? parsed?.snippet ?? '', parsed?.note ?? null)
       if (analysis.ambiguityReasons.includes('unmatched') &&
           uniqueBodyPurpose(parsed?.evidenceText ?? parsed?.snippet ?? '')) continue
       if (analysis.isAmbiguous) result.push({ file, analysis })
@@ -1786,9 +1788,13 @@ export class TaskService {
   }
 
   private classifyLocalBody(file: ScannedFile, parsed?: SnippetResult): Classification {
-    const classification = this.adapter.classify(file, parsed?.snippet ?? '', parsed?.note ?? null)
+    if (parsed?.referenceOnly) return {
+      subdir: UNCLASSIFIED_GROUP, topic: null, keywords: [], snippet: '', confidenceTier: 'low', reason: '文件清单或索引',
+    }
+    const snippet = parsed?.purposeSnippet ?? parsed?.snippet ?? ''
+    const classification = this.adapter.classify(file, snippet, parsed?.note ?? null)
     if (classification.subdir !== UNCLASSIFIED_GROUP) return classification
-    const analysis = analyzeRuleMatches(file, parsed?.snippet ?? '', parsed?.note ?? null)
+    const analysis = analyzeRuleMatches(file, snippet, parsed?.note ?? null)
     if (analysis.ambiguityReasons.includes('rule-conflict')) return classification
     const subdir = uniqueBodyPurpose(parsed?.evidenceText ?? parsed?.snippet ?? '')
     return subdir ? { ...classification, subdir, topic: subdir, reason: '正文用途模式匹配' } : classification
@@ -1974,7 +1980,8 @@ export class TaskService {
     const representatives = new Map<string, string>()
     const copies = new Map<string, string>()
     const ambiguous = this.ambiguousFiles(files, snippets).filter(({ file }) => {
-      const snippet = snippets?.get(file.absPath)?.snippet.trim()
+      const parsed = snippets?.get(file.absPath)
+      const snippet = (parsed?.purposeSnippet ?? parsed?.snippet)?.trim()
       if (!snippet) return true
       const key = JSON.stringify([pickScopeRoot(file.absPath, scopes), foldFilesystemPath(basename(file.absPath)), snippet])
       const first = representatives.get(key)
@@ -2038,7 +2045,8 @@ export class TaskService {
     const pending: Array<{ file: ScannedFile; key: string; snippet: string }> = []
     for (const { file } of ambiguous) {
       await control?.checkpoint()
-      const snippet = snippets?.get(file.absPath)?.snippet ?? ''
+      const parsed = snippets?.get(file.absPath)
+      const snippet = parsed?.purposeSnippet ?? parsed?.snippet ?? ''
       const key = this.modelCacheKey(config, file, snippet)
       const cached = this.readModelCache(key)
       if (cached !== null && await accept(file, { ...cached, snippet })) {

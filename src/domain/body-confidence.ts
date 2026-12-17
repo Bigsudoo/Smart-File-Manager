@@ -1,6 +1,7 @@
 import { titlePurposes } from './category-catalog.ts'
 import { LEAF_TOPICS } from './category-topics.ts'
 import { CLASSIFICATION_SUBDIRS, UNCLASSIFIED_GROUP } from './classify.ts'
+import { protectDocumentReferences } from './reference-text.ts'
 import type { ConfidenceEvidence, ConfidenceExcerpt, ConfidenceTier } from './types.ts'
 
 type Pattern = readonly [label: string, expression: RegExp, kindEvidence?: boolean]
@@ -62,7 +63,7 @@ const specificPatterns: Record<string, Pattern> = {
 const experimentTemplate = /(?:请填写|此处填写|待填写|填写示例|\[\s*待填\s*\]|实验结果[：: \t]*[_＿]{2,}|实验结果[：:][ \t]*(?=\r?\n|$)|代入数据.{0,10}计算结果|数据处理与计算部分)/u
 
 function matchExcerpt(snapshot: string, [label, expression, kindEvidence = false]: Pattern): ConfidenceExcerpt | undefined {
-  const match = expression.exec(snapshot)
+  const match = [...snapshot.matchAll(new RegExp(expression.source, expression.flags + 'g'))].find(m => !m[0].includes('\0'))
   if (!match) return
   return { label, start: match.index, end: match.index + match[0].length, text: match[0], kindEvidence }
 }
@@ -99,8 +100,9 @@ function filledScore(snapshot: string): ConfidenceExcerpt | undefined {
 }
 
 export function uniqueBodyPurpose(snapshot: string): string | undefined {
+  const { text } = protectDocumentReferences(snapshot)
   const matches = Object.keys(patterns).filter(leaf => {
-    const groups = usefulMatches(snapshot, leaf)
+    const groups = usefulMatches(text, leaf)
     return groups.length >= 2 && groups.some(group => group.kindEvidence)
   })
   return matches.length === 1 ? matches[0] : undefined
@@ -121,31 +123,33 @@ export function assessBodyConfidence(input: {
     ruleReason: string, excerpts: ConfidenceExcerpt[] = []): { tier: ConfidenceTier; evidence: ConfidenceEvidence } =>
     ({ tier, evidence: { code, source, snapshot, excerpts, ruleReason, modelReason } })
   const candidateSource = input.fromModel ? 'modelReason' : 'fileName'
+  const { text, referenceOnly } = protectDocumentReferences(snapshot)
+  if (referenceOnly) return result('low', 'referenceOnly', 'body', '识别为文件清单或索引，引用条目不用于判断文件自身的用途')
   if (!snapshot.trim()) return fileType === 'document'
     ? result('low', 'unreadable', 'body', '未取得可用正文')
     : result('low', 'unsupported', candidateSource, '保留用途候选，缺少正文支持')
 
-  const observed = new Map(Object.keys(patterns).map(category => [category, usefulMatches(snapshot, category)]))
+  const observed = new Map(Object.keys(patterns).map(category => [category, usefulMatches(text, category)]))
   const conflicting = [...observed].find(([category, matches]) => category !== leaf &&
     matches.length >= 2 && matches.some(match => match.kindEvidence))
-  const confirmsTrigger = conflicting && trigger?.kind === 'conflict' && snapshot.includes(trigger.quote) &&
+  const confirmsTrigger = conflicting && trigger?.kind === 'conflict' && text.includes(trigger.quote) &&
     conflicting[1].some(excerpt => trigger.quote.includes(excerpt.text))
   if (conflicting && (leaf !== '未归类' || confirmsTrigger)) {
     return result('low', 'conflict', 'body', `正文用途指向「${conflicting[0]}」，与候选冲突`, conflicting[1])
   }
   const matches = observed.get(leaf) ?? []
-  const score = leaf === '成绩单' ? filledScore(snapshot) : undefined
+  const score = leaf === '成绩单' ? filledScore(text) : undefined
   if (score) matches.push(score)
   const experimental = leaf === '实验报告' ||
-    (leaf === '未归类' && /实验(?:过程|步骤|数据|结果)|测量不确定度/u.test(snapshot))
+    (leaf === '未归类' && /实验(?:过程|步骤|数据|结果)|测量不确定度/u.test(text))
   if (experimental && !matches.some(match => match.kindEvidence)) {
-    const placeholder = matchExcerpt(snapshot, ['模板占位或填写要求', experimentTemplate])
+    const placeholder = matchExcerpt(text, ['模板占位或填写要求', experimentTemplate])
     if (placeholder) return result('low', 'template', 'body', '正文有模板填写要求，未核验到实填结果', [placeholder])
   }
   // 模型给出位置提示之后，仍须命中本机识别的占位文本或冲突证据。
-  if (trigger?.kind === 'template' && snapshot.includes(trigger.quote) && experimentTemplate.test(trigger.quote) &&
+  if (trigger?.kind === 'template' && text.includes(trigger.quote) && experimentTemplate.test(trigger.quote) &&
     !matches.some(match => match.kindEvidence)) {
-    const start = snapshot.indexOf(trigger.quote)
+    const start = text.indexOf(trigger.quote)
     return result('low', 'modelReview', 'body', '已核验模型提示的模板占位', [
       { label: '模型提示的占位引文', start, end: start + trigger.quote.length, text: trigger.quote, kindEvidence: false },
     ])
@@ -166,18 +170,19 @@ export function assessBodyConfidence(input: {
       : matches.some(match => match.text !== input.titleMatch?.clue)
     return fromBody(matches, '正文有用途线索，未满足文件名与正文相互印证的条件', independent)
   }
-  const special = specificPatterns[leaf] && matchExcerpt(snapshot, specificPatterns[leaf])
+  const special = specificPatterns[leaf] && matchExcerpt(text, specificPatterns[leaf])
   if (special) return fromBody([special], '正文有一组具体用途线索', special.text !== input.titleMatch?.clue)
 
   // 适用于新小类的明确用途声明，限定完整边界。
-  for (const match of snapshot.matchAll(/(?:本文档|本文件|本次文件)(?:用于|为)[ \t]*([^，。；\r\n]{2,24})(?=[，。；\r\n]|$)/gu)) {
-    if (match[1]!.trim() !== leaf || leaf === '未归类') continue
+  for (const match of text.matchAll(/(?:本文档|本文件|本次文件)(?:用于|为)[ \t]*([^，。；\r\n]{2,24})(?=[，。；\r\n]|$)/gu)) {
+    if (match[0].includes('\0') || match[1]!.trim() !== leaf || leaf === '未归类') continue
     return fromBody([
       { label: '正文用途声明', start: match.index, end: match.index + match[0].length, text: match[0], kindEvidence: false },
     ], '正文明确声明文档用途', true)
   }
   // 未配置高档判据的类别只接受正文明确写出的文种，泛主题词不能升档。
-  for (const match of snapshot.matchAll(/(?:^|[\n。；])\s*(?:#{1,6}\s*)?([^\n：:。；]{2,28})(?=[:：\n]|$)/gu)) {
+  for (const match of text.matchAll(/(?:^|[\n。；])\s*(?:#{1,6}\s*)?([^\n：:。；]{2,28})(?=[:：\n]|$)/gu)) {
+    if (match[0].includes('\0')) continue
     const title = match[1]!.trim()
     if (leaf === UNCLASSIFIED_GROUP || (title !== leaf && titlePurposes(title).get(leaf) !== title.toLowerCase())) continue
     const start = match.index + match[0].indexOf(title)

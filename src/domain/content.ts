@@ -16,6 +16,8 @@ export interface SnippetResult {
   snippet: string
   note: string | null
   evidenceText?: string
+  purposeSnippet?: string
+  referenceOnly?: boolean
 }
 
 export const PDF_MAX_BYTES = 64 * 1024 * 1024

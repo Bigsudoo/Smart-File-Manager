@@ -171,6 +171,9 @@ function paragraphText(xml, maxChars) {
 
 async function collectBody(file, entry, styles, maxChars, signal, withEvidence) {
   const paragraph = new RegExp('<' + PREFIX + 'p(?=[\\s>])[^>]*>([\\s\\S]*?)</' + PREFIX + 'p\\s*>', 'giu')
+  const row = '<' + PREFIX + 'tr(?=[\\s>])[^>]*>([\\s\\S]*?)</' + PREFIX + 'tr\\s*>'
+  const block = new RegExp(row + '|' + paragraph.source + '|(<' + PREFIX + 'tr(?=[\\s>]))', 'giu')
+  const cell = new RegExp('<' + PREFIX + 'tc(?=[\\s>])[^>]*>([\\s\\S]*?)</' + PREFIX + 'tc\\s*>', 'giu')
   const headings = new Set()
   const paragraphs = new Set()
   const perParagraph = Math.max(1, Math.ceil(maxChars / 3))
@@ -182,12 +185,14 @@ async function collectBody(file, entry, styles, maxChars, signal, withEvidence) 
   const evidence = []
   let evidenceLength = 0
   const evidenceBudget = 2400
-  function addParagraph(xml) {
+  function addEvidence(text) {
+    if (!text.trim() || evidenceLength + text.length + 1 > evidenceBudget) return
+    evidence.push(text)
+    evidenceLength += text.length + 1
+  }
+  function addParagraph(xml, recordEvidence = withEvidence) {
     const text = paragraphText(xml, withEvidence ? Math.max(maxChars, 600) : maxChars)
-    if (withEvidence && text && evidenceLength + text.length + 1 <= evidenceBudget) {
-      evidence.push(text)
-      evidenceLength += text.length + 1
-    }
+    if (recordEvidence) addEvidence(text)
     if (previewComplete) return
     if (!/\p{L}/u.test(text) || GENERIC_LINES.test(text)) return
     if (headings.size < 8 && (isHeading(xml, styles) || (text.length <= 70 && NUMBERED_HEADING.test(text)))) headings.add(text)
@@ -204,8 +209,14 @@ async function collectBody(file, entry, styles, maxChars, signal, withEvidence) 
       foundBody = true
     }
     let processed = 0
-    for (const match of rest.matchAll(paragraph)) {
-      addParagraph(match[1])
+    for (const match of rest.matchAll(withEvidence ? block : paragraph)) {
+      // 行元素尚未结束时留在缓冲区，不把它的单元格当成独立段落。
+      if (withEvidence && match[3]) break
+      if (withEvidence && match[1] !== undefined) {
+        addEvidence([...match[1].matchAll(cell)].map(item =>
+          [...item[1].matchAll(paragraph)].map(p => paragraphText(p[1], 400)).join(' ')).join('\t'))
+        for (const p of match[1].matchAll(paragraph)) addParagraph(p[1], false)
+      } else addParagraph(withEvidence ? match[2] : match[1])
       processed = match.index + match[0].length
     }
     rest = rest.slice(processed)
