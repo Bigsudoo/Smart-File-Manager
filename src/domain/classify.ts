@@ -23,6 +23,7 @@ export interface Classification {
   confidenceTier: ConfidenceTier
   modelReason?: string | null
   modelTrigger?: { kind: 'conflict' | 'template'; quote: string }
+  invalidModelQuote?: boolean
   modelQuote?: { leaf: string; start: number; length: number }
   /** 大类误填修正得到的目标，经过范围和排除项检查。 */
   modelReviewDirectory?: string

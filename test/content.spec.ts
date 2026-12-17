@@ -407,8 +407,8 @@ describe('正文参与分类', () => {
       const results = new Map(service.listProposals(task.id).items.map((item) => [basename(item.fileName), item]))
       assert.equal(results.size, 5)
       assert.deepEqual(namedCalls, ['5.docx'])
-      assert.equal(results.get('1.docx')?.topic, '学术科研')
-      assert.equal(results.get('1.docx')?.targetPath, join(root, '学术科研', '文献', '1.docx'))
+      assert.equal(results.get('1.docx')?.topic, '未归类')
+      assert.equal(results.get('1.docx')?.targetPath, join(root, '未归类', '1.docx'))
       assert.match(results.get('1.docx')?.reason ?? '', /Word 标题/)
       for (const name of ['2.docx', '3.docx', '4.doc']) {
         assert.equal(results.get(name)?.confidenceTier, 'low')
@@ -439,7 +439,7 @@ describe('正文参与分类', () => {
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const { items } = service.listProposals(task.id, { limit: 1000 })
     assert.equal(items.length, filenames.length)
-    assert.ok(items.every((item) => item.topic === null && item.keywords.includes('作业') && item.snippet === '本次作业要求完成路由配置'))
+    assert.ok(items.every((item) => item.topic === '未归类' && item.keywords.includes('作业') && item.snippet === '本次作业要求完成路由配置'))
   })
 
   it('PDF 文字层可使文件名无关键词的文档归入书籍', {

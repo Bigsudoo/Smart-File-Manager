@@ -620,6 +620,8 @@ function explainTier(evidence, leaf, reason) {
   switch (evidence.code) {
     case 'nameAndBody':
       return `文件名中的「${clue || leaf}」和正文都支持「${leaf}」，两者用途一致。`
+    case 'modelPurpose':
+      return '本地模型根据正文建议归入「' + leaf + '」。未发现明确冲突，但缺少独立佐证，因此评为依据一般。'
     case 'limitedBody':
       if (evidence.source === 'fileName') {
         return `文件名中的「${clue || leaf}」指向「${leaf}」。正文可读，未发现其他明确用途，但缺少独立佐证。`
@@ -691,6 +693,26 @@ function renderDrawerEvidence(body, proposal) {
     if (!manual) section('为什么是' + TIER_LABEL[proposal.confidenceTier] + '？', explainTier(evidence, leaf, reason))
     const directory = explainDirectory(reason, destination, leaf, evidence.source)
     if (directory) section('目录是怎么选的？', directory)
+    if (!manual && evidence.suggestedDirectory && proposal.confidenceTier === 'low') {
+      const suggestion = section('模型候选目录（尚未采纳）', evidence.suggestedDirectory)
+      if (!proposal.attempted && proposal.status !== 'excluded' && state.taskStatus === 'ready') {
+        const adopt = el('button', 'btn btn-sm', '将此目录用于预览')
+        const feedback = el('div', 'hint')
+        feedback.setAttribute('role', 'status')
+        adopt.onclick = async () => {
+          if (state.busy || proposal.taskId !== state.taskId) return
+          adopt.disabled = true
+          const result = await patchProposals([{ op: 'setTarget', proposalIds: [proposal.id],
+            targetPath: evidence.suggestedDirectory }])
+          if (result?.applied) closeDrawer()
+          else {
+            adopt.disabled = false
+            feedback.textContent = $('status').textContent
+          }
+        }
+        suggestion.append(adopt, feedback)
+      }
+    }
     const excerpts = evidence.excerpts.filter(item => item.text && evidence.snapshot.slice(item.start, item.end) === item.text)
     if (excerpts.length) {
       const quotes = el('section')

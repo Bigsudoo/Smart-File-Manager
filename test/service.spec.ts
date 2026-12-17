@@ -98,14 +98,14 @@ describe('scan', () => {
     assert.ok(!names.some((name) => name.includes('main.py')))
   })
 
-  it('FR-06：文件名明确但正文解析失败时保留候选目录并标为需复核', async () => {
+  it('FR-06：文件名明确但正文解析失败时进入未归类并标为需复核', async () => {
     const taskId = await scannedTask()
     const items = service.listProposals(taskId).items
     const byName = new Map(items.map((item) => [item.fileName, item]))
     assert.equal(byName.get('实验三-实验报告.pdf')?.confidenceTier, 'low')
     assert.equal(byName.get('课件1.pptx')?.confidenceTier, 'low')
     assert.match(byName.get('课件1.pptx')!.reason, /正文不可用/)
-    assert.ok(byName.get('实验三-实验报告.pdf')?.targetPath.includes('实验报告'))
+    assert.ok(byName.get('实验三-实验报告.pdf')?.targetPath.includes('未归类'))
     assert.equal(byName.get('随便.txt')?.confidenceTier, 'low')
     assert.ok(byName.get('随便.txt')?.targetPath.includes('未归类'))
   })
@@ -220,12 +220,12 @@ describe('执行（FR-09 / FR-10）', () => {
     assert.equal(typeof item.id, 'string')
     assert.equal(item.proposalId, confirmed.id)
     assert.equal(item.fromPath, join(scanRoot, '实验三-实验报告.pdf'))
-    assert.equal(item.toPath, join(scanRoot, '学术科研', '实验报告', '实验三-实验报告.pdf'))
+    assert.equal(item.toPath, join(scanRoot, '未归类', '实验三-实验报告.pdf'))
 
     const after = await snapshotTree(scanRoot)
     assert.equal(Object.keys(after).includes(join(scanRoot, '实验三-实验报告.pdf')), false, '源文件应已移走')
     assert.equal(
-      Object.keys(after).includes(join(scanRoot, '学术科研', '实验报告', '实验三-实验报告.pdf')),
+      Object.keys(after).includes(join(scanRoot, '未归类', '实验三-实验报告.pdf')),
       true,
       '目标位置应存在文件',
     )

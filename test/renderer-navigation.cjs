@@ -194,6 +194,15 @@ async function exercise() {
     drawer.innerText.includes('目标路径') && drawer.innerText.includes('实验过程与实验结果'), '依据详情未默认展开')
   check(drawer.querySelectorAll('blockquote').length === 1 && drawer.querySelector('blockquote').textContent === '实验过程', '未校验原文')
   $('drawer-close').click()
+  const suggested = 'D:/示例/教学/反馈'
+  openDrawer({ ...sample, taskId:state.taskId, confidenceEvidence: {
+    ...sample.confidenceEvidence, suggestedDirectory:suggested,
+  } }, rows[0])
+  const adopt = drawer.querySelector('section button')
+  check(adopt && drawer.textContent.includes(suggested), '复核没有显示候选目录')
+  await adopt.onclick()
+  check(patches.at(-1)[0].op === 'setTarget' && patches.at(-1)[0].targetPath === suggested, '未按预览操作采纳目录')
+  check(explainTier({ code:'modelPurpose' }, '排练调度', '').includes('本地模型'), '模型语义定档原因缺失')
   // 同一任务的两个来源分别有 1、2 项冲突，同名组只在第二个来源核对。
   const roots = ['D:/甲', 'D:/乙']
   const make = (root, id, name, dir) => ({ ...conflict, id, fileName:name,

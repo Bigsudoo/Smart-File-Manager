@@ -763,21 +763,19 @@ export class TaskService {
         (clue !== 'ppt' || /ppt/iu.test(parse(file.absPath).name)) ? { leaf: titleLeaf, clue } : undefined
       const evidenceInput = { leaf: evidenceLeaf, snapshot, fileType: file.fileType, spreadsheet, titleMatch,
         fromModel,
+        modelPurposeText: fromModel && file.fileType === 'document' && evidenceLeaf === leaf &&
+          leaf !== UNCLASSIFIED_GROUP && leaf !== OTHER_TOPIC && !broadLeaf && !classification.modelReviewDirectory &&
+          !classification.invalidModelQuote && !classification.modelQuote && !needsCategoryReview(file, classification)
+          ? classification.snippet.slice(0, 800) : undefined,
         modelQuote: classification.modelQuote?.leaf === evidenceLeaf
           ? snapshot.slice(classification.modelQuote.start, classification.modelQuote.start + classification.modelQuote.length)
           : undefined,
         modelReason: classification.modelReason, trigger: classification.modelTrigger }
       const original = titleLeaf !== evidenceLeaf && titleLeaf !== UNCLASSIFIED_GROUP
-        ? assessBodyConfidence({ ...evidenceInput, leaf: titleLeaf, modelQuote: undefined }) : null
+        ? assessBodyConfidence({ ...evidenceInput, leaf: titleLeaf, modelQuote: undefined, modelPurposeText: undefined }) : null
       const finalAssessment = assessBodyConfidence(evidenceInput)
       const assessment = original?.evidence.code === 'conflict' ? original : finalAssessment
       let finalTier = assessment.tier
-      const alternativeForConflict = fromModel && original?.evidence.code === 'conflict' &&
-        finalAssessment.tier !== 'low'
-      if (assessment.evidence.code === 'referenceOnly' || assessment.evidence.code === 'conflict' && !alternativeForConflict) {
-        finalDir = join(scopeRoot, UNCLASSIFIED_GROUP)
-        topic = UNCLASSIFIED_GROUP
-      }
       let reason = assessment.evidence.code === 'referenceOnly' ? assessment.evidence.ruleReason
         : broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
       if (assessment.evidence.code === 'conflict' && !reason.includes('冲突')) {
@@ -798,6 +796,15 @@ export class TaskService {
       const modelFailure = modelFailures?.get(file.absPath)
       if (modelFailure) reason = `${modelFailure}，已回退规则；${reason}`
       if (parsed?.note && !reason.includes(parsed.note)) reason = `${reason}；${parsed.note}`
+      if (finalTier === 'low') {
+        if (fromModel && !unplaced && !broadLeaf && evidenceLeaf !== UNCLASSIFIED_GROUP &&
+            assessment.evidence.code !== 'referenceOnly' && !classification.invalidModelQuote) {
+          assessment.evidence.suggestedDirectory = finalDir
+        }
+        finalDir = join(scopeRoot, UNCLASSIFIED_GROUP)
+        topic = UNCLASSIFIED_GROUP
+      }
+      let excluded = false
       try {
         assertWritableTarget(finalDir, scopeRoots, task.exclusions, this.policy)
       } catch (error) {
@@ -806,7 +813,15 @@ export class TaskService {
         finalDir = join(scopeRoot, UNCLASSIFIED_GROUP)
         finalTier = 'low'
         topic = null
-        reason = `${reason}；目标目录校验失败（${error.code}），已降级为未归类`
+        delete assessment.evidence.suggestedDirectory
+        try {
+          assertWritableTarget(finalDir, scopeRoots, task.exclusions, this.policy)
+        } catch (fallbackError) {
+          if (!isDomainError(fallbackError)) throw fallbackError
+          excluded = true
+        }
+        reason += '；目标目录校验失败（' + error.code + '）' +
+          (excluded ? '，未归类目录也不可用，已排除并保留原位' : '，已降级为未归类')
       }
 
       // 落库的是**完整目标文件路径**（目录 + 原文件名），执行阶段直接作为 toPath。
@@ -818,9 +833,9 @@ export class TaskService {
         assessment.evidence.ruleReason += `；按最终小类「${evidenceLeaf}」核验`
       }
       writeProposal(fileId, {
-        targetPath: join(finalDir, basename(file.absPath)),
+        targetPath: excluded ? file.absPath : join(finalDir, basename(file.absPath)),
         keywords: classification.keywords, confidenceEvidence: assessment.evidence,
-        snippet: parsed?.snippet ?? classification.snippet, confidenceTier: finalTier, status: 'pending', reason, topic,
+        snippet: parsed?.snippet ?? classification.snippet, confidenceTier: finalTier, status: excluded ? 'excluded' : 'pending', reason, topic,
       }, evidence?.forPlacement({ candidate, leaf: evidenceLeaf, fromModel, broad: broadLeaf, unplaced, placement }))
     }
 
@@ -1860,6 +1875,7 @@ export class TaskService {
         confidenceTier: parsed.confidenceTier as Classification['confidenceTier'],
         reason: typeof parsed.reason === 'string' ? parsed.reason : '',
         modelReason: typeof parsed.modelReason === 'string' ? parsed.modelReason : null,
+        invalidModelQuote: parsed.invalidModelQuote === true,
         modelQuote: parsed.modelQuote && parsed.modelQuote.leaf === parsed.subdir && Number.isSafeInteger(parsed.modelQuote.start) &&
           parsed.modelQuote.start >= 0 && Number.isSafeInteger(parsed.modelQuote.length) &&
           parsed.modelQuote.length >= 4 && parsed.modelQuote.length <= 120 ? parsed.modelQuote : undefined,
@@ -1887,6 +1903,7 @@ export class TaskService {
             confidenceTier: classification.confidenceTier,
             reason: classification.reason,
             modelReason: classification.modelReason,
+            invalidModelQuote: classification.invalidModelQuote,
             modelQuote: classification.modelQuote,
           }),
           new Date().toISOString(),
@@ -2084,8 +2101,10 @@ export class TaskService {
             const quote = suggestion.purposeQuote
             const start = quote && entry.snippet.slice(0, 800).includes(quote) ? snapshot.indexOf(quote) : -1
             if (quote && start >= 0) accepted.modelQuote = { leaf: accepted.subdir, start, length: quote.length }
+            else if (quote) accepted.invalidModelQuote = true
             proposalEvidenceLog()?.modelReasons.set(accepted, suggestion.reason)
-            this.writeModelCache(entry.key, { ...classification, subdir: accepted.subdir, modelQuote: accepted.modelQuote })
+            this.writeModelCache(entry.key, { ...classification, subdir: accepted.subdir,
+              modelQuote: accepted.modelQuote, invalidModelQuote: accepted.invalidModelQuote })
           } else failures.set(entry.file.absPath, conflicts.has(entry.file.absPath)
             ? '模型建议未通过正文或目录校验' : '本地模型建议的目录未通过校验')
         }))

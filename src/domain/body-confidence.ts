@@ -203,6 +203,7 @@ export function assessBodyConfidence(input: {
   spreadsheet?: boolean
   modelReason?: string | null
   modelQuote?: string
+  modelPurposeText?: string
   trigger?: { kind: 'conflict' | 'template'; quote: string }
   fromModel?: boolean
   titleMatch?: { leaf: string; clue: string }
@@ -310,6 +311,21 @@ export function assessBodyConfidence(input: {
     const medium = result('medium', 'limitedBody', 'fileName', '文件名唯一命中明确小类，正文可读且未发现冲突')
     medium.evidence.fileNameClue = input.titleMatch.clue
     return medium
+  }
+  // 仅使用本轮模型确实读过的片段。无引文时不伪造引文，也不提升到高档。
+  const body = input.modelPurposeText?.trim()
+  // 模型可能误把“附件另有…”后提到的文种当成本文件的用途。
+  const onlyReferenced = body?.includes(leaf) &&
+    !body.replace(/(?:附件|另附|参见|详见|参考文件)[^。；\r\n]*/gu, '').includes(leaf)
+  const placeholder = body && matchExcerpt(text, ['空白占位', /(?:空白模板|待填写|此处填写|(?:填写|[：:])[ \t]*_{3,}|□{3,})/u])
+  if (placeholder) return result('low', 'template', 'body', '正文存在空白占位，需核对实际用途', [placeholder])
+  if (input.fromModel && body && !onlyReferenced && !input.modelQuote && !trigger &&
+      (!input.titleMatch || input.titleMatch.leaf === leaf) &&
+      !templatePlaceholder.test(body) && !experimentTemplate.test(body) &&
+      !/^(?:空白|无内容|暂无|测试|示例|样例|占位|模板|用途不明|分类线索不足|test|null|none|todo)[\s。.!！]*$/iu.test(body) &&
+      new Set(body.toLowerCase().match(/\p{L}/gu)).size >= 4 &&
+      body.replace(/[\s\p{P}\p{S}\d]/gu, '') !== leaf) {
+    return result('medium', 'modelPurpose', 'modelReason', '模型根据有效正文给出具体用途，未发现明确冲突，缺少独立佐证')
   }
   return result('low', 'unsupported', candidateSource, '正文没有可定位的用途线索，保留候选供复核')
 }

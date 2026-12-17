@@ -78,13 +78,13 @@ describe('按规则优先补充媒体类型落位（FR-06）', () => {
     })
   }
 
-  it('课件.zip 有唯一文件名规则时仍进入原有课件目录', async () => {
+  it('课件.zip 仅命中文件名且正文不可核验时集中复核', async () => {
     await touch(scanRoot, '课件.zip', 'x')
     const service = new TaskService(db, fakePolicy())
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const [proposal] = service.listProposals(task.id).items
-    assert.equal(proposal?.targetPath, join(scanRoot, '教学相关', '课件', '课件.zip'))
+    assert.equal(proposal?.targetPath, join(scanRoot, '未归类', '课件.zip'))
     assert.match(proposal?.reason ?? '', /文件名包含「课件」/)
   })
 
@@ -186,7 +186,7 @@ describe('扫描复用已确认叶子', () => {
     return proposal
   }
 
-  it('两份真实文件成功执行后，新文件复用同一大类下的叶子仍按当前正文判低档', async (context) => {
+  it('两份真实文件成功执行后，新文件复用同一大类下的叶子按当前模型与正文判中档', async (context) => {
     const service = memoryService()
     await seedHistory(service)
     const prepare = db.prepare.bind(db)
@@ -194,7 +194,7 @@ describe('扫描复用已确认叶子', () => {
     await touch(scanRoot, '另一类交付.txt', content)
     const proposal = await scanFollowup(service)
     assert.equal(proposal.targetPath, join(scanRoot, topic, leaf, proposal.fileName))
-    assert.equal(proposal.confidenceTier, 'low')
+    assert.equal(proposal.confidenceTier, 'medium')
     assert.match(proposal.reason, reused)
     assert.doesNotMatch(proposal.reason, /模型建议的新目录/)
     assert.equal(spy.mock.calls.filter(({ arguments: [sql] }) => sql.includes('AS user_chosen')).length, 1)
@@ -238,7 +238,7 @@ describe('扫描复用已确认叶子', () => {
     assert.doesNotMatch(proposal.reason, reused)
   })
 
-  it('历史确认过的泛词落入大类下的其他资料并标为低档', async () => {
+  it('历史确认过的泛词进入未归类并标为低档', async () => {
     let selectedLeaf = leaf
     const service = memoryService(() => topic, () => selectedLeaf)
     const { task } = await seedHistory(service)
@@ -250,7 +250,7 @@ describe('扫描复用已确认叶子', () => {
     selectedLeaf = '记录'
     const proposal = await scanFollowup(service)
     assert.deepEqual(confirmedLeaves(db, proposal.taskId, scanRoot, topic), new Set(['记录']))
-    assert.equal(proposal.targetPath, join(scanRoot, topic, '其他资料', proposal.fileName))
+    assert.equal(proposal.targetPath, join(scanRoot, '未归类', proposal.fileName))
     assert.equal(proposal.confidenceTier, 'low')
     assert.doesNotMatch(proposal.reason, reused)
   })
@@ -262,7 +262,7 @@ describe('扫描复用已确认叶子', () => {
     selectedTopic = '其他资料'
     const proposal = await scanFollowup(service)
     assert.equal(proposal.targetPath, join(scanRoot, '其他资料', leaf, proposal.fileName))
-    assert.equal(proposal.confidenceTier, 'low')
+    assert.equal(proposal.confidenceTier, 'medium')
     assert.doesNotMatch(proposal.reason, reused)
     const blocked = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [join(scanRoot, leaf)] } })
     assert.equal((await scanAndWait(service, blocked.id)).status, 'completed')
@@ -563,7 +563,7 @@ describe('按历史和同批次补齐具体大类', () => {
 })
 
 describe('使用小类映射确定大类（FR-06）', () => {
-  it('场馆往返即使正文包含候选类别名和可核验关键词，缺少标题与理由证据仍降档', async () => {
+  it('场馆往返只在附件说明中出现考试资料，不能据此默认勾选', async () => {
     const name = '场馆往返.txt'
     await touch(scanRoot, name, '场馆往返车费与签到表，附件另有考试资料。')
     const calls: ModelFilePayload[] = []
@@ -574,8 +574,8 @@ describe('使用小类映射确定大类（FR-06）', () => {
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       const [proposal] = service.listProposals(task.id).items
       assert.ok(proposal)
-      assert.equal(proposal.targetPath, join(scanRoot, '教学相关', '考试资料', name))
-      assert.equal(proposal.topic, '教学相关')
+      assert.equal(proposal.targetPath, join(scanRoot, '未归类', name))
+      assert.equal(proposal.topic, '未归类')
       assert.equal(proposal.confidenceTier, 'low')
       assert.deepEqual(proposal.keywords, ['场馆往返', '车费', '考试资料'])
       assert.equal(proposal.confidenceEvidence?.code, 'unsupported')
@@ -592,7 +592,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const [proposal] = service.listProposals(task.id).items
     assert.equal(proposal?.targetPath, join(scanRoot, '教学相关', '考试资料', name))
-    assert.equal(proposal?.confidenceTier, 'low')
+    assert.equal(proposal?.confidenceTier, 'medium')
     assert.equal(existsSync(other), false)
   })
 
@@ -602,29 +602,29 @@ describe('使用小类映射确定大类（FR-06）', () => {
     ['瓶口过水.md', '不同砂子的过水速度'],
     ['酵母半小时.md', '温度对产气速度的影响'],
   ] as const) {
-    it(`「${name}」缺少用途证据时仍按实验报告落位`, async () => {
+    it(`「${name}」无本地用途模式时可按模型建议给中档`, async () => {
       await touch(scanRoot, name, reason)
       const service = createService(async () => [], [], () => '实验报告', [], () => reason)
       const task = await service.createTask({ rangeRoots: [scanRoot] })
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       const [proposal] = service.listProposals(task.id).items
       assert.equal(proposal?.targetPath, join(scanRoot, '学术科研', '实验报告', name))
-      assert.equal(proposal?.confidenceTier, 'low')
-      assert.equal(proposal?.confidenceEvidence?.code, 'unsupported')
+      assert.equal(proposal?.confidenceTier, 'medium')
+      assert.equal(proposal?.confidenceEvidence?.code, 'modelPurpose')
     })
   }
 
   for (const subdir of ['申请', '申请与证明'] as const) {
-    it(`文件名有申请材料时，模型给出的「${subdir}」落入申请与证明下的申请材料`, async () => {
+    it(`文件名有申请材料时，核验模型给出的「${subdir}」是否为具体用途`, async () => {
       const name = '申请材料-共享工作室使用申请.txt'
       await touch(scanRoot, name, '登记使用人和用途。')
       const service = createService(async () => [], [], () => subdir, [], () => '记录工作室使用申请')
       const task = await service.createTask({ rangeRoots: [scanRoot] })
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       const [proposal] = service.listProposals(task.id).items
-      assert.equal(proposal?.targetPath, join(scanRoot, '申请与证明', '申请材料', name))
-      assert.equal(proposal?.confidenceTier, 'low')
-      assert.equal(proposal?.confidenceEvidence?.code, 'unsupported')
+      assert.equal(proposal?.targetPath, join(scanRoot, ...(subdir === '申请' ? ['申请与证明','申请材料'] : ['未归类']), name))
+      assert.equal(proposal?.confidenceTier, subdir === '申请' ? 'medium' : 'low')
+      assert.equal(proposal?.confidenceEvidence?.code, subdir === '申请' ? 'modelPurpose' : 'unsupported')
     })
   }
 
@@ -652,7 +652,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
     })
   }
 
-  it('合同-xxx.pdf 命中文件名同义词组后直接归入文书档案', async () => {
+  it('合同-xxx.pdf 命中同义词但正文不可读时集中复核', async () => {
     const name = '合同-xxx.pdf'
     await touch(scanRoot, name, '%PDF-1.4\n%%EOF')
     const leafCalls: ModelFilePayload[] = []
@@ -663,7 +663,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
     assert.deepEqual(leafCalls, [])
     assert.equal(groupingCalls, 0)
     const [proposal] = service.listProposals(task.id).items
-    assert.equal(proposal?.targetPath, join(scanRoot, '文书档案', '合同协议', name))
+    assert.equal(proposal?.targetPath, join(scanRoot, '未归类', name))
     assert.deepEqual(proposal?.keywords, ['合同'])
     assert.equal(proposal?.confidenceTier, 'low')
     assert.match(proposal?.reason ?? '', /文件名包含「合同」.*正文不可用/)
@@ -678,7 +678,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const [proposal] = service.listProposals(task.id).items
     assert.equal(proposal?.targetPath, join(scanRoot, '文书档案', '讨论记录', name))
-    assert.equal(proposal?.confidenceTier, 'low')
+    assert.equal(proposal?.confidenceTier, 'medium')
     assert.deepEqual(proposal?.keywords, ['会议纪要'])
   })
 
@@ -697,7 +697,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
     assert.deepEqual(items.map(item => item.status).sort(), ['conflict', 'pending'])
   })
 
-  it('年度工作报告由模型归纳大类，泛词归入其他资料', async () => {
+  it('年度工作报告由模型归纳大类，泛词仍进入未归类', async () => {
     const name = '年度工作报告.txt'
     await touch(scanRoot, name, '本年度已提交所有数据。')
     const requests: Parameters<GroupCategories>[0][] = []
@@ -708,10 +708,10 @@ describe('使用小类映射确定大类（FR-06）', () => {
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     assert.deepEqual(requests, [[{ subdir: '报告', count: 1 }]])
-    assert.equal(service.listProposals(task.id).items[0]?.targetPath, join(scanRoot, '文书档案', '其他资料', name))
+    assert.equal(service.listProposals(task.id).items[0]?.targetPath, join(scanRoot, '未归类', name))
   })
 
-  it('两份章节 PDF 由本地规则直接落学术科研的书籍目录', async () => {
+  it('两份章节 PDF 只有章节文件名且解析失败时集中复核', async () => {
     const names = ['第一节 文明图景.pdf', '第五节 近代转型.pdf']
     for (const name of names) await touch(scanRoot, name, '非空 PDF 夹具，无有效文字层。')
     const leafCalls: ModelFilePayload[] = []
@@ -722,7 +722,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
     const proposals = service.listProposals(task.id).items
     assert.equal(proposals.length, 2)
     for (const { fileName, targetPath, confidenceTier, reason } of proposals) {
-      assert.equal(targetPath, join(scanRoot, '学术科研', '书籍', fileName))
+      assert.equal(targetPath, join(scanRoot, '未归类', fileName))
       assert.equal(confidenceTier, 'low')
       assert.match(reason, /正文不可用/)
     }
@@ -780,7 +780,7 @@ describe('本机模型归纳目录树', () => {
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const rows = new Map(service.listProposals(task.id).items.map(item => [item.fileName, item]))
     assert.equal(rows.get('材料甲.txt')?.targetPath, join(scanRoot, '系统与技术', '服务协议', '材料甲.txt'))
-    assert.equal(rows.get('材料甲.txt')?.confidenceTier, 'low')
+    assert.equal(rows.get('材料甲.txt')?.confidenceTier, 'medium')
     assert.equal(rows.get('材料乙.txt')?.targetPath, join(scanRoot, '系统与技术', '接口巡检清单', '材料乙.txt'))
     assert.equal(rows.get('材料乙.txt')?.confidenceTier, 'medium')
   })
@@ -803,7 +803,7 @@ describe('本机模型归纳目录树', () => {
     assert.equal(supported.confidenceEvidence?.code, 'limitedBody')
     assert.match(supported.confidenceEvidence!.ruleReason, /按最终小类「工作成果」核验/)
     const unsupported = localRows.get('材料乙.md')!
-    assert.equal(unsupported.targetPath, join(scanRoot, '办公与项目', '工作成果', '材料乙.md'))
+    assert.equal(unsupported.targetPath, join(scanRoot, '未归类', '材料乙.md'))
     assert.equal(unsupported.confidenceTier, 'low')
     assert.equal(unsupported.confidenceEvidence?.code, 'unsupported')
 
@@ -855,7 +855,7 @@ describe('本机模型归纳目录树', () => {
     assert.match(proposal?.reason ?? '', /未分大类.*待用户确认/)
   })
 
-  it('泛词与短叶子强制低档，执行时归入其他资料并忽略字母大小写', async () => {
+  it('泛词与短叶子强制低档，执行时归入未归类并忽略字母大小写', async () => {
     assert.equal(isBroadCategoryLeaf('Project DOCUMENT'), true)
     assert.equal(isBroadCategoryLeaf('Project document'), true)
     const cases = [
@@ -871,17 +871,15 @@ describe('本机模型归纳目录树', () => {
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const proposals = service.listProposals(task.id).items
-    for (const { name, topic } of cases) {
+    for (const { name } of cases) {
       const proposal = proposals.find(({ fileName }) => fileName === name)
-      assert.equal(proposal?.targetPath, join(scanRoot, topic, topic === '其他资料' ? '' : '其他资料', name))
+      assert.equal(proposal?.targetPath, join(scanRoot, '未归类', name))
       assert.equal(proposal?.confidenceTier, 'low')
       assert.match(proposal?.reason ?? '', /用途名过于宽泛，需复核/)
     }
     assert.equal(service.patchProposals(task.id, [{ op: 'confirm', proposalIds: proposals.map(({ id }) => id) }]).applied, cases.length)
     assert.equal((await service.execute(task.id)).counts.success, cases.length)
-    for (const topic of new Set(cases.map((item) => item.topic))) {
-      assert.ok((await readdir(join(scanRoot, topic, topic === '其他资料' ? '' : '其他资料'), { withFileTypes: true })).every((entry) => entry.isFile()))
-    }
+    assert.ok((await readdir(join(scanRoot, '未归类'), { withFileTypes: true })).every((entry) => entry.isFile()))
   })
 
   for (const [leaf, broad] of [
@@ -897,7 +895,7 @@ describe('本机模型归纳目录树', () => {
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       const [proposal] = service.listProposals(task.id).items
       const parent = leaf === '材料' ? '未归类' : topic
-      const directory = broad ? join(scanRoot, parent, parent === '未归类' ? '' : '其他资料') : join(scanRoot, parent, leaf)
+      const directory = broad ? join(scanRoot, '未归类') : join(scanRoot, parent, leaf)
       assert.ok(proposal)
       assert.equal(proposal.targetPath, join(directory, name))
       assert.equal(proposal.confidenceTier, broad ? 'low' : 'medium')
@@ -955,7 +953,7 @@ describe('本机模型归纳目录树', () => {
     for (const { fileName, targetPath, confidenceTier, reason } of proposals) {
       const { leaf, topic } = files.get(fileName)!
       assert.equal(targetPath, join(scanRoot, topic, leaf, fileName))
-      assert.equal(confidenceTier, 'low')
+      assert.equal(confidenceTier, 'medium')
       assert.doesNotMatch(reason, /用途名过于宽泛|模型建议的新目录/)
     }
     assert.deepEqual(await snapshotTree(scanRoot), before)
@@ -998,7 +996,8 @@ describe('本机模型归纳目录树', () => {
       const task = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [...dirs] } })
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       const [proposal] = service.listProposals(task.id).items
-      assert.equal(proposal?.targetPath, join(target, name))
+      assert.equal(proposal?.targetPath, join(scanRoot, '未归类', name))
+      assert.equal(proposal?.confidenceEvidence?.suggestedDirectory, target)
       assert.doesNotMatch(proposal?.reason ?? '', /用途名过于宽泛/)
     }
   })
@@ -1096,7 +1095,7 @@ describe('本机模型归纳目录树', () => {
     ])
   })
 
-  it('历史关键词和自拟小类无法抬高正文证据档位', async () => {
+  it('模型依靠当前正文获得中档，历史关键词不能提升到高档', async () => {
     const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
       categoryIndex: index + 1, topic: '系统与技术', subdir,
     })), [], (fileName) => fileName === '巡检说明.txt' ? '故障巡检' : '发布步骤',
@@ -1108,7 +1107,7 @@ describe('本机模型归纳目录树', () => {
       const first = await service.createTask({ rangeRoots: [scanRoot] })
       assert.equal((await scanAndWait(service, first.id)).status, 'completed')
       const initial = service.listProposals(first.id).items
-      assert.deepEqual(initial.map(({ confidenceTier }) => confidenceTier), ['low', 'low'])
+      assert.deepEqual(initial.map(({ confidenceTier }) => confidenceTier), ['medium', 'medium'])
       assert.equal(service.patchProposals(first.id, [{ op: 'confirm', proposalIds: initial.map(({ id }) => id) }]).applied, 2)
       assert.deepEqual((await service.execute(first.id)).items.map(({ result }) => result), ['success', 'success'])
 
@@ -1124,13 +1123,13 @@ describe('本机模型归纳目录树', () => {
         const listed = new Map(service.listProposals(task.id).items.map((proposal) => [proposal.fileName, proposal]))
         const verified = listed.get('证据齐全.txt')
         assert.equal(verified?.targetPath, join(scanRoot, '系统与技术', '发布步骤', '证据齐全.txt'))
-        assert.equal(verified?.confidenceTier, 'low')
+        assert.equal(verified?.confidenceTier, 'medium')
         assert.deepEqual(verified?.keywords, ['灰度切换', '灰度', '回滚验证'])
-        assert.equal(verified?.confidenceEvidence?.code, 'unsupported')
-        assert.equal(listed.get('仅一个命中.txt')?.confidenceTier, 'low')
-        assert.equal(listed.get('已有规则冲突.txt')?.confidenceTier, 'low')
-        assert.equal(listed.get('历史证据冲突.txt')?.confidenceTier, 'low')
-        assert.equal(listed.get('其他范围.txt')?.confidenceTier, 'low')
+        assert.equal(verified?.confidenceEvidence?.code, 'modelPurpose')
+        assert.equal(listed.get('仅一个命中.txt')?.confidenceTier, 'medium')
+        assert.equal(listed.get('已有规则冲突.txt')?.confidenceTier, 'medium')
+        assert.equal(listed.get('历史证据冲突.txt')?.confidenceTier, 'medium')
+        assert.equal(listed.get('其他范围.txt')?.confidenceTier, 'medium')
       }
     } finally {
       await cleanup(otherRoot)
@@ -1174,7 +1173,8 @@ describe('本机模型归纳目录树', () => {
     assert.equal(report.status, 'pending')
     assert.ok(report.keywords.includes('实验'), '目录归纳后应保留规则证据')
     const deployment = proposals.find(({ fileName }) => fileName === '部署说明.txt')!
-    assert.equal(deployment.targetPath, join(scanRoot, '系统与技术', '上线指引', deployment.fileName))
+    assert.equal(deployment.targetPath, join(scanRoot, '未归类', deployment.fileName))
+    assert.equal(deployment.confidenceEvidence?.suggestedDirectory, join(scanRoot, '系统与技术', '上线指引'))
     const editedDir = join(scanRoot, '系统与技术', '部署文档')
     assert.equal(service.patchProposals(task.id, [{ op: 'setTarget', proposalIds: [deployment.id], targetPath: editedDir }]).applied, 1)
     assert.equal(service.listProposals(task.id).items.find(({ id }) => id === deployment.id)?.targetPath,
@@ -1325,24 +1325,23 @@ describe('本机模型归纳目录树', () => {
       const task = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs } })
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       const proposals = service.listProposals(task.id).items
-      const targets = documents.map((name) => join(
-        name === '交付凭证.txt' ? (nestedExcluded ? join(scanRoot, '其他资料') : nested) : join(scanRoot, '未归类'), name,
-      ))
-      assert.deepEqual(proposals.map(({ targetPath }) => targetPath).sort(), targets.sort())
-      assert.ok(proposals.every(({ fileName, topic, confidenceTier }) =>
-        topic === (fileName === '交付凭证.txt' ? '其他资料' : '未归类') && confidenceTier === 'low'))
+      assert.deepEqual(proposals.map(({ targetPath }) => targetPath).sort(),
+        documents.map(name => join(scanRoot, '未归类', name)).sort())
+      assert.ok(proposals.every(item => item.topic === '未归类' && item.confidenceTier === 'low'))
+      const suggestion = proposals.find(item => item.fileName === '交付凭证.txt')?.confidenceEvidence?.suggestedDirectory
+      assert.equal(suggestion, nestedExcluded ? undefined : nested)
     }
   })
 
-  it('用途本身与具体大类同名时只生成一层同名目录', async () => {
+  it('只有大类且用途无法核验时集中复核', async () => {
     const name = '工作安排.txt'
     await touch(scanRoot, name, '整理不同阶段的量化观察和整理方法。')
     const service = createService(async () => [{ categoryIndex: 1, topic: '学术科研', subdir: '学术科研' }], [], () => '学术科研')
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const [proposal] = service.listProposals(task.id).items
-    assert.equal(proposal?.targetPath, join(scanRoot, '学术科研', '其他资料', name))
-    assert.equal(proposal?.topic, '学术科研')
+    assert.equal(proposal?.targetPath, join(scanRoot, '未归类', name))
+    assert.equal(proposal?.topic, '未归类')
   })
 
   it('有用途的兜底叶子执行后，第二次扫描跳过其他资料整支', async () => {
@@ -1401,11 +1400,12 @@ describe('本机模型归纳目录树', () => {
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const proposals = service.listProposals(task.id).items
     assert.equal(proposals.length, 7)
-    for (const { targetPath, fileName, reason } of proposals) {
+    for (const { targetPath, fileName, reason, confidenceEvidence } of proposals) {
       if (fileName === '课件.txt') {
         assert.equal(targetPath, join(scanRoot, '教学相关', '课件', fileName))
       } else {
-        assert.equal(targetPath, join(compactedDir, fileName))
+        assert.equal(targetPath, join(scanRoot, '未归类', fileName))
+        assert.equal(confidenceEvidence?.suggestedDirectory, compactedDir)
         assert.match(reason, /小类已合并/)
       }
     }
@@ -1415,20 +1415,20 @@ describe('本机模型归纳目录树', () => {
     const matchingParent = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, matchingParent.id)).status, 'completed')
     const matchingReport = service.listProposals(matchingParent.id).items.find(({ fileName }) => fileName === '测量方案.txt')
-    assert.equal(matchingReport?.targetPath, join(scanRoot, '学术科研', '实测方案', '测量方案.txt'))
+    assert.equal(matchingReport?.confidenceEvidence?.suggestedDirectory, join(scanRoot, '学术科研', '实测方案'))
     experimentalTopic = '教学相关'
 
     const excluded = await service.createTask({ rangeRoots: [scanRoot], exclusions: { dirs: [compactedDir] } })
     assert.equal((await scanAndWait(service, excluded.id)).status, 'completed')
     const originalLesson = service.listProposals(excluded.id).items.find(({ fileName }) => fileName === '测量任务书.txt')
-    assert.equal(originalLesson?.targetPath, join(scanRoot, '教学相关', '实测方案测量任务书', '测量任务书.txt'))
+    assert.equal(originalLesson?.confidenceEvidence?.suggestedDirectory, join(scanRoot, '教学相关', '实测方案测量任务书'))
 
     await touch(scanRoot, '测量方案-03.txt', '示例文件内容。')
     await touch(scanRoot, '测量方案-04.txt', '示例文件内容。')
     const larger = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, larger.id)).status, 'completed')
     const largerLesson = service.listProposals(larger.id).items.find(({ fileName }) => fileName === '测量任务书.txt')
-    assert.equal(largerLesson?.targetPath, join(scanRoot, '教学相关', '实测方案测量任务书', '测量任务书.txt'))
+    assert.equal(largerLesson?.confidenceEvidence?.suggestedDirectory, join(scanRoot, '教学相关', '实测方案测量任务书'))
   })
 
   it('只补试同一批遗漏的用途，保留已通过校验的主题', async () => {
@@ -1508,7 +1508,7 @@ describe('本机模型归纳目录树', () => {
     ].sort())
     const localByName = new Map(localItems.map(item => [item.fileName, item]))
     assert.ok(localItems.every(({ topic }) => topic === '其他资料'))
-    assert.equal(localByName.get('测量结果.txt')?.confidenceTier, 'low')
+    assert.equal(localByName.get('测量结果.txt')?.confidenceTier, 'medium')
     assert.equal(localByName.get('现场笔记.txt')?.confidenceTier, 'medium')
 
     service.patchModelConfig({ mode: 'rules' })
@@ -1606,10 +1606,10 @@ describe('本机模型归纳目录树', () => {
     ])
     assert.equal(items.find(({ fileName }) => fileName === '部署说明.txt')?.targetPath,
       join(scanRoot, '系统与技术', '上线步骤', '部署说明.txt'))
-    assert.equal(items.find(({ fileName }) => fileName === '部署说明.txt')?.confidenceTier, 'low')
+    assert.equal(items.find(({ fileName }) => fileName === '部署说明.txt')?.confidenceTier, 'medium')
   })
 
-  it('具体大类被排除时进入其他资料，所有候选均非法时提示指定目标', async () => {
+  it('具体大类被排除时进入其他资料，未归类也被排除时保留原位', async () => {
     await touch(scanRoot, '测量结果.txt', '测量结果和结论。')
     await touch(scanRoot, '进货笔记.txt', '笔记摘要，采购与交付约定。')
     let usePresetLeaf = true
@@ -1631,7 +1631,7 @@ describe('本机模型归纳目录树', () => {
     ].sort())
     const presetByName = new Map(presetProposals.map(item => [item.fileName, item]))
     assert.ok(presetProposals.every(({ topic }) => topic === '其他资料'))
-    assert.equal(presetByName.get('测量结果.txt')?.confidenceTier, 'low')
+    assert.equal(presetByName.get('测量结果.txt')?.confidenceTier, 'medium')
     assert.equal(presetByName.get('进货笔记.txt')?.confidenceTier, 'medium')
 
     usePresetLeaf = false
@@ -1642,17 +1642,14 @@ describe('本机模型归纳目录树', () => {
     const proposals = service.listProposals(task.id).items
     assert.equal(proposals.length, 2)
     assert.ok(proposals.every(({ confidenceTier, reason }) => confidenceTier === 'low' && reason.includes('待用户指定目标')))
-    assert.deepEqual(proposals.map(({ targetPath }) => targetPath).sort(), [
-      join(scanRoot, '测量结果', '测量结果.txt'),
-      join(scanRoot, '笔记', '进货笔记.txt'),
-    ].sort())
+    assert.ok(proposals.every(item => item.status === 'excluded' && item.targetPath === item.fromPath))
   })
 })
 
 it('FR-06、BR-01：混合目录无需模型也能按用途合并同义词，预览不移动文件', async () => {
   const service = new TaskService(db, fakePolicy())
   const cases = [
-    ['设计作品集.zip', '创作与设计', '作品集'],
+    ['设计作品集.txt', '创作与设计', '作品集'],
     ['春季演出日程.txt', '创作与设计', '演出安排'],
     ['晚会节目单.txt', '创作与设计', '演出安排'],
     ['员工工资条.txt', '人事与求职', '薪酬明细'],

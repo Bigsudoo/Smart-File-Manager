@@ -91,6 +91,8 @@ describe('契约一致性（OAS ↔ 路由 ↔ 通道）', () => {
   it('D-01：建议契约区分引文、来源、定档原因和模型理由', async () => {
     const text = await readFile(new URL('../api/oas.yaml', import.meta.url), 'utf8')
     const evidence = text.slice(text.indexOf('    ConfidenceEvidence:'), text.indexOf('    ConfidenceTier:'))
+    assert.match(evidence, /modelPurpose/)
+    assert.match(evidence, /suggestedDirectory:\s+type: string/)
     assert.match(evidence, /required: \[code, source, snapshot, excerpts, ruleReason, modelReason\]/)
     assert.match(evidence, /required: \[label, start, end, text, kindEvidence\]/)
     assert.match(evidence, /enum: \[body, fileName, fileType, modelReason, history\]/)

@@ -95,7 +95,7 @@ afterEach(async () => {
 })
 
 describe('歧义闸门：只送歧义子集', () => {
-  it('只有用途弱线索的文件继续请求本机模型，模型高置信也保留人工复核', async () => {
+  it('只有用途弱线索的文件继续请求本机模型，有效正文给中档且损坏文件仍需复核', async () => {
     const rec = recorder((files) => files.map(({ fileName }) => ({
       fileName, subdir: '课件', topic: '课件', keywords: [], confidenceTier: 'high', reason: '课件版式示例',
     })))
@@ -106,7 +106,7 @@ describe('歧义闸门：只送歧义子集', () => {
     const names = rec.calls.flat().map((file) => file.fileName)
     assert.ok(names.includes('课堂实验任务书.txt'))
     const taskBook = proposalOf(service, taskId, '课堂实验任务书.txt')
-    assert.equal(taskBook.confidenceTier, 'low')
+    assert.equal(taskBook.confidenceTier, 'medium')
     assert.equal(taskBook.status, 'pending')
     assert.equal(proposalOf(service, taskId, '问题讨论.pdf').confidenceTier, 'low')
   })
@@ -130,13 +130,13 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(rec.calls.flat().filter((file) => file.fileName.startsWith('附件-')).length, count)
     assert.equal(suggestions.length, count)
     assert.ok(suggestions.every((item) => item.reason.includes(item.fileName)), '模型乱序回传仍按编号对齐')
-    assert.ok(suggestions.every((item) => item.topic === '通行告示' && item.confidenceTier === 'low' && item.status === 'pending'))
+    assert.ok(suggestions.every((item) => item.topic === '通行告示' && item.confidenceTier === 'medium' && item.status === 'pending'))
 
   })
 
   it('模型分批尝试全部 105 个歧义文件，前两批超时也不停止', async () => {
     for (let index = 0; index < 104; index += 1) {
-      await touch(scanRoot, `附件-${index}.txt`, '分类线索不足')
+      await touch(scanRoot, `附件-${index}.txt`, '东门改为单向通行，车辆从北门驶出。')
     }
     let attempts = 0
     const rec = recorder((files) => {
@@ -152,7 +152,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.ok(rec.calls.every((batch) => batch.length <= 20))
     const customs = service.listProposals(taskId).items.filter((proposal) => proposal.topic === '通行告示')
     assert.equal(customs.length, 65)
-    assert.ok(customs.every((proposal) => proposal.confidenceTier === 'low' && proposal.status === 'pending'))
+    assert.ok(customs.every((proposal) => proposal.confidenceTier === 'medium' && proposal.status === 'pending'))
     assert.equal(existsSync(join(scanRoot, '通行告示')), false)
   })
 
@@ -165,7 +165,7 @@ describe('歧义闸门：只送歧义子集', () => {
     const apple = proposalOf(service, taskId, '苹果.txt')
     assert.equal(apple.targetPath, join(scanRoot, '通行告示', '苹果.txt'))
     assert.equal(apple.status, 'pending')
-    assert.equal(apple.confidenceTier, 'low')
+    assert.equal(apple.confidenceTier, 'medium')
     assert.equal(service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [apple.id] }]).applied, 1)
     await symlink(workDir, join(scanRoot, '通行告示'), process.platform === 'win32' ? 'junction' : 'dir')
     const report = await service.execute(taskId)
@@ -275,6 +275,37 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.ok(rec.calls.flat().every(entry => entry.fileName !== name))
   })
 
+  it('D-01：开放用途可由模型独立归入中档，危险或无效候选集中复核', async () => {
+    const samples = [
+      ['甲', '排练调度', '弦乐组周六在北厅合排，打击乐组下午两点入场。'],
+      ['乙', '湿地观测', '晨间在芦苇荡发现三只白鹭，傍晚沿河岸记录到两只灰鹤。'],
+      ['丙', '窑炉烧制', '素坯晾干后施透明釉，缓慢升温至一千二百度并保温半小时。'],
+      ['丁', '夜班交接', '请填写：______'],
+      ['戊', '夜班交接', '收银台台账与仓库收货记录已经核验。'],
+    ] as const
+    for (const [id, , text] of samples) await touch(scanRoot, id + '.md', text)
+    const rec = recorder(inputs => inputs.map(({ fileName }) => {
+      const leaf = samples.find(([id]) => fileName === id + '.md')?.[1] ?? '未归类'
+      return { fileName, subdir:leaf, topic:leaf, keywords:[], confidenceTier:'low', reason:'',
+        purposeQuote: fileName === '戊.md' ? '值班人员已交接' : undefined }
+    }))
+    const service = await newService(rec.factory)
+    for (let round = 0; round < 2; round++) {
+      const task = await scanNewTask(service)
+      for (const [id, leaf] of samples) {
+        const item = proposalOf(service, task, id + '.md')
+        const review = id === '丁' || id === '戊'
+        assert.equal(item.confidenceTier, review ? 'low' : 'medium')
+        assert.equal(item.targetPath, join(scanRoot, review ? '未归类' : leaf, item.fileName))
+        assert.equal(item.confidenceEvidence?.code, id === '丁' ? 'template' : review ? 'unsupported' : 'modelPurpose')
+        if (id !== '丁') assert.deepEqual(item.confidenceEvidence?.excerpts, [])
+        else assert.equal(item.confidenceEvidence?.suggestedDirectory, join(scanRoot, leaf))
+        if (id === '戊') assert.equal(item.confidenceEvidence?.suggestedDirectory, undefined)
+      }
+    }
+    assert.equal(rec.calls.flat().filter(item => samples.some(([id]) => item.fileName === id + '.md')).length, samples.length)
+  })
+
   it('同一条模型响应提交小类和引文，真实可定位引文给中档，编造引文保持低档', async () => {
     const quote = '班组须于周五提交夜班交接表'
     const files = ['普通材料甲.md', '普通材料乙.md', '普通材料丙.md']
@@ -331,7 +362,7 @@ describe('歧义闸门：只送歧义子集', () => {
 
     const apple = proposalOf(service, taskId, '苹果.txt')
     assert.ok(dirname(apple.targetPath).endsWith('笔记'), '模型结果应进入建议层')
-    assert.equal(apple.confidenceTier, 'low')
+    assert.equal(apple.confidenceTier, 'medium')
 
     const experiment = proposalOf(service, taskId, '实验报告.txt')
     assert.ok(dirname(experiment.targetPath).endsWith('实验报告'), '非歧义文件保持本地规则结果')
@@ -363,7 +394,7 @@ describe('模型结果缓存：键 = 模型输入摘要', () => {
 
     const apple = proposalOf(service, second, '苹果.txt')
     assert.ok(dirname(apple.targetPath).endsWith('笔记'), '缓存结果仍进入建议层')
-    assert.equal(apple.confidenceTier, 'low')
+    assert.equal(apple.confidenceTier, 'medium')
     assert.ok(first)
   })
 
@@ -416,7 +447,7 @@ describe('E06：模型失败不阻塞扫描', () => {
 
     const apple = proposalOf(service, taskId, '苹果.txt')
     assert.ok(dirname(apple.targetPath).endsWith('笔记'), '模型回填应落到对应文件')
-    assert.equal(apple.confidenceTier, 'low')
+    assert.equal(apple.confidenceTier, 'medium')
 
     const banana = proposalOf(service, taskId, '香蕉.txt')
     assert.ok(dirname(banana.targetPath).endsWith('未归类'), '漏掉的条目应回退规则分类')
