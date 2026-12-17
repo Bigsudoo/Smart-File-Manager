@@ -231,6 +231,8 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
 
   const named = first.rule.subdir
   const evidence = contentEvidence(named, snippet, /\.(?:xlsx?|csv)$/iu.test(baseName))
+  // 讲义中的“课堂/要求/提交”等教学用语不足以推翻明确的文件名用途；作业只在没有明确文件名时作为正文候选。
+  if (named !== '作业') evidence.delete('作业')
   // 旧规则中的书籍章节、扩展名等仅适用于文件名，不可充当正文依据。
   if (!evidence.has(named)) {
     const term = RULES.filter(rule => rule.subdir === named && rule.subdir !== '书籍' && rule.keyword !== 'ppt')
@@ -253,17 +255,8 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
     }
   }
 
-  // D-01：文件格式、同义词、同一字段组和文件名重复出现在正文中都不构成第二条证据。
+  // D-01：缺少额外的正文支持不等于冲突；保留文件名候选，由统一入口按“正文可读且无冲突”给中档。
   const terms = independentKeywords(named, evidence.get(named) ?? [])
-  if (first.supportsPurpose && snippet.trim() && !terms.length) {
-    const reason = `文件名指向「${named}」，正文缺少支持该用途的线索，保留候选待复核`
-    return {
-      contentReview: { named, reason, conflict: false }, isAmbiguous: true,
-      ambiguityReasons: ['weak-purpose'], matchedKeywords, matchedSubdirs,
-      classification: { subdir: named, topic: named, keywords: [first.keyword], snippet,
-        confidenceTier: 'low', reason },
-    }
-  }
   const useStrongBody = isDocument && matchedSubdirs.length === 1 && terms.length >= 2
   const keywords = useStrongBody ? terms : [...new Set([first.keyword, ...terms])]
   const classification: Classification = {
@@ -278,9 +271,10 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   }
 
   const reasons: AmbiguityReason[] = []
-  if (matchedSubdirs.length > 1) reasons.push('rule-conflict')
-  // 置信不足，且没有正文证据（或本身多候选）时，才值得付出模型调用成本。
-  if (!useStrongBody && ((!isDocument && snippet === '') || matchedSubdirs.length > 1)) {
+  // 只把文件名自身的多个明确候选视为冲突；正文里零散命中另一个规则词不足以推翻已明确的文件名用途。
+  const nameSubdirs = [...new Set(matched.filter(entry => entry.source !== '正文').map(entry => entry.rule.subdir))]
+  if (nameSubdirs.length > 1) reasons.push('rule-conflict')
+  if (!useStrongBody && ((!isDocument && snippet === '') || nameSubdirs.length > 1)) {
     reasons.push('medium-confidence')
   }
 

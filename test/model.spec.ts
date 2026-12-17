@@ -308,6 +308,21 @@ describe('模型输出校验（BR-07）', () => {
     assert.equal(parsed[0]?.subdir, '课件')
   })
 
+  it('读取简洁引文与可选风险提示，并可只隔离非法条目', () => {
+    const [suggestion] = parseSuggestions(JSON.stringify({
+      items: [['1', '巡检服务', '双方约定按周巡检', 'conflict:双方约定']],
+    }))
+    assert.equal(suggestion?.purposeQuote, '双方约定按周巡检')
+    assert.deepEqual(suggestion?.reviewTrigger, { kind: 'conflict', quote: '双方约定' })
+    const lenient = parseSuggestions(JSON.stringify({
+      items: [['1', '笔记', '一段真实原文'], ['0', '笔记', '一段真实原文']],
+    }), { lenient: true })
+    assert.equal(lenient.length, 1)
+    assert.throws(() => parseSuggestions(JSON.stringify({
+      items: [['1', '笔记', '一段真实原文'], ['0', '笔记', '一段真实原文']],
+    })), ModelRequestError)
+  })
+
   it('接受顶层数组形状（本机模型常见输出），并保留 fileName', () => {
     const parsed = parseSuggestions(
       JSON.stringify([
@@ -338,8 +353,9 @@ describe('本机模型归纳上级主题', () => {
       let reply: object
       if (schema.name === 'classification') {
         assert.deepEqual(schema.schema.properties.items.items,
-          { type: 'array', minItems: 3, maxItems: 3, items: { type: 'string', maxLength: 42 } })
+          { type: 'array', minItems: 3, maxItems: 4, items: { type: 'string', maxLength: 120 } })
         const prompt: string = body.messages[1].content
+        assert.match(prompt, /conflict:引文|template:引文/)
         assert.match(prompt, /2–8 字的名词性用途/)
         assert.match(prompt, /禁止时间短语、动词短语和泛词/)
         assert.match(prompt, /吊装作业等施工作业不属于课程作业/)

@@ -321,7 +321,7 @@ describe('正文参与分类', () => {
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const byName = new Map(service.listProposals(task.id).items.map(item => [item.fileName, item]))
     for (const [name, tier, code] of [
-      ['冬令时段更新.md', 'high', 'nameAndBody'], ['项目计划.md', 'low', 'unsupported'],
+      ['冬令时段更新.md', 'high', 'nameAndBody'], ['项目计划.md', 'medium', 'limitedBody'],
       ['采购订单.txt', 'high', 'nameAndBody'], ['采购订单-单组.txt', 'high', 'nameAndBody'],
       ['无法读取.pdf', 'low', 'unreadable'], ['普通图片.jpg', 'medium', 'typeFallback'],
       ['课件.zip', 'low', 'unsupported'], ['三线摆法-实验报告模板.docx', 'low', 'template'],
@@ -370,7 +370,7 @@ describe('正文参与分类', () => {
         assert.match(item.snippet, /学号.*总评成绩/)
       } else {
         const expected = item.fileName.replace(/\.md$/, '')
-        assert.equal(item.confidenceTier, 'low', item.fileName)
+        assert.equal(item.confidenceTier, 'medium', item.fileName)
         assert.equal(basename(dirname(item.targetPath)), expected, item.fileName)
         assert.equal(item.snippet, text)
       }

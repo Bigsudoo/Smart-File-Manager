@@ -8,7 +8,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { PURPOSES, titlePurposes } from '../src/domain/category-catalog.ts'
-import { assessBodyConfidence } from '../src/domain/body-confidence.ts'
+import { assessBodyConfidence, uniqueBodyPurpose } from '../src/domain/body-confidence.ts'
 import { correctModelTopic } from '../src/domain/category-confidence.ts'
 import { canonicalLeaf, isBroadCategoryLeaf, isConcreteTopic, LEAF_EVIDENCE, LEAF_TOPICS } from '../src/domain/category-topics.ts'
 import { CLASSIFICATION_SUBDIRS, RuleBasedAdapter, UNCLASSIFIED_GROUP, analyzeRuleMatches } from '../src/domain/classify.ts'
@@ -82,6 +82,68 @@ describe('歧义判定：analyzeRuleMatches', () => {
     assert.equal(snapshot.slice(quote!.start, quote!.end), quote!.text)
   })
 
+  it('D-01：文件名明确且正文可读无冲突给中档，正文明确冲突给低档', () => {
+    const titleMatch = { leaf: '采购订单', clue: '采购订单' }
+    const readable = assessBodyConfidence({
+      leaf: '采购订单', snapshot: '这是一段与采购无关但可以正常阅读的说明。', fileType: 'document', titleMatch,
+    })
+    assert.equal(readable.tier, 'medium')
+    assert.equal(readable.evidence.code, 'limitedBody')
+    assert.equal(readable.evidence.source, 'fileName')
+    const conflict = assessBodyConfidence({
+      leaf: '采购订单',
+      snapshot: '学号：S01 总评成绩：88 成绩状态：合格',
+      fileType: 'document', titleMatch,
+    })
+    assert.equal(conflict.tier, 'low')
+    assert.equal(conflict.evidence.code, 'conflict')
+  })
+
+  it('D-01：通用通知线索可判中档，模型自拟新小类不能只凭正文标题升档', () => {
+    const notice = assessBodyConfidence({
+      leaf: '通知公告',
+      snapshot: '某社区综合服务厅发布。自本周五起，一层大厅午间暂停窗口办理。',
+      fileType: 'document',
+    })
+    assert.equal(notice.tier, 'medium')
+    assert.equal(notice.evidence.code, 'limitedBody')
+    const headingOnly = assessBodyConfidence({
+      leaf: '生成与复现', snapshot: '# 生成与复现\n在 D:\\folio 运行：',
+      fileType: 'document', fromModel: true,
+    })
+    assert.equal(headingOnly.tier, 'low')
+    assert.equal(uniqueBodyPurpose('大学物理实验教学指导书 实验目的：熟悉仪器。实验仪器：秒表。'), undefined)
+    assert.equal(uniqueBodyPurpose('实验步骤：使用量具记录四组读数。实验结果：测得 3.2 kg。'), '实验报告')
+  })
+
+  it('D-01：模型真实相关引文给中档，编造或冲突引文不得升档', () => {
+    const leaf = '跨部门交接清单'
+    const snapshot = '设备科与综合科确认于周五完成钥匙和资料交接。'
+    const quote = '设备科与综合科确认于周五完成钥匙和资料交接'
+    const good = assessBodyConfidence({
+      leaf, snapshot, fileType: 'document', fromModel: true, modelQuote: quote,
+    })
+    assert.equal(good.tier, 'medium')
+    assert.equal(good.evidence.code, 'limitedBody')
+    assert.equal(good.evidence.excerpts[0]?.text, quote)
+    const fabricated = assessBodyConfidence({
+      leaf, snapshot, fileType: 'document', fromModel: true, modelQuote: '设备科已经完成全部验收。',
+    })
+    assert.equal(fabricated.tier, 'low')
+    const command = assessBodyConfidence({
+      leaf, snapshot: '在 `D:\\folio` 运行：\n说明文字。', fileType: 'document', fromModel: true,
+      modelQuote: '在 `D:\\folio` 运行：',
+    })
+    assert.equal(command.tier, 'low')
+    const conflict = assessBodyConfidence({
+      leaf: '采购订单',
+      snapshot: '演出安排：演员提前到达舞台彩排，主持人核对节目单。',
+      fileType: 'document', fromModel: true, modelQuote: '演员提前到达舞台彩排',
+    })
+    assert.equal(conflict.tier, 'low')
+    assert.equal(conflict.evidence.code, 'conflict')
+  })
+
   it('仅正文一项关键词不得定类，重复出现仍按一次命中处理', () => {
     const notice = file('内部通道封闭.md')
     for (const snippet of ['此处因吊装作业封闭。', '吊装作业结束后撤除作业围挡。']) {
@@ -127,13 +189,14 @@ describe('歧义判定：analyzeRuleMatches', () => {
       assert.equal(classify(text).confidenceTier, 'low', text)
       assert.equal(classify(text).subdir, '未归类')
     }
-    const filenameOnly = analyzeRuleMatches(file('采购订单.xlsx'), '一只小鸟落在窗台上').classification
-    assert.equal(filenameOnly.subdir, '采购订单')
-    assert.equal(filenameOnly.confidenceTier, 'low')
-    assert.match(filenameOnly.reason, /正文缺少支持/)
+    const filenameOnly = analyzeRuleMatches(file('采购订单.xlsx'), '一只小鸟落在窗台上')
+    assert.equal(filenameOnly.classification.subdir, '采购订单')
+    assert.equal(filenameOnly.classification.confidenceTier, 'medium')
+    assert.equal(filenameOnly.isAmbiguous, false)
+    assert.match(filenameOnly.classification.reason, /文件名/)
     const construction = analyzeRuleMatches(file('课程作业.txt'), '西侧通道因吊装作业临时封闭，请绕行。')
-    assert.equal(construction.classification.confidenceTier, 'low')
-    assert.equal(construction.isAmbiguous, true)
+    assert.equal(construction.classification.confidenceTier, 'medium')
+    assert.equal(construction.isAmbiguous, false)
   })
 
   it('办公材料的旧用途词统一归入四个小类，仍按独立正文线索定档', () => {

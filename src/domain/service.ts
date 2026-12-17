@@ -754,13 +754,14 @@ export class TaskService {
           : broadLeaf ? null : leaf
       const evidenceLeaf = finalLeaf === null ? UNCLASSIFIED_GROUP : canonicalLeaf(finalLeaf)
       const snapshot = parsed?.evidenceText ?? parsed?.snippet ?? ''
+      const spreadsheet = /\.(?:xlsx?|csv)$/iu.test(file.absPath)
       const fromModel = Boolean(modelMap?.has(file.absPath))
       const named = analyzeRuleMatches(file)
       const titleLeaf = canonicalLeaf(named.classification.subdir)
       const clue = named.classification.keywords[0]
       const titleMatch = named.matchedSubdirs.length === 1 && titleLeaf !== UNCLASSIFIED_GROUP && clue &&
         (clue !== 'ppt' || /ppt/iu.test(parse(file.absPath).name)) ? { leaf: titleLeaf, clue } : undefined
-      const evidenceInput = { leaf: evidenceLeaf, snapshot, fileType: file.fileType, titleMatch,
+      const evidenceInput = { leaf: evidenceLeaf, snapshot, fileType: file.fileType, spreadsheet, titleMatch,
         fromModel,
         modelQuote: classification.modelQuote?.leaf === evidenceLeaf
           ? snapshot.slice(classification.modelQuote.start, classification.modelQuote.start + classification.modelQuote.length)
@@ -1787,7 +1788,7 @@ export class TaskService {
       const analysis = analyzeRuleMatches(file, parsed?.purposeSnippet ?? parsed?.snippet ?? '', parsed?.note ?? null)
       if (!analysis.isAmbiguous) continue
       const snapshot = parsed?.evidenceText ?? parsed?.snippet ?? ''
-      if (uniqueBodyPurpose(snapshot)) continue
+      if (uniqueBodyPurpose(snapshot, /\.(?:xlsx?|csv)$/iu.test(file.absPath))) continue
       const { evidence } = assessBodyConfidence({
         leaf: analysis.classification.subdir, snapshot, fileType: file.fileType,
       })
@@ -1803,7 +1804,10 @@ export class TaskService {
     }
     const snippet = parsed?.purposeSnippet ?? parsed?.snippet ?? ''
     const classification = this.adapter.classify(file, snippet, parsed?.note ?? null)
-    const subdir = uniqueBodyPurpose(parsed?.evidenceText ?? parsed?.snippet ?? '')
+    // 只有文件名规则无法定出候选时才用正文独立定类；明确文件名不再被正文的弱线索覆盖。
+    const subdir = classification.subdir === UNCLASSIFIED_GROUP
+      ? uniqueBodyPurpose(parsed?.evidenceText ?? parsed?.snippet ?? '', /\.(?:xlsx?|csv)$/iu.test(file.absPath))
+      : undefined
     return subdir ? { ...classification, subdir, topic: subdir, reason: '正文用途模式匹配' } : classification
   }
 
@@ -1856,7 +1860,7 @@ export class TaskService {
         modelReason: typeof parsed.modelReason === 'string' ? parsed.modelReason : null,
         modelQuote: parsed.modelQuote && parsed.modelQuote.leaf === parsed.subdir && Number.isSafeInteger(parsed.modelQuote.start) &&
           parsed.modelQuote.start >= 0 && Number.isSafeInteger(parsed.modelQuote.length) &&
-          parsed.modelQuote.length >= 10 && parsed.modelQuote.length <= 52 ? parsed.modelQuote : undefined,
+          parsed.modelQuote.length >= 4 && parsed.modelQuote.length <= 120 ? parsed.modelQuote : undefined,
       }
     } catch {
       return null

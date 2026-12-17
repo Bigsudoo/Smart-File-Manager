@@ -197,7 +197,7 @@ describe('歧义闸门：只送歧义子集', () => {
     }
   })
 
-  it('无正文支持时保留文件名候选待复核，模型只接收正文', async () => {
+  it('文件名明确、正文可读且无冲突时保留中档，不再请求模型', async () => {
     const name = '项目计划.md'
     const text = '沿着湖边漫步，夕阳的倒影消失在水面。'
     await touch(scanRoot, name, text)
@@ -207,11 +207,23 @@ describe('歧义闸门：只送歧义子集', () => {
     })))
     const service = await newService(rec.factory)
     const item = proposalOf(service, await scanNewTask(service), name)
-    assert.equal(item.confidenceTier, 'low')
+    assert.equal(item.confidenceTier, 'medium')
     assert.equal(dirname(item.targetPath), join(scanRoot, '办公与项目', '项目任务'))
     assert.match(item.reason, /项目任务/)
     assert.equal(item.snippet, text)
-    assert.equal(rec.calls.flat().find(entry => entry.fileName === name)?.bodyOnly, true)
+    assert.equal(rec.calls.flat().some(entry => entry.fileName === name), false)
+  })
+
+  it('正文能够独立确定用途时直接给中档，不重复请求模型', async () => {
+    const name = '附件-采购清单.txt'
+    await touch(scanRoot, name, '供应商：华南公司\n交货日期：2026-12-01')
+    const rec = recorder()
+    const service = await newService(rec.factory)
+    const task = await scanNewTask(service)
+    const item = proposalOf(service, task, name)
+    assert.equal(item.confidenceTier, 'medium')
+    assert.ok(dirname(item.targetPath).endsWith('采购订单'))
+    assert.equal(rec.calls.flat().some(entry => entry.fileName === name), false)
   })
 
   it('规则直接采用独立的正文用途证据，包括超出预览长度的证据', async () => {
@@ -263,7 +275,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.ok(rec.calls.flat().every(entry => entry.fileName !== name))
   })
 
-  it('同一条模型响应提交小类和引文，只有当前正文支持的引文可默认勾选', async () => {
+  it('同一条模型响应提交小类和引文，真实可定位引文给中档，编造引文保持低档', async () => {
     const quote = '班组须于周五提交夜班交接表'
     const files = ['普通材料甲.md', '普通材料乙.md', '普通材料丙.md']
     await touch(scanRoot, files[0]!, quote + '。值班人员在周四确认。')
@@ -280,7 +292,7 @@ describe('歧义闸门：只送歧义子集', () => {
       const evidence = proposalOf(service, task, files[0]!).confidenceEvidence!
       assert.equal(proposalOf(service, task, files[0]!).confidenceTier, 'medium')
       assert.equal(proposalOf(service, task, files[1]!).confidenceTier, 'low')
-      assert.equal(proposalOf(service, task, files[2]!).confidenceTier, 'low')
+      assert.equal(proposalOf(service, task, files[2]!).confidenceTier, 'medium')
       assert.equal(evidence.source, 'body')
       assert.equal(evidence.excerpts[0]?.text, quote)
       assert.equal(evidence.snapshot.slice(evidence.excerpts[0]!.start, evidence.excerpts[0]!.end), quote)
@@ -288,7 +300,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(rec.calls.flat().filter(item => files.includes(item.fileName)).length, files.length)
   })
 
-  it('冲突时模型离线仍保存片段并留待复核，正文只有单个弱词不触发复核', async () => {
+  it('冲突时模型离线仍保存片段并留待复核，文件名与正文相互印证时给高档', async () => {
     const text = '教育经历、工作经历、求职意向及个人技能'
     await touch(scanRoot, '财务报表.md', text)
     await touch(scanRoot, '季度财务报表.md', '本季度营业收入包括舞台租赁费用。')
@@ -300,7 +312,8 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(item.confidenceTier, 'low')
     assert.match(item.reason, /财务报表.*求职材料.*冲突/)
     assert.ok(!rec.calls.flat().some(file => file.fileName === '季度财务报表.md'))
-    assert.equal(proposalOf(service, id, '季度财务报表.md').confidenceTier, 'low')
+    assert.equal(proposalOf(service, id, '季度财务报表.md').confidenceTier, 'high')
+    assert.equal(proposalOf(service, id, '季度财务报表.md').confidenceEvidence?.code, 'nameAndBody')
   })
 
   it('非歧义文件不发请求，模型只收到未命中的文件', async () => {

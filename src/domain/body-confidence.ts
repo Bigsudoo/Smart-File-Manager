@@ -1,6 +1,7 @@
 import { titlePurposes } from './category-catalog.ts'
-import { LEAF_TOPICS } from './category-topics.ts'
+import { canonicalLeaf, LEAF_TOPICS } from './category-topics.ts'
 import { CLASSIFICATION_SUBDIRS, UNCLASSIFIED_GROUP } from './classify.ts'
+import { contentEvidence } from './content-purpose.ts'
 import { protectDocumentReferences } from './reference-text.ts'
 import type { ConfidenceEvidence, ConfidenceExcerpt, ConfidenceTier } from './types.ts'
 
@@ -13,6 +14,8 @@ const patterns: Record<string, readonly Pattern[]> = {
     ['停止接待时间', /(?:[上下]午)?[一二三四五六七八九十零〇两\d:：点分时]{1,12}(?:起|后)?停止接待[^。；\r\n]{0,18}/u, true],
     ['预约人员须办理的事项', /已预约[^。；\r\n]{0,32}(?:请|须|需)[^。；\r\n]{2,35}/u],
     ['公告发布或通知事项', /(?:现将[^。；\r\n]{2,50}通知如下|特此公告|特此通知)/u, true],
+    ['发布单位或发布说明', /(?:发布单位为[^。；\r\n]{2,35}|^[^。；\r\n]{2,30}发布[。；\r\n])/u],
+    ['窗口或服务安排调整', /(?:暂停|恢复|调整|增设|撤销|改为|移至|迁至|并至|临时)[^。；\r\n]{0,24}(?:办理|开放|接待|通行|服务|窗口|入口|柜台|领用|预约|访客)|(?:窗口|柜台|入口|通道)[^。；\r\n]{0,16}(?:移至|迁至|并至|暂停|恢复|调整|开放)/u, true],
   ],
   实验报告: [
     ['实际实验过程', /(?:实验过程|实验步骤|测量过程)[ \t]*[:：]?[ \t\n]*(?:采用|使用|将|通过|记录)[^。；\r\n]{3,60}/u],
@@ -125,32 +128,71 @@ function filledScore(snapshot: string): ConfidenceExcerpt | undefined {
   }
 }
 
-export function uniqueBodyPurpose(snapshot: string): string | undefined {
+export function uniqueBodyPurpose(snapshot: string, spreadsheet = false): string | undefined {
   const { text, referenceOnly } = protectDocumentReferences(snapshot)
   if (!snapshot || referenceOnly) return
-  const matches = Object.keys(patterns).filter(leaf => {
+  const matches = new Set<string>()
+  for (const leaf of Object.keys(patterns)) {
     const groups = usefulMatches(text, leaf)
-    return groups.length >= 2 && groups.some(group => group.kindEvidence)
-  })
-  return matches.length === 1 ? matches[0] : undefined
+    if (groups.length >= 2 && groups.some(group => group.kindEvidence)) matches.add(leaf)
+  }
+  for (const [leaf, terms] of contentEvidence('', text, spreadsheet)) {
+    // 实验目的/器材也能出现在教学指导书中；只有出现过程、结果或数据线索时才视为实验报告。
+    if (leaf === '实验报告' && !terms.some(term => /步骤|过程|结果|结论|数据/.test(term))) continue
+    matches.add(leaf)
+  }
+  for (const match of text.matchAll(/(?:本文档|本文件|本次文件)(?:用于|为)[ \t]*([^，。；\r\n]{2,24})(?=[，。；\r\n]|$)/gu)) {
+    if (match[0].includes('\0')) continue
+    const declared = match[1]!.trim()
+    if (declared && declared !== UNCLASSIFIED_GROUP) matches.add(canonicalLeaf(declared))
+  }
+  return matches.size === 1 ? [...matches][0] : undefined
 }
 
-const usageAction = /(?:申请|采购|报销|退还|提交|上传|调整|停止|生效|完成|交付|确认|测得|开展|安排|约定|验收|记录了|列明|核对|请于|须于|应于|开放|接待|前往|抵达|签到|签收|取样|步骤[一二三四五六七八九十\d]|点击|选择|输入|配置|重启|支付|预计|评审|更新|会后|截至|合计|负责|公示)/u
 const genericPurpose = /(?:文件|文档|说明|记录|材料|资料|报告|数据|模板|工作|项目|计划|要求|成果|清单|汇总|表格|通知|安排|处理|内容|事项)/gu
 const statementExclusion = /(?:参见|详见|参考文件|附件清单|填写示例|示范文本|仅为示例|禁止填写|并非|并不是)/u
+const templatePlaceholder = /(?:请填写|此处填写|待填写|填写示例|\[\s*待填\s*\]|待补充|请补充|代入数据.{0,10}计算结果|数据处理与计算部分)/u
+const modelQuoteMinLength = 4
+const nonProseQuote = /[`~]|\b[A-Za-z]:[\\/]|\\\\|https?:\/\/|\r|\n|^#{1,6}\s|^[-*+]\s|\|.*\|/iu
 
-function modelPurposeExcerpt(text: string, leaf: string, quote: string): ConfidenceExcerpt | undefined {
-  if (leaf === UNCLASSIFIED_GROUP || quote.length < 10 || !usageAction.test(quote) ||
-      experimentTemplate.test(quote) || statementExclusion.test(quote)) return
-  const start = text.indexOf(quote)
-  if (start < 0 || quote.includes('\0')) return
-  const anchors = leaf.replace(genericPurpose, ' ').split(/\s+/u)
-    .flatMap(term => Array.from(term, (_, index) => term.slice(index, index + 2)))
-  const label = titlePurposes(quote).get(leaf)
-  const terms = label ? [label, ...anchors] : anchors
-  if (!terms.some(term => term.length >= 2 && quote.includes(term) &&
-      usageAction.test(quote.replaceAll(term, '')))) return
-  return { label: '模型定位的正文用途', start, end: start + quote.length, text: quote, kindEvidence: false }
+function locateTerms(text: string, terms: readonly string[], label: string, kindEvidence = false): ConfidenceExcerpt[] {
+  const excerpts: ConfidenceExcerpt[] = []
+  for (const term of terms) {
+    const lower = term.toLowerCase()
+    let start = text.indexOf(term)
+    let length = term.length
+    if (start < 0) {
+      start = text.toLowerCase().indexOf(lower)
+      length = lower.length
+    }
+    if (start < 0) continue
+    const excerpt = { label, start, end: start + length, text: text.slice(start, start + length), kindEvidence }
+    if (excerpts.every(other => excerpt.start >= other.end || excerpt.end <= other.start)) excerpts.push(excerpt)
+  }
+  return excerpts
+}
+
+/** 只核验模型引文是否真实、可定位且不是泛化占位，不再要求固定动作词或小类连续字符。 */
+function modelPurposeExcerpt(
+  text: string,
+  leaf: string,
+  quote: string,
+  titleMatch?: { leaf: string; clue: string },
+): ConfidenceExcerpt | undefined {
+  if (leaf === UNCLASSIFIED_GROUP) return
+  const trimmed = quote.trim()
+  if ([...trimmed.replace(/\s+/gu, '')].length < modelQuoteMinLength ||
+      experimentTemplate.test(trimmed) || templatePlaceholder.test(trimmed) ||
+      statementExclusion.test(trimmed) || nonProseQuote.test(trimmed)) return
+  if (titleMatch?.leaf === leaf && trimmed.toLowerCase() === titleMatch.clue.toLowerCase()) return
+  const normalizedLeaf = leaf.normalize('NFKC').toLowerCase()
+  const normalizedQuote = trimmed.normalize('NFKC').toLowerCase()
+  if (normalizedQuote === normalizedLeaf) return
+  const meaningful = normalizedQuote.replace(genericPurpose, '').replace(/[\s\p{P}\p{S}\d]+/gu, '')
+  if ([...meaningful].length < 2) return
+  const start = text.indexOf(trimmed)
+  if (start < 0 || trimmed.includes('\0')) return
+  return { label: '模型定位的正文用途', start, end: start + trimmed.length, text: trimmed, kindEvidence: false }
 }
 
 /** 统一定档。候选来自分类器，此处只用保存的正文及可核验状态。 */
@@ -158,13 +200,14 @@ export function assessBodyConfidence(input: {
   leaf: string
   snapshot: string
   fileType: string
+  spreadsheet?: boolean
   modelReason?: string | null
   modelQuote?: string
   trigger?: { kind: 'conflict' | 'template'; quote: string }
   fromModel?: boolean
   titleMatch?: { leaf: string; clue: string }
 }): { tier: ConfidenceTier; evidence: ConfidenceEvidence } {
-  const { leaf, snapshot, fileType, modelReason = null, trigger } = input
+  const { leaf, snapshot, fileType, modelReason = null, trigger, spreadsheet = false } = input
   const result = (tier: ConfidenceTier, code: ConfidenceEvidence['code'], source: ConfidenceEvidence['source'],
     ruleReason: string, excerpts: ConfidenceExcerpt[] = []): { tier: ConfidenceTier; evidence: ConfidenceEvidence } =>
     ({ tier, evidence: { code, source, snapshot, excerpts, ruleReason, modelReason } })
@@ -176,29 +219,43 @@ export function assessBodyConfidence(input: {
     : result('low', 'unsupported', candidateSource, '保留用途候选，缺少正文支持')
 
   const observed = new Map(Object.keys(patterns).map(category => [category, usefulMatches(text, category)]))
-  const conflicting = [...observed].find(([category, matches]) => category !== leaf &&
+  const fieldCandidates = contentEvidence('', text, spreadsheet)
+  const patternConflict = [...observed].find(([category, matches]) => category !== leaf &&
     matches.length >= 2 && matches.some(match => match.kindEvidence))
-  const confirmsTrigger = conflicting && trigger?.kind === 'conflict' && text.includes(trigger.quote) &&
-    conflicting[1].some(excerpt => trigger.quote.includes(excerpt.text))
-  if (conflicting && (leaf !== '未归类' || confirmsTrigger)) {
-    return result('low', 'conflict', 'body', `正文用途指向「${conflicting[0]}」，与候选冲突`, conflicting[1])
+  const fieldConflict = [...fieldCandidates.entries()].find(([category]) => category !== leaf && category !== '作业')
+  const conflictLeaf = patternConflict?.[0] ?? fieldConflict?.[0]
+  const conflictExcerpts = patternConflict?.[1] ?? (fieldConflict
+    ? locateTerms(text, fieldConflict[1], '正文用途字段') : [])
+  const confirmsTrigger = Boolean(conflictLeaf) && trigger?.kind === 'conflict' && text.includes(trigger.quote) &&
+    conflictExcerpts.some(excerpt => trigger.quote.includes(excerpt.text))
+  if (conflictLeaf && (leaf !== UNCLASSIFIED_GROUP || confirmsTrigger)) {
+    return result('low', 'conflict', 'body', `正文用途指向「${conflictLeaf}」，与候选冲突`, conflictExcerpts)
   }
-  const matches = observed.get(leaf) ?? []
+
+  const matches = [...(observed.get(leaf) ?? [])]
   const score = leaf === '成绩单' ? filledScore(text) : undefined
   if (score) matches.push(score)
+  // 正文里只出现类目名/别名（如目录或规则解释）不算用途线索，必须另有字段或句式支持。
+  const leafFieldTerms = (contentEvidence(leaf, text, spreadsheet).get(leaf) ?? []).filter(term => {
+    const normalized = term.normalize('NFKC').toLowerCase()
+    return normalized !== leaf.normalize('NFKC').toLowerCase() && titlePurposes(term).get(leaf) !== normalized
+  })
+  const fieldExcerpts = locateTerms(text, leafFieldTerms, '正文用途字段')
   const experimental = leaf === '实验报告' || /实验(?:过程|步骤|数据|结果)|测量不确定度/u.test(text)
   if (experimental && !observed.get('实验报告')?.some(match => match.kindEvidence)) {
     const placeholder = matchExcerpt(text, ['模板占位或填写要求', experimentTemplate])
     if (placeholder) return result('low', 'template', 'body', '正文有模板填写要求，未核验到实填结果', [placeholder])
   }
-  // 模型给出位置提示之后，仍须命中本机识别的占位文本或冲突证据。
-  if (trigger?.kind === 'template' && text.includes(trigger.quote) && experimentTemplate.test(trigger.quote) &&
-    !matches.some(match => match.kindEvidence)) {
+  // 模型提示的占位文本必须能在正文中复现，且当前正文尚未给出本类别的实填依据。
+  if (trigger?.kind === 'template' && text.includes(trigger.quote) &&
+      (experimentTemplate.test(trigger.quote) || templatePlaceholder.test(trigger.quote)) &&
+      !matches.some(match => match.kindEvidence) && !fieldExcerpts.length) {
     const start = text.indexOf(trigger.quote)
     return result('low', 'modelReview', 'body', '已核验模型提示的模板占位', [
       { label: '模型提示的占位引文', start, end: start + trigger.quote.length, text: trigger.quote, kindEvidence: false },
     ])
   }
+
   function fromBody(excerpts: ConfidenceExcerpt[], reason: string, independentlySupports: boolean) {
     const title = input.titleMatch
     if (independentlySupports && title?.leaf === leaf && leaf !== UNCLASSIFIED_GROUP &&
@@ -209,35 +266,50 @@ export function assessBodyConfidence(input: {
     }
     return result('medium', 'limitedBody', 'body', reason, excerpts)
   }
-  if (matches.length) {
+  if (matches.length || fieldExcerpts.length) {
+    const excerpts = [...matches]
+    if (excerpts.length < 2) {
+      for (const excerpt of fieldExcerpts) {
+        if (excerpts.every(other => excerpt.start >= other.end || excerpt.end <= other.start)) excerpts.push(excerpt)
+      }
+    }
     const independent = leaf === '成绩单' ? Boolean(score)
       : leaf === '求职材料' ? matches.some(match => match.label === '明确的求职岗位')
-      : matches.some(match => match.text !== input.titleMatch?.clue)
-    return fromBody(matches, '正文有用途线索，未满足文件名与正文相互印证的条件', independent)
+      : excerpts.some(excerpt => excerpt.text !== input.titleMatch?.clue)
+    return fromBody(excerpts, '正文有用途线索，未满足文件名与正文相互印证的条件', independent)
   }
   const special = specificPatterns[leaf] && matchExcerpt(text, specificPatterns[leaf])
   if (special) return fromBody([special], '正文有一组具体用途线索', special.text !== input.titleMatch?.clue)
 
   // 适用于新小类的明确用途声明，限定完整边界。
   for (const match of text.matchAll(/(?:本文档|本文件|本次文件)(?:用于|为)[ \t]*([^，。；\r\n]{2,24})(?=[，。；\r\n]|$)/gu)) {
-    if (match[0].includes('\0') || match[1]!.trim() !== leaf || leaf === '未归类') continue
+    if (match[0].includes('\0') || canonicalLeaf(match[1]!.trim()) !== leaf || leaf === '未归类') continue
     return fromBody([
       { label: '正文用途声明', start: match.index, end: match.index + match[0].length, text: match[0], kindEvidence: false },
     ], '正文明确声明文档用途', true)
   }
   // 未配置高档判据的类别只接受正文明确写出的文种，泛主题词不能升档。
+  const whitelistLeaf = CLASSIFICATION_SUBDIRS.has(leaf) || LEAF_TOPICS.has(leaf)
   for (const match of text.matchAll(/(?:^|[\n。；])\s*(?:#{1,6}\s*)?([^\n：:。；]{2,28})(?=[:：\n]|$)/gu)) {
     if (match[0].includes('\0')) continue
     const title = match[1]!.trim()
     if (leaf === UNCLASSIFIED_GROUP || (title !== leaf && titlePurposes(title).get(leaf) !== title.toLowerCase())) continue
+    // 模型自拟的新小类不能仅凭复述正文标题升档；仍需真实引文或正文语义支持。
+    if (input.fromModel && !whitelistLeaf) continue
     const start = match.index + match[0].indexOf(title)
     return result('medium', 'limitedBody', 'body', '正文标题明确标明用途，缺少额外文种证据', [
       { label: '正文用途标题', start, end: start + title.length, text: title, kindEvidence: false },
     ])
   }
-  const modelExcerpt = input.modelQuote && modelPurposeExcerpt(text, leaf, input.modelQuote)
+  const modelExcerpt = input.modelQuote && modelPurposeExcerpt(text, leaf, input.modelQuote, input.titleMatch)
   if (modelExcerpt && (!input.titleMatch || input.titleMatch.leaf === leaf)) {
-    return fromBody([modelExcerpt], '模型定位的引文可在正文复核，并支持当前小类', false)
+    return fromBody([modelExcerpt], '模型引文真实且可在正文定位，未发现冲突或风险', false)
+  }
+  // 文件名唯一命中明确小类时，正文可读且未发现明确冲突即可保留中档。
+  if (input.titleMatch?.leaf === leaf && leaf !== UNCLASSIFIED_GROUP) {
+    const medium = result('medium', 'limitedBody', 'fileName', '文件名唯一命中明确小类，正文可读且未发现冲突')
+    medium.evidence.fileNameClue = input.titleMatch.clue
+    return medium
   }
   return result('low', 'unsupported', candidateSource, '正文没有可定位的用途线索，保留候选供复核')
 }

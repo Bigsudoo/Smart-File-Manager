@@ -265,13 +265,13 @@ describe('服务层：真实 HTTP 链路', () => {
     assert.match(job.degradation ?? '', /1 份文件/)
   })
 
-  it('按正文长度拆批，非法编号只影响所在批次', async () => {
-    const failed = new Set<string>()
+  it('按正文长度拆批，单条非法编号只隔离对应条目', async () => {
+    let failedName: string | undefined
     server = await startServer((recorded, response) => {
       if (isCategoryRequest(recorded)) return replyWithCategoryGroup(recorded, response)
       const files = payloadFiles(recorded)
       if (files.some((file) => file.fileName === '资料00.txt')) {
-        for (const file of files) failed.add(file.fileName)
+        failedName = files[files.length - 1]?.fileName
         const items = files.map((_, i) => ({ i, c: '笔记', t: 'medium', r: '测试非法编号' }))
         response.writeHead(200, { 'content-type': 'application/json' })
         response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) } }] }))
@@ -287,13 +287,13 @@ describe('服务层：真实 HTTP 链路', () => {
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     const job = await scanAndWait(service, task.id)
     assert.equal(job.status, 'completed')
-    assert.ok(failed.size > 0 && failed.size < 12)
-    assert.match(job.degradation ?? '', new RegExp(`${failed.size} 份文件`))
+    assert.ok(failedName)
+    assert.match(job.degradation ?? '', /1 份文件/)
     const proposals = service.listProposals(task.id).items
     assert.equal(proposals.length, 12)
     for (const proposal of proposals) {
-      if (failed.has(proposal.fileName)) assert.match(proposal.reason, /分类格式无效.*回退规则/)
-      else assert.match(proposal.reason, /真实 HTTP 返回/)
+      if (proposal.fileName === failedName) assert.match(proposal.reason, /未返回可对应的分类条目.*回退规则/)
+      else assert.match(proposal.reason, /真实 HTTP 返回|模型建议/)
     }
   })
 
