@@ -136,7 +136,7 @@ describe('按规则优先补充媒体类型落位（FR-06）', () => {
     assert.equal(image?.confidenceTier, 'medium')
   })
 
-  it('目标排除仍优先，且默认扫描范围不包含视频（BR-06）', async () => {
+  it('默认扫描包含视频，目标排除仍优先（FR-02、BR-06）', async () => {
     const imagePath = await touch(scanRoot, 'IMG_4821.jpg', 'x')
     await touch(scanRoot, '旅行.mp4', 'x')
     const service = new TaskService(db, fakePolicy())
@@ -145,10 +145,21 @@ describe('按规则优先补充媒体类型落位（FR-06）', () => {
     })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     const proposals = service.listProposals(task.id).items
-    assert.equal(proposals.length, 1)
-    assert.equal(proposals[0]?.targetPath, imagePath)
-    assert.equal(proposals[0]?.status, 'excluded')
-    assert.match(proposals[0]?.reason ?? '', /E_PATH_EXCLUDED/)
+    assert.equal(proposals.length, 2)
+    assert.equal(proposals.find(p => p.fileName === '旅行.mp4')?.status, 'pending')
+    const image = proposals.find(p => p.fileName === 'IMG_4821.jpg')
+    assert.equal(image?.targetPath, imagePath)
+    assert.equal(image?.status, 'excluded')
+    assert.match(image?.reason ?? '', /E_PATH_EXCLUDED/)
+  })
+
+  it('高级选项取消视频后只扫描保留的类型（FR-02）', async () => {
+    await touch(scanRoot, '照片.jpg', 'x')
+    await touch(scanRoot, '旅行.mp4', 'x')
+    const service = new TaskService(db, fakePolicy())
+    const task = await service.createTask({ rangeRoots: [scanRoot], includeTypes: ['document', 'archive', 'image'] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    assert.deepEqual(service.listProposals(task.id).items.map(p => p.fileName), ['照片.jpg'])
   })
 })
 
