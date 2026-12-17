@@ -13,7 +13,7 @@ const PAGE_META = {
   organize: { title: '整理', sub: '授权目录 → 扫描 → 预览 → 执行 → 撤销' },
   search: { title: '查找', sub: '已整理记录 / 已授权索引目录 · 本地检索' },
   records: { title: '记录', sub: '任务历史 · 变更清单 · 就地撤销' },
-  rules: { title: '规则', sub: '冲突策略 · 命名模板 · 撤销窗口 · 保留期' },
+  rules: { title: '规则', sub: '命名模板 · 撤销期限 · 日志保留 · 长期排除' },
   settings: { title: '设置', sub: '模型与通知 · 运行状态' },
 }
 
@@ -256,6 +256,7 @@ function selectedTypes() {
 }
 
 function updateScanButton() {
+  $('pick-exclude-dir').disabled = !state.dirs.length || state.scanning
   $('scan').disabled = state.dirs.length === 0 || selectedTypes().length === 0 || state.scanning
 }
 
@@ -267,15 +268,17 @@ async function pickDirectory(title) {
 
 async function addDirectory() {
   try {
-    const path = await pickDirectory('选择要整理的目录')
-    if (!path) return setStatus('已取消选择')
-    if (!state.dirs.includes(path)) {
-      invalidatePreview()
-      state.dirs.push(path)
-    }
+    const result = await invoke('POST /v1/system/pick-directory', {
+      title: '选择要整理的目录', multi: true, listChildren: true,
+    })
+    if (result.canceled) return setStatus('已取消选择')
+    const paths = result.paths ?? (result.path ? [result.path] : [])
+    rememberChildren(paths, result.children ?? [])
+    const added = appendExcludedDirectories(state.dirs, paths)
+    if (added) invalidatePreview()
     renderDirs()
     updateScanButton()
-    setStatus(`已添加：${path}`)
+    setStatus('已选择 ' + state.dirs.length + ' 个整理目录')
   } catch (error) {
     setStatus(`选择目录失败：${error.message}`)
   }
@@ -286,21 +289,6 @@ function addExcludedPaths(paths) {
   if (added) invalidatePreview()
   renderExclusions()
   setStatus(`本次新增 ${added} 个排除目录，已添加 ${state.exclusions.dirs.length} 个排除目录`)
-}
-
-async function addExcludeDir(multi = false) {
-  try {
-    const result = await invoke('POST /v1/system/pick-directory', {
-      title: multi ? '选择父目录，再勾选要排除的子目录' : '选择要排除的目录',
-      multi, listChildren: multi,
-    })
-    if (result.canceled) return setStatus('已取消选择')
-    const paths = result.paths ?? (result.path ? [result.path] : [])
-    if (!multi || paths.length !== 1) return addExcludedPaths(paths)
-    showExclusionChoices(paths[0], result.children ?? [])
-  } catch (error) {
-    setStatus(`选择目录失败：${error.message}`)
-  }
 }
 
 function addExclusion(key) {
@@ -318,6 +306,7 @@ function addExclusion(key) {
 function removeExclusion(kind, value) {
   invalidatePreview()
   if (kind === 'dir') {
+    exclusionChildren.delete(exclusionKey(value))
     state.dirs = state.dirs.filter((item) => item !== value)
     renderDirs()
     updateScanButton()
@@ -403,7 +392,7 @@ async function cancelScan() {
   if (!state.taskId) return
   const ok = await askConfirm({
     title: '取消扫描？',
-    lines: ['取消后停止后续读取，已生成的建议全部丢弃；整个过程不写物理层（BR-01）。', '重新整理需要新建任务。'],
+    lines: ['取消后停止后续读取，已生成的建议全部丢弃；原文件保持不变。', '重新整理需要新建任务。'],
     okText: '取消扫描',
   })
   if (!ok) return
@@ -453,6 +442,7 @@ function clearTaskPreview() {
 function newRound() {
   if (state.busy || state.scanning) return
   clearTaskPreview()
+  exclusionChildren.clear()
   state.dirs = []
   state.exclusions = { dirs: [], keywords: [], extensions: [] }
   $('exclude-keyword').value = ''
@@ -498,7 +488,7 @@ async function startScan() {
     const job = await pollScan(task.id)
     if (job.status !== 'completed') {
       const cancelled = job.status === 'cancelled'
-      setStatus(cancelled ? '扫描已取消：已生成的建议全部丢弃（未写物理层）' : `扫描结束：${describeScanStatus(job.status)}`)
+      setStatus(cancelled ? '扫描已取消：已生成的建议全部丢弃（原文件未改动）' : `扫描结束：${describeScanStatus(job.status)}`)
 
       return
     }
@@ -1865,7 +1855,6 @@ async function loadModelConfig() {
     $('set-modelProvider').value = config.mode
     $('set-modelBaseUrl').value = config.baseUrl
     $('set-modelName').value = config.model
-    $('model-key-state').textContent = config.hasKey ? `已配置：${config.maskedKey}` : '未配置 Key'
     $('model-bar').textContent =
       config.mode === 'local'
         ? '本地模型'
@@ -1886,38 +1875,9 @@ async function saveModelConfig() {
     })
     await loadModelConfig()
     const modeLabel = mode === 'local' ? '本地模型' : '本地规则'
-    setModelStatus(`已保存：${modeLabel}（Key 状态：${$('model-key-state').textContent}）`)
+    setModelStatus('已保存：' + modeLabel)
   } catch (error) {
     setModelStatus(`保存失败：${error.message}`)
-  }
-}
-
-async function saveModelKey() {
-  const apiKey = $('set-modelKeyInput').value.trim()
-  if (apiKey === '') return setModelStatus('请先输入 API Key')
-  try {
-    const result = await invoke('PUT /v1/model/key', { apiKey })
-    $('set-modelKeyInput').value = ''
-    $('model-key-state').textContent = `已配置：${result.maskedKey}`
-    setModelStatus('Key 已加密保存（仅返回掩码）')
-  } catch (error) {
-    setModelStatus(`保存 Key 失败：${error.message}`)
-  }
-}
-
-async function clearModelKey() {
-  try {
-    const ok = await askConfirm({
-      title: '清除 API Key？',
-      lines: ['连接需要鉴权的本机服务时，须重新填写 Key。'],
-      okText: '清除',
-    })
-    if (!ok) return
-    await invoke('DELETE /v1/model/key')
-    await loadModelConfig()
-    setModelStatus('Key 已清除')
-  } catch (error) {
-    setModelStatus(`清除失败：${error.message}`)
   }
 }
 
@@ -2118,6 +2078,7 @@ async function continueTask(task) {
   state.taskStatus = 'ready'
   state.lastExecutionId = null
   state.selectionReady = false
+  exclusionChildren.clear()
   state.dirs = task.rangeRoots.map((scope) => scope.path)
   state.exclusions = structuredClone(task.exclusions)
   for (const input of document.querySelectorAll('#type-row input')) {
@@ -2277,7 +2238,7 @@ async function revertFromHistory(task, batch) {
     title: '确认撤销这批执行？',
     lines: [
       `批次 ${String(batch.executionId).slice(0, 8)}… 共成功 ${batch.counts.success} 项。`,
-      '撤销前会逐项核对哈希与占用；被修改或被占用的项标记「不可恢复」，绝不覆盖（BR-09）。',
+      '撤销前会逐项检查文件。已修改或正在使用的文件将跳过，不会被覆盖。',
       '撤销窗口以「规则」页设置为准，超时会被拒绝。',
     ],
     okText: '确认撤销',
@@ -2330,7 +2291,7 @@ function renderIndexList() {
     remove.addEventListener('click', async () => {
       const ok = await askConfirm({
         title: '清除索引？',
-        lines: ['只删除检索索引，不触碰任何用户文件（BR-03、NFR-S-07）。', `范围：${info.roots[0]}`],
+        lines: ['只删除检索索引，不触碰任何用户文件。', `范围：${info.roots[0]}`],
         okText: '清除',
       })
       if (!ok) return
@@ -2498,7 +2459,7 @@ async function clearApplicationData() {
     const ok = await askConfirm({
       title: '清除全部整理数据？',
       lines: ['当前设备的整理记录、撤销记录、查找索引、分类缓存和应用日志将被清除。',
-        '清除后无法从应用内撤销此前的整理。用户文件、软件设置和模型凭据会保留。'],
+        '清除后无法从应用内撤销此前的整理。用户文件和所有设置都会保留。'],
       okText: '确认清除整理数据',
     })
     if (!ok) return
@@ -2550,8 +2511,7 @@ async function checkHealth() {
 /* ---------------- 事件绑定 ---------------- */
 
 $('pick-dir').addEventListener('click', addDirectory)
-$('pick-exclude-dir').addEventListener('click', () => void addExcludeDir())
-$('pick-exclude-dirs').addEventListener('click', () => void addExcludeDir(true))
+$('pick-exclude-dir').addEventListener('click', showExclusionChoices)
 $('add-keyword').addEventListener('click', () => addExclusion('keywords'))
 $('add-ext').addEventListener('click', () => addExclusion('extensions'))
 $('scan').addEventListener('click', startScan)
@@ -2600,8 +2560,6 @@ $('set-modelProvider').addEventListener('change', () => {
   // 选到本地模型且还没填端点时，顺手探测一次，省掉“先查端口再手填”的步骤。
   if ($('set-modelName').value.trim() === '') void discoverModel()
 })
-$('save-model-key').addEventListener('click', saveModelKey)
-$('clear-model-key').addEventListener('click', clearModelKey)
 $('test-model').addEventListener('click', testModel)
 $('preview-model').addEventListener('click', previewModelPayload)
 $('drawer-close').addEventListener('click', closeDrawer)

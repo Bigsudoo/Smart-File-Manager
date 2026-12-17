@@ -84,16 +84,19 @@ async function bootstrap(): Promise<void> {
         ? await dialog.showOpenDialog(mainWindow, dialogOptions)
         : await dialog.showOpenDialog(dialogOptions)
       const selected = formatDirectoryPick(result.canceled, result.filePaths, multi)
-      const parent = selected.paths[0]
-      if (!options.listChildren || !parent || selected.paths.length !== 1) return selected
-      try {
-        const entries = await readdir(parent, { withFileTypes: true })
-        const children = entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
-          .map(entry => join(parent, entry.name)).sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
-        return { ...selected, children }
-      } catch {
-        throw new DomainError('E_PERMISSION_DENIED', '无法读取所选目录，请检查目录和访问权限')
+      if (!options.listChildren || selected.canceled) return selected
+      const children: string[] = []
+      for (const parent of selected.paths) {
+        try {
+          const entries = await readdir(parent, { withFileTypes: true })
+          const paths = entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
+            .map(entry => join(parent, entry.name)).sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+          for (const path of paths) children.push(path)
+        } catch {
+          throw new DomainError('E_PERMISSION_DENIED', '无法读取目录，请检查访问权限：' + parent)
+        }
       }
+      return { ...selected, children }
     },
     async saveTextFile(options) {
       const extension = options.fileName.split('.').pop() ?? 'csv'

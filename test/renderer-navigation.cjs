@@ -47,19 +47,48 @@ async function exercise() {
   check(!$('search-result').children.length && !searchHistory.length, '新对话残留历史')
   showPage('organize')
   const originalInvoke = window.folio.invoke
-  window.folio.invoke = async () => ({ status: 200, body: {
-    canceled: false, paths: ['D:/示例'], children: ['D:/示例/A', 'D:/示例/B', 'D:/示例/C', 'D:/示例/D'],
-  } })
-  await addExcludeDir(true)
+  check(!$('pick-exclude-dirs') && !$('set-modelKeyInput') && !$('model-key-state'), '旧入口仍在')
+  $('set-modelProvider').value = 'local'
+  await saveModelConfig()
+  check($('model-status').textContent === '已保存：本地模型', '保存模型后应只提示当前模式')
+  check(!/(?:BR|FR)-[0-9]+|云端模型|API Key/.test(document.body.textContent), '页面含内部编号或云端配置')
+  let picks = 0
+  window.folio.invoke = async (action, body) => {
+    check(action === 'POST /v1/system/pick-directory' && body.listChildren && body.multi, '未请求子目录')
+    picks++
+    return { status: 200, body: picks === 1 ? {
+      canceled: false, paths: ['D:/示例'], children: ['D:/示例/A', 'D:/示例/B', 'D:/示例/C', 'D:/示例/D'],
+    } : {
+      canceled: false, paths: ['D:/abc', 'D:/bcd'], children: ['D:/abc/A', 'D:/bcd/A'],
+    } }
+  }
+  await addDirectory()
+  $('pick-exclude-dir').click()
+  check($('batch-exclusions').open && !$('batch-options').querySelector('.exclude-root') && picks === 1, '单目录应直接勾选')
   const options = $('batch-options').querySelectorAll('input')
   for (const i of [0, 2, 3]) options[i].click()
   $('batch-apply').click()
   check(state.exclusions.dirs.length === 3 && $('status').textContent.includes('已添加 3'), '批量排除计数错误')
-  await addExcludeDir(true)
+  $('pick-exclude-dir').click()
   check($('batch-options').querySelector('input').disabled, '重复排除未标记')
   $('batch-all').click()
   $('batch-apply').click()
   check($('status').textContent.includes('新增 1') && $('status').textContent.includes('已添加 4'), '累计排除数量错误')
+  newRound()
+  await addDirectory()
+  $('pick-exclude-dir').click()
+  const heads = $('batch-options').querySelectorAll('.exclude-root')
+  check(heads.length === 2 && heads[0].nextElementSibling.hidden, '多目录未分组')
+  heads[0].querySelector('span').dispatchEvent(new MouseEvent('dblclick'))
+  heads[0].nextElementSibling.querySelector('input').click()
+  check(!heads[0].nextElementSibling.hidden, '双击未展开')
+  heads[0].querySelector('button').click()
+  heads[1].querySelector('button').click()
+  check(heads[0].nextElementSibling.hidden && !heads[1].nextElementSibling.hidden, '箭头展开错误')
+  heads[1].nextElementSibling.querySelector('input').click()
+  $('batch-apply').click()
+  check(picks === 2 && state.exclusions.dirs.join('|') === 'D:/abc/A|D:/bcd/A', '跨目录同名勾选丢失')
+  newRound()
   window.folio.invoke = originalInvoke
   $('global-search').value = '演出'
   $('global-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))

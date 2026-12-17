@@ -492,6 +492,9 @@
       .name-rule input::before { content:""; display:block; width:15px; height:15px; border-radius:50%; background:white; }
       .name-rule input:checked { background:var(--accent); }
       .name-rule input:checked::before { transform:translateX(15px); }
+      .exclude-root { display:flex; align-items:center; gap:6px; background:var(--surface-2); border-radius:8px; padding:6px; }
+      .exclude-root > span { flex:1; overflow-wrap:anywhere; user-select:none; cursor:pointer; }
+      .exclude-root + div { padding-left:26px; }
       #batch-options { max-height:48vh; overflow:auto; margin:10px 0; }
       #batch-options label { display:flex; gap:10px; padding:8px; cursor:pointer; overflow-wrap:anywhere; }
       #batch-options label:hover, .name-check-row:hover { background:var(--accent-weak); }
@@ -599,12 +602,11 @@
             <div class="card" id="auth-card">
               <div class="card-head">
                 <h2><span class="step-chip">STEP 1</span> 选择范围与隐私</h2>
-                <span class="hint">目录只能经系统选择器授权（FR-01）</span>
               </div>
 
               <div class="row">
                 <button id="pick-dir" class="btn btn-primary" type="button">选择目录…</button>
-                <span class="hint">支持多目录；扫描与预览阶段不写物理层（BR-01）</span>
+                <span class="hint">可选择多个目录，扫描和预览不会改动原文件。</span>
               </div>
               <span id="status" class="hint" role="status"></span>
               <ul class="chip-list" id="dir-list"></ul>
@@ -620,10 +622,9 @@
               </div>
 
               <div style="margin-top: 18px">
-                <div class="hint">排除项（任务级；长期名单在“规则”页）</div>
+                <div class="hint">本次排除项（长期排除请前往“规则”页）</div>
                 <div class="row" style="margin-top: 8px">
                   <button id="pick-exclude-dir" class="btn" type="button">添加排除目录…</button>
-                  <button id="pick-exclude-dirs" class="btn" type="button">批量添加…</button>
                   <input id="exclude-keyword" placeholder="关键词，例如：草稿" />
                   <button id="add-keyword" class="btn btn-sm" type="button">添加关键词</button>
                   <input id="exclude-ext" placeholder="后缀，例如：.tmp" />
@@ -746,7 +747,7 @@
               <div id="result-conflicts" hidden>
                 <div class="card-head" style="margin: 18px 0 4px">
                   <h2>同名冲突（未处理）</h2>
-                  <span class="hint">默认跳过；保留两份按 BR-21 生成新文件名</span>
+                  <span class="hint">默认跳过。选择保留两份时会自动改名。</span>
                 </div>
                 <div id="result-conflict-list"></div>
               </div>
@@ -755,7 +756,7 @@
                 <button id="retry-failed" class="btn btn-sm" type="button" hidden>重试失败项</button>
                 <button id="revert-all" class="btn btn-danger" type="button" disabled>撤销当前批次</button>
                 <button id="revert-recoverable" class="btn" type="button" disabled>仅撤销本批可恢复项</button>
-                <span class="hint">撤销前会确认范围；被修改或被占用的项标「不可恢复」，绝不覆盖（BR-09）</span>
+                <span class="hint">撤销前会确认范围；被修改或被占用的项标「不可恢复」，绝不覆盖</span>
               </div>
               <div id="revert-summary" class="hint" style="margin-top: 12px"></div>
               <details id="revert-details" hidden><summary>查看撤销明细</summary><div id="revert-items"></div></details>
@@ -779,7 +780,7 @@
                 <div class="row" style="margin-top: 10px">
                   <button id="add-index-root" class="btn btn-sm" type="button">选择目录并建立索引…</button>
                   <button id="refresh-index" class="btn btn-sm" type="button">刷新索引状态</button>
-                  <span class="hint">未建立索引的目录不可检索（FR-13）</span>
+                  <span class="hint">未建立索引的目录不可检索</span>
                 </div>
                 <div id="index-list"></div>
               </div>
@@ -797,7 +798,7 @@
             <div class="card">
               <div class="card-head">
                 <h2>记录与恢复</h2>
-                <span class="hint">FR-15 · 任务历史、变更清单与就地撤销</span>
+                <span class="hint">任务历史、变更清单与就地撤销</span>
               </div>
               <div class="toolbar">
                 <div class="view-tabs" id="record-tabs">
@@ -845,10 +846,10 @@
             <div class="card">
               <div class="card-head">
                 <h2>规则与偏好</h2>
-                <span class="hint">FR-17 · BR-20 ~ BR-27 · 跨任务生效</span>
+                <span class="hint">保存后适用于后续整理</span>
               </div>
               <div class="form-grid">
-                <label><span>撤销窗口（小时，1–168）</span>
+                <label><span>可撤销时长（小时，1–168）</span>
                   <input id="set-undoWindowHours" type="number" min="1" max="168" />
                 </label>
                 <label><span>单批上限（100–10000）</span>
@@ -871,7 +872,7 @@
               </div>
               <div class="card-head" style="margin: 20px 0 4px">
                 <h2>长期排除名单</h2>
-                <span class="hint">FR-03 · 跨任务生效；禁用项不参与扫描与目标校验</span>
+                <span class="hint">每次整理都会跳过已启用的排除项。</span>
               </div>
               <div class="row">
                 <select id="exclusion-rule-type">
@@ -904,7 +905,7 @@
                     <option value="local">本地模型（Ollama / LM Studio，本机）</option>
                   </select>
                 </label>
-                <label><span>Base URL</span>
+                <label><span>本机服务地址</span>
                   <input id="set-modelBaseUrl" type="text" placeholder="http://127.0.0.1:11434/v1" />
                 </label>
                 <label><span>模型名</span>
@@ -912,17 +913,11 @@
                 </label>
                 <label><span>增量提示</span>
                   <select id="set-incrementalNotify">
-                    <option value="toast">托盘气泡（未接入）</option>
-                    <option value="queueOnly">静默入队（未接入）</option>
+                    <option value="toast">托盘气泡（暂不可用）</option>
+                    <option value="queueOnly">静默入队（暂不可用）</option>
                     <option value="off">关闭</option>
                   </select>
                 </label>
-              </div>
-              <div class="row" style="margin-top: 12px">
-                <input id="set-modelKeyInput" type="password" placeholder="API Key（本地模型可留空；保存后只显示掩码）" style="flex: 1; min-width: 260px" />
-                <button id="save-model-key" class="btn btn-sm" type="button">保存 Key</button>
-                <button id="clear-model-key" class="btn btn-sm" type="button">清除 Key</button>
-                <span id="model-key-state" class="hint">未配置 Key</span>
               </div>
               <div class="row" style="margin-top: 12px">
                 <button id="save-model-config" class="btn btn-primary" type="button">保存模型配置</button>
@@ -932,7 +927,7 @@
                 <span id="model-status" class="hint"></span>
               </div>
               <div class="note">
-                当前暂停云端模型。请选择已下载到本机的模型；文件名、相对路径、类型和最多 400 字正文片段仅发给本机端点。
+                本地模型只在这台电脑上分析文件名、相对路径、文件类型和正文片段。
                 PDF 可在本机提取文字层或抽页识别。解析或模型失败时，依据已有信息生成建议，证据不足的文件可在预览中改目标。
               </div>
               <div class="row" style="margin-top: 18px">
@@ -1012,11 +1007,13 @@
     </div>
 
     <dialog id="batch-exclusions" aria-labelledby="batch-title">
-      <h2 id="batch-title">批量添加排除目录</h2>
+      <h2 id="batch-title">添加排除目录</h2>
       <p id="batch-parent" class="hint"></p>
       <label><input type="checkbox" id="batch-all"> 全选可添加的子目录</label>
       <div id="batch-options"></div>
+      <div id="batch-feedback" class="hint" role="status"></div>
       <footer>
+        <button class="btn" id="batch-deeper" style="margin-right:auto">选择更深层目录…</button>
         <button class="btn" data-close>取消</button>
         <button class="btn btn-primary" id="batch-apply">添加所选</button>
       </footer>

@@ -279,7 +279,7 @@ paths:
                 listChildren:
                   type: boolean
                   default: false
-                  description: 仅在选中一个目录时返回其直接子目录，用于批量排除
+                  description: 返回各选中目录的直接子目录，供本次整理勾选排除项
       responses:
         '200':
           description: 选择结果（取消时 canceled=true）
@@ -2500,7 +2500,7 @@ components:
             type: string
         children:
           type: array
-          description: 批量排除候选目录的绝对路径，不含符号链接及目录联接
+          description: 按所选目录顺序汇总的直接子目录绝对路径，不含符号链接及目录联接
           items:
             type: string
 
