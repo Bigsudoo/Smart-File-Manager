@@ -481,10 +481,13 @@
       .compare-text tr:nth-child(odd) { background:var(--surface-2); }
       #collision-tools { position:sticky; top:134px; z-index:3; background:var(--surface); padding:12px 0; border-bottom:1px solid var(--border); }
       .name-check-row { display:grid; grid-template-columns:20px minmax(0,1fr) 70px; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--border); }
-      .name-check-row.with-policy { grid-template-columns:20px minmax(0,1fr) minmax(260px,33%); }
+      .name-check-row.with-policy { grid-template-columns:20px minmax(0,1fr) minmax(390px,35%); }
       .name-check-row .row { gap:6px; justify-content:flex-end; }
       .name-check-row select { max-width:100%; font-size:12px; padding:5px; }
-      .name-check-row input[type=text] { min-width:100px; flex:1; }
+      .with-policy .btn, .with-policy select, #collision-policy { min-height:34px; font-weight:600; font-size:13px; }
+      .with-policy select, #collision-policy { border-color:var(--accent); color:var(--accent-strong); background-color:var(--accent-weak); }
+      .with-policy .rename-group { border-color:var(--accent); color:var(--accent-strong); }
+      .with-policy .hint { flex-basis:100%; text-align:right; }
       .name-check-row .hint { overflow-wrap:anywhere; }
       .related-file label { display:grid; grid-template-columns:20px minmax(0,1fr); grid-column:1/3; gap:8px; align-items:center; cursor:pointer; }
       .name-group > .row { padding:12px 10px 6px; font-size:13px; overflow-wrap:anywhere; }
@@ -608,7 +611,6 @@
                   <option value="">批量选择策略</option>
                   <option value="keepBoth">保留两份并改名</option>
                   <option value="skipFile">跳过，留在原处</option>
-                  <option value="later">稍后决定</option>
                 </select>
                 <button class="btn btn-primary" id="apply-conflicts">应用勾选项</button>
                 <div id="related-tools" class="row" hidden>

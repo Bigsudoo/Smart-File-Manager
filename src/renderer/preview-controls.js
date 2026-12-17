@@ -93,12 +93,12 @@ function nameSuggestions(items) {
   return suggestions
 }
 
-function reviewNames(members, manual = false) {
+function reviewNames(members, manual = false, collision = false) {
   if (state.busy) return
   const drafts = manual ? members.map(item => {
     const name = item.targetPath.split(/[\\/]/).pop()
     const dot = name.lastIndexOf('.')
-    return { item, stem: dot > 0 ? name.slice(0, dot) : name, selected: true }
+    return { item, stem: dot > 0 ? name.slice(0, dot) : name, selected: !collision }
   }) : nameSuggestions(members ?? reviewItems())
   if (!drafts.length) return
   const taskId = state.taskId
@@ -110,6 +110,7 @@ function reviewNames(members, manual = false) {
   dialog.setAttribute('aria-label', title)
   dialog.querySelector('h2').textContent = title
   dialog.querySelector('p').textContent = '可逐项编辑勾选的文件名，扩展名固定。保存只更新预览，确认执行前不会改动文件。'
+  if (collision) dialog.querySelector('p').textContent = '按原目录区分同名文件，修改哪份就自动勾选哪份。未修改的文件保留当前预览名称。仅本次可整理的文件支持改名。'
   const host = $('name-list')
   const scope = $('name-scope')
   const apply = $('name-apply')
@@ -216,6 +217,20 @@ function reviewNames(members, manual = false) {
       host.querySelectorAll('input[type=text]')[list.indexOf(invalid) % size].focus()
       status.textContent = '请填写有效的文件名，不能包含路径或非法字符。'
       return
+    }
+    if (collision) {
+      const targets = new Set()
+      for (const { item, stem, selected } of list) {
+        const path = item.targetPath
+        const leaf = path.split(/[\\/]/).pop()
+        const ext = leaf.lastIndexOf('.') > 0 ? leaf.slice(leaf.lastIndexOf('.')) : ''
+        const target = previewPathKey((selected ? path.slice(0, -leaf.length) + stem.trim() + ext : path).replaceAll('\\', '/'))
+        if (targets.has(target)) {
+          status.textContent = '同一目录仍有重名，请为文件填写不同的名称。'
+          return
+        }
+        targets.add(target)
+      }
     }
     saving = state.busy = true
     updatePreviewToolbar()
@@ -416,7 +431,7 @@ function renderCollisions(rows) {
     for (const { labels, members } of related) {
       const card = el('div', 'name-group')
       const first = members[0]
-      const compare = el('button', 'btn btn-sm', '对比预览')
+      const compare = el('button', 'btn btn-sm btn-primary', '对比预览')
       compare.onclick = () => compareConflict({ fromPath:first.fromPath, proposalId:first.id, incoming:first }, [], members)
       const head = el('div', 'row')
       head.append(el('strong', '', labels.join(' → ')), compare)
@@ -444,8 +459,8 @@ function renderCollisions(rows) {
   }
   for (const row of rows) {
     const draft = collisionDrafts.get(row.id) || {
-      checked:true, custom:false, stem:row.targetPath.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''),
-      strategy:row.resolved || state.conflictPolicy === 'rename' ? 'keepBoth' : state.conflictPolicy === 'skip' ? 'skipFile' : '',
+      checked:true,
+      strategy:row.resolved || state.conflictPolicy === 'rename' ? 'keepBoth' : 'skipFile',
     }
     collisionDrafts.set(row.id, draft)
     const card = el('div', 'name-check-row with-policy')
@@ -454,40 +469,30 @@ function renderCollisions(rows) {
     check.setAttribute('aria-label','选择 ' + row.fromPath)
     check.checked = draft.checked
     check.onchange = () => { draft.checked = check.checked; update() }
-    const compare = el('button','btn btn-sm','对比预览')
+    const compare = el('button','btn btn-sm btn-primary','对比预览')
     compare.onclick = () => compareConflict(row, rows)
     const route = movementLine(row.fromPath, row.originalTargetPath || row.targetPath, state.previewScopeRoots)
     const controls = el('div','row')
     const select = el('select')
     select.setAttribute('aria-label',row.fileName + ' 的处理方式')
-    select.add(new Option('稍后决定',''))
     select.add(new Option('跳过，留在原处','skipFile'))
     select.add(new Option('保留两份并改名','keepBoth'))
     select.value = draft.strategy
-    const edit = el('button','btn btn-sm')
-    const input = el('input')
-    input.type = 'text'
-    input.value = draft.stem
-    input.setAttribute('aria-label',row.fileName + ' 的新名称')
-    input.oninput = () => { draft.stem = input.value }
-    const suffix = el('span','hint',row.fileName.match(/\.[^.]+$/)?.[0] || '')
-    const hint = el('span','hint',row.resolved ? '建议名 ' + row.targetPath.split(/[\\/]/).pop() : '按规则自动编号')
+    const edit = el('button','btn btn-sm rename-group','自定义重命名')
+    const hint = el('span','hint',row.resolved ? '建议名 ' + row.targetPath.split(/[\\/]/).pop() : '默认保留一份原名，其余自动编号')
     function refresh() {
       draft.strategy = select.value
-      edit.hidden = draft.strategy !== 'keepBoth'
-      edit.textContent = draft.custom ? '恢复自动编号' : '自定义重命名'
-      input.hidden = suffix.hidden = edit.hidden || !draft.custom
-      hint.hidden = edit.hidden || draft.custom
+      edit.hidden = hint.hidden = draft.strategy !== 'keepBoth'
     }
     edit.onclick = () => {
-      draft.custom = !draft.custom
-      refresh()
-      if (draft.custom) { input.focus(); input.select() }
+      const members = conflictPeers(row, rows).map(peer => peer.item)
+        .filter(item => item && !item.attempted && item.status !== 'excluded')
+      reviewNames(members, true, true)
     }
     select.onchange = () => { refresh(); update() }
-    controls.append(compare,select,edit,hint,input,suffix)
+    controls.append(compare,select,edit,hint)
     card.append(check,route,controls)
-    choices.push({row,draft,check,select,refresh,input})
+    choices.push({row,draft,check,select,refresh})
     refresh()
     host.append(card)
   }
@@ -501,8 +506,8 @@ function renderCollisions(rows) {
   }
   policy.onchange = () => {
     for (const c of choices) if (c.draft.checked) {
-      c.select.value = policy.value === 'later' ? '' : policy.value
-      if (policy.value === 'keepBoth') c.draft.custom = false
+      if (!policy.value) return
+      c.select.value = policy.value
       c.refresh()
     }
     policy.value = ''
@@ -513,15 +518,6 @@ function renderCollisions(rows) {
   apply.onclick = async () => {
     if (state.busy) return
     const selected = choices.filter(c => c.draft.checked && c.draft.strategy)
-    for (const {draft,input,row} of selected) {
-      if (draft.strategy !== 'keepBoth' || !draft.custom) continue
-      const original = (row.originalTargetPath || row.targetPath).split(/[\\/]/).pop().replace(/\.[^.]+$/, '')
-      if (!draft.stem.trim() || draft.stem.trim().toLowerCase() === original.toLowerCase()) {
-        status.textContent = '请输入不同于冲突名称的新文件名。'
-        input.focus()
-        return
-      }
-    }
     const taskId = state.taskId
     const page = host.closest('.page')
     state.busy = true
@@ -531,9 +527,8 @@ function renderCollisions(rows) {
       let done = 0
       for (const { row,draft } of selected) {
         status.textContent = '正在应用 ' + (++done) + ' / ' + selected.length
-        const custom = draft.strategy === 'keepBoth' && draft.custom
-        if (custom || (row.resolved && draft.strategy === 'skipFile')) {
-          const operation = custom ? {op:'renameFile',fileStem:draft.stem.trim()} : {op:'exclude'}
+        if (row.resolved && draft.strategy === 'skipFile') {
+          const operation = {op:'exclude'}
           const result = await invoke('PATCH /v1/tasks/' + taskId + '/proposals',
             {operations:[{...operation,proposalIds:[row.proposalId]}]})
           if (result.rejected?.length) throw new Error(result.rejected[0].message)

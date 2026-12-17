@@ -232,6 +232,16 @@ async function exercise() {
     $('review-conflicts').textContent.includes('可选核对 1 组'), '未同时展示本目录的两类数量')
   $('review-conflicts').click()
   check($('conflict-list').children.length === 2 && !$('related-tab').disabled, '冲突行未隔离')
+  const policySelect = $('conflict-list').querySelector('select')
+  check(policySelect.value === 'skipFile' && policySelect.options.length === 2 &&
+    $('collision-policy').options.length === 3, '旧询问策略未回到安全的跳过选项')
+  policySelect.value = 'keepBoth'
+  policySelect.onchange()
+  $('conflict-list').querySelector('.rename-group').click()
+  check($('name-list').querySelectorAll('input[type=text]').length === 3, '同组改名遗漏保留原名的文件')
+  const cancelNames = new Promise(resolve => $('name-dialog').addEventListener('close', resolve, { once:true }))
+  $('name-dialog').close()
+  await cancelNames
   const compareHost = $('compare-files')
   const actionOn = (side, title) => [...compareHost.children[side].querySelectorAll('button')].find(b => b.textContent === title)
   const choose = (side, n) => {
@@ -273,6 +283,19 @@ async function exercise() {
     '仅查看的目标文件不能被修改')
   $('compare-dialog').close()
   showPage('organize')
+  const original = make(roots[1], 'original', '记录.txt', '归档')
+  const numbered = { ...make(roots[1], 'numbered', '记录.txt', '归档'), targetPath:roots[1] + '/归档/记录_1.txt', status:'pending' }
+  state.proposals = [original, numbered]
+  state.conflicts = [{ ...numbered, id:'auto', proposalId:numbered.id, originalTargetPath:original.targetPath, resolved:true, strategy:'keepBoth' }]
+  renderCollisions(pendingCollisions())
+  $('conflict-list').querySelector('.rename-group').click()
+  const stems = [...$('name-list').querySelectorAll('input[type=text]')]
+  check(stems.length === 2 && stems[0].value === '记录_1' && stems[1].value === '记录', '自动编号后缺少独立改名入口')
+  stems.forEach((input,i) => { input.value = '记录' + i; input.oninput() })
+  const savedPair = new Promise(resolve => $('name-dialog').addEventListener('close', resolve, { once:true }))
+  await $('name-apply').onclick()
+  await savedPair
+  check(patches.at(-1).map(op => op.proposalIds[0] + op.fileStem).join() === 'numbered记录0,original记录1', '两份文件改名未独立提交')
   state.sourceRoot = null
   state.conflicts = []
   state.sourceRoot = roots[0]
