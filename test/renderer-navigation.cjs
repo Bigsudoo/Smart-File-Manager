@@ -108,8 +108,9 @@ async function exercise() {
   const patches = []
   window.folio.invoke = async (action, body) => {
     if (action.startsWith('PATCH')) patches.push(body.operations)
-    return { status: 200, body: { applied: 2, items: action.endsWith('/proposals') ? state.proposals : [],
-      rangeRoots: [{ path: 'D:/示例' }], status: 'ready' } }
+    return { status: 200, body: { applied: 2, items: action.endsWith('/proposals') ? state.proposals :
+      action.endsWith('/conflicts') ? state.conflicts : [],
+      rangeRoots: (state.previewScopeRoots.length ? state.previewScopeRoots : ['D:/示例']).map(path => ({ path })), status: 'ready' } }
   }
   $('related-all').click()
   const moving = $('related-move').onclick()
@@ -141,7 +142,7 @@ async function exercise() {
   renderReviews()
   check(!state.relatedNames.length && !$('review-conflicts').hidden && !$('stepbar').hidden, '冲突重复或自动跳转')
   $('review-conflicts').click()
-  check($('conflict-list').querySelector('.movement-target') && $('collision-switch').hidden, '同名冲突未使用整理列表')
+  check($('conflict-list').querySelector('.movement-target') && $('related-tab').disabled, '同名冲突未使用整理列表')
   $('collision-back').click()
   state.conflicts = []
   check(rows[0].querySelector('.movement-source').textContent === '根目录', '未省略共同目录')
@@ -176,6 +177,66 @@ async function exercise() {
   check(drawer.innerText.includes('实验报告') && !drawer.textContent.includes('文件名指向「未归类」'), '冲突解释不准确')
   check(drawer.querySelectorAll('blockquote').length === 1 && drawer.querySelector('blockquote').textContent === '实验过程', '未校验原文')
   $('drawer-close').click()
+  // 同一任务的两个来源分别有 1、2 项冲突，同名组只在第二个来源核对。
+  const roots = ['D:/甲', 'D:/乙']
+  const make = (root, id, name, dir) => ({ ...conflict, id, fileName:name,
+    fromPath: root + '/' + id + '/' + name, targetPath:root + '/' + dir + '/' + name })
+  const group = ['c','d','e'].map(id => make(roots[1], id, '文档.txt', '共同'))
+  const optional = ['f','g','h'].map(id => make(roots[1], id, '另一个.txt', id))
+  const primary = make(roots[0], 'x', '文档.txt', '共同')
+  state.proposals = [primary, ...group, ...optional, make(roots[0], 'y', '另一个.txt', 'y')]
+  state.conflicts = [primary, group[1], group[2]].map(item => ({
+    ...item, id:'conflict-' + item.id, proposalId:item.id, resolved:false, incoming:item,
+  }))
+  state.previewScopeRoots = roots
+  state.sourceRoot = roots[0]
+  renderPreview()
+  check(pendingCollisions().length === 1 && !state.relatedNames.length, '第一个来源混入其他目录')
+  $('source-tabs').children[1].click()
+  check($('review-conflicts').textContent.includes('冲突 2 项') &&
+    $('review-conflicts').textContent.includes('可选核对 1 组'), '未同时展示本目录的两类数量')
+  $('review-conflicts').click()
+  check($('conflict-list').children.length === 2 && !$('related-tab').disabled, '冲突行未隔离')
+  const compareHost = $('compare-files')
+  const actionOn = (side, title) => [...compareHost.children[side].querySelectorAll('button')].find(b => b.textContent === title)
+  const choose = (side, n) => {
+    const picker = compareHost.children[side].querySelector('select')
+    check(picker.options.length === 3 && !picker.options[n].disabled, '对比候选数量或禁用状态错误')
+    picker.selectedIndex = n
+    picker.onchange()
+  }
+  $('conflict-list').querySelector('button').click()
+  choose(0, 2)
+  choose(1, 0)
+  check(compareHost.children[0].textContent.includes(group[2].fromPath) &&
+    compareHost.children[1].textContent.includes(group[1].fromPath), '无法独立切换左右文件')
+  check(compareHost.children[1].querySelector('select').options[2].disabled, '左右重复选择')
+  actionOn(0, '重命名').click()
+  check($('name-list').textContent.includes(group[2].fromPath), '重命名未使用切换后的文件')
+  const changed = $('name-list').querySelector('input[type=text]')
+  changed.value = '已改名'
+  changed.oninput()
+  const saved = new Promise(resolve => $('name-dialog').addEventListener('close', resolve, { once:true }))
+  await $('name-apply').onclick()
+  await saved
+  check(patches.at(-1)[0].proposalIds.join() === 'e' && patches.at(-1)[0].fileStem === '已改名' &&
+    !$('compare-dialog').open, '对比改名提交了错误的文件')
+  $('related-tab').click()
+  $('related-names').querySelector('button').click()
+  choose(1, 2)
+  const moveOne = actionOn(1, '改目录').onclick()
+  $('retarget-path').value = 'D:/乙/新目录'
+  $('retarget-form').requestSubmit()
+  await moveOne
+  check(patches.at(-1)[0].proposalIds.join() === 'h', '对比改目录越过当前文件')
+  const existing = { ...state.conflicts[1], targetPath:'D:/乙/已有/文档.txt', existing:{size:24, modifiedAt:'2026-01-01'} }
+  compareConflict(existing, [existing])
+  check(actionOn(1, '重命名').disabled && actionOn(1, '改目录').disabled && !actionOn(0, '重命名').disabled,
+    '仅查看的目标文件不能被修改')
+  $('compare-dialog').close()
+  showPage('organize')
+  state.sourceRoot = null
+  state.conflicts = []
   state.proposals = []
   state.counts = null
   state.dirs = ['D:/示例']

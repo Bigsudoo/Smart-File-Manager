@@ -582,7 +582,7 @@ function updatePreviewToolbar() {
     blocked = '旧任务缺少文件校验信息。请返回「授权」，核对目录与排除项后重新扫描。'
   }
   else if (multi && !ready.length) blocked = '请在任一目录中确认或排除所有文件，并处理该目录的冲突。'
-  else if (!multi && unresolved > 0) blocked = `还有 ${unresolved} 条同名冲突。点击上方「冲突」，选择跳过或保留两份。`
+  else if (!multi && unresolved > 0) blocked = `还有 ${unresolved} 条同名冲突。点击「同名检查」，选择改名、改目录或跳过。`
   else if (confirmed === 0) blocked = '请勾选要整理的文件，再点击「确认所选」。'
   note.textContent = blocked
   note.hidden = blocked === ''
@@ -1117,7 +1117,7 @@ function renderPreview() {
   if (!state.visibleItems.length) rows.append(el('div', 'empty', '当前列表没有文件。'))
   host.append(rows)
   if (terms.length) $('preview-summary').append(' · 本目录匹配 ' + state.visibleItems.length + ' 个文件')
-  renderReviews()
+  renderReviews(scoped)
   updatePreviewToolbar()
 }
 
@@ -2588,7 +2588,10 @@ for (const button of document.querySelectorAll('[data-close]')) {
 document.body.append($('name-dialog'))
 $('name-dialog').addEventListener('close', () => {
   if (!$('conflict-list').closest('.page').hidden) {
-    if ($('name-dialog').returnValue === 'updated') refreshRelatedReview()
+    if ($('name-dialog').returnValue === 'updated') {
+      if ($('compare-dialog').open) $('compare-dialog').close()
+      refreshRelatedReview()
+    }
   }
 })
 $('refresh-preview').addEventListener('click', () => {

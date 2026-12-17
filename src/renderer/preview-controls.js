@@ -99,7 +99,7 @@ function reviewNames(members, manual = false) {
     const name = item.targetPath.split(/[\\/]/).pop()
     const dot = name.lastIndexOf('.')
     return { item, stem: dot > 0 ? name.slice(0, dot) : name, selected: true }
-  }) : nameSuggestions(state.proposals)
+  }) : nameSuggestions(members ?? reviewItems())
   if (!drafts.length) return
   const taskId = state.taskId
   const visible = new Set((members ?? state.visibleItems).map((item) => item.id))
@@ -119,13 +119,13 @@ function reviewNames(members, manual = false) {
   let saving = false
   let list = local.length ? local : drafts
   scope.replaceChildren(new Option('当前列表（' + local.length + '）', 'local'),
-    new Option('本次任务所有目录（' + drafts.length + '）', 'task'))
+    new Option('当前来源目录（' + drafts.length + '）', 'task'))
   scope.value = local.length ? 'local' : 'task'
   scope.hidden = local.length === drafts.length
   scope.options[0].disabled = !local.length
   function update() {
     const count = list.filter((draft) => draft.selected).length
-    status.textContent = (list === local ? '当前列表' : '整个任务') + '已选 ' + count + ' / ' + list.length + ' 项，仅更新预览'
+    status.textContent = (list === local ? '当前列表' : '当前来源目录') + '已选 ' + count + ' / ' + list.length + ' 项，仅更新预览'
     apply.textContent = (manual ? '保存所选（' : '采纳所选（') + count + '）'
     apply.disabled = !count
     $('name-prev').disabled = !page
@@ -239,10 +239,16 @@ function reviewNames(members, manual = false) {
 }
 
 // 自动避让的目标仍只是建议。用户可以接受该名称或跳过，不覆盖已有文件。
-function pendingCollisions() {
+function reviewItems() {
+  if (state.previewScopeRoots.length < 2) return state.proposals
+  return sourceBuckets(state.proposals).get(state.sourceRoot) ?? []
+}
+
+function pendingCollisions(items = reviewItems()) {
   if (!state.conflicts.length) return []
-  const proposals = new Map(state.proposals.map((item) => [item.id, item]))
+  const proposals = new Map(items.map((item) => [item.id, item]))
   return state.conflicts.filter((row) => {
+    if (!proposals.has(row.proposalId)) return false
     if (!row.resolved) return true
     const item = proposals.get(row.proposalId)
     return row.strategy === 'keepBoth' && item?.status === 'pending' &&
@@ -250,16 +256,16 @@ function pendingCollisions() {
   })
 }
 
-function renderReviews() {
-  const collisions = pendingCollisions()
-  const names = nameSuggestions(state.proposals)
+function renderReviews(items = reviewItems()) {
+  const collisions = pendingCollisions(items)
+  const names = nameSuggestions(items)
   const conflictIds = new Set(state.conflicts.map(row => row.proposalId))
-  state.relatedNames = relatedNames(state.proposals.filter(item => !conflictIds.has(item.id)), names)
+  state.relatedNames = relatedNames(items.filter(item => !conflictIds.has(item.id)), names)
   const review = $('review-conflicts')
   review.hidden = state.taskStatus !== 'ready' || (!collisions.length && !state.relatedNames.length)
   review.classList.toggle('btn-danger', collisions.length > 0)
-  review.textContent = collisions.length ? `处理同名文件（${collisions.length} 项冲突）`
-    : `处理同名文件（${state.relatedNames.length} 组）`
+  const optional = state.relatedNames.length
+  review.textContent = '同名检查 · 目标冲突 ' + collisions.length + ' 项 · 可选核对 ' + optional + ' 组'
   $('review-names').hidden = !names.length || state.taskStatus !== 'ready'
   $('review-names').textContent = '批量采纳改名（' + names.length + '）'
   $('review-tools').hidden = $('review-names').hidden && review.hidden
@@ -319,12 +325,14 @@ function relatedEditor() {
 async function moveReviewedItems(items) {
   if (!items.length || state.busy) return
   const operation = await askTargetDirectory(items, targetDirectory(items[0].targetPath))
-  if (!operation || state.busy) return
+  if (!operation || state.busy) return false
   const page = $('collision-tools').closest('.page')
   state.busy = page.inert = $('nav').inert = true
   try {
     const result = await patchProposals([operation])
     if (result) refreshRelatedReview()
+    else $('collision-status').textContent = $('status').textContent
+    return true
   } finally {
     state.busy = page.inert = $('nav').inert = false
     updatePreviewToolbar()
@@ -334,7 +342,10 @@ async function moveReviewedItems(items) {
 function refreshRelatedReview() {
   if ($('review-conflicts').hidden) showPage('organize')
   else {
-    renderCollisions(pendingCollisions())
+    const optional = !$('related-tools').hidden
+    const rows = pendingCollisions()
+    if (!optional && !rows.length) showPage('organize')
+    else renderCollisions(optional && state.relatedNames.length ? [] : rows)
     $('collision-status').textContent = $('status').textContent
   }
 }
@@ -350,12 +361,18 @@ function renderCollisions(rows) {
   const back = $('collision-back')
   status.textContent = policy.value = ''
   const pending = pendingCollisions()
-  const toggle = $('collision-switch')
-  toggle.hidden = !pending.length || !state.relatedNames.length
-  toggle.textContent = rows.length ? `其他同名（${state.relatedNames.length} 组）` : `目标冲突（${pending.length} 项）`
-  toggle.onclick = () => renderCollisions(rows.length ? [] : pendingCollisions())
-  $('collision-title').textContent = rows.length ? `目标冲突 · ${rows.length} 项` : `其他同名 · ${state.relatedNames.length} 组`
-  $('page-sub').textContent = rows.length ? '核对同一目标位置的文件，选择保留两份或跳过。' : '原名或建议名相同，分属不同目录时可以保留同名。'
+  const conflictsTab = $('collision-tab')
+  const optionalTab = $('related-tab')
+  conflictsTab.textContent = '目标冲突（' + pending.length + ' 项）'
+  optionalTab.textContent = '其他同名 · 可选核对（' + state.relatedNames.length + ' 组）'
+  conflictsTab.disabled = !pending.length
+  optionalTab.disabled = !state.relatedNames.length
+  conflictsTab.setAttribute('aria-pressed', String(Boolean(rows.length)))
+  optionalTab.setAttribute('aria-pressed', String(!rows.length))
+  conflictsTab.onclick = () => { if (!rows.length) renderCollisions(pendingCollisions()) }
+  optionalTab.onclick = () => { if (rows.length) renderCollisions([]) }
+  $('collision-title').textContent = state.sourceRoot || state.previewScopeRoots[0] || '同名检查'
+  $('page-sub').textContent = rows.length ? '多个文件指向同一位置。可改名、改目录或跳过。' : '原名或建议名相同，但目标位置不同。无需处理即可继续整理。'
   const header = movementHeader(false)
   header.className = 'name-check-row movement-header'
   header.children[1].remove()
@@ -366,7 +383,7 @@ function renderCollisions(rows) {
   $('related-tools').hidden = Boolean(rows.length)
   const relatedHost = $('related-names')
   relatedHost.replaceChildren()
-  const drafts = nameSuggestions(state.proposals)
+  const drafts = nameSuggestions(reviewItems())
   const stems = new Map(drafts.map(({ item, stem }) => [item.id, stem]))
   if (!rows.length) {
     const related = state.relatedNames
@@ -456,7 +473,7 @@ function renderCollisions(rows) {
   }
   move.onclick = () => {
     const ids = new Set(choices.filter(c => c.draft.checked).map(c => c.row.proposalId))
-    return moveReviewedItems(state.proposals.filter(item => ids.has(item.id)))
+    return moveReviewedItems(reviewItems().filter(item => ids.has(item.id)))
   }
   policy.onchange = () => {
     for (const c of choices) if (c.draft.checked) {

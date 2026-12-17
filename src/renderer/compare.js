@@ -36,13 +36,15 @@ async function previewPdf(content, view, tools, register) {
 }
 
 // FR-08：只按原目标分组，避免将不同目录的同名文件混在一起。
-function compareConflict(row, rows, related = []) {
+function compareConflict(row, rows, related = [], indices = [0, 1]) {
   const dialog = $('compare-dialog')
   const key = (path) => previewPathKey(path.replaceAll('\\', '/'))
   const original = row.originalTargetPath || (!row.resolved && row.targetPath)
   const peers = []
   const seen = new Set([key(row.fromPath)])
-  const proposals = new Map(state.proposals.map(item => [item.id, item]))
+  const items = reviewItems()
+  const proposals = new Map(items.map(item => [item.id, item]))
+  peers.push({ path: row.fromPath, item: proposals.get(row.proposalId), info: row.incoming })
   const add = (path, item, existing = false) => {
     if (seen.has(key(path))) return
     seen.add(key(path))
@@ -51,11 +53,11 @@ function compareConflict(row, rows, related = []) {
   for (const item of related) add(item.fromPath, item)
   if (original) {
     if (row.existing) {
-      const scanned = state.proposals.find(item => key(item.fromPath) === key(original) &&
+      const scanned = items.find(item => key(item.fromPath) === key(original) &&
         item.size === row.existing.size && Date.parse(item.modifiedAt) === Date.parse(row.existing.modifiedAt))
       add(original, scanned, true)
     }
-    for (const item of state.proposals) {
+    for (const item of items) {
       if (!item.attempted && item.status !== 'excluded' && key(item.targetPath) === key(original)) add(item.fromPath, item)
     }
     for (const other of rows) {
@@ -91,7 +93,18 @@ function compareConflict(row, rows, related = []) {
     if (info) box.append(el('div', 'hint', formatBytes(info.size) + ' · ' + new Date(info.modifiedAt).toLocaleString()))
     const view = el('div', 'compare-text', '正在读取文件…')
     const tools = el('div', 'row')
-    tools.append(open)
+    const rename = el('button', 'btn btn-sm', '重命名')
+    const move = el('button', 'btn btn-sm', '改目录')
+    const editable = item && !item.attempted && item.status !== 'excluded' && state.taskStatus === 'ready'
+    rename.disabled = move.disabled = !editable
+    rename.onclick = () => reviewNames([item], true)
+    move.onclick = async () => {
+      dialog.close()
+      const submitted = await moveReviewedItems([item])
+      if (!submitted && state.taskId === taskId && !state.busy) compareConflict(row, rows, related, indices)
+    }
+    tools.append(open, rename, move)
+    if (!editable) tools.append(el('span', 'hint', '不在当前可编辑范围，仅可查看'))
     box.append(tools, view, status)
     if (id) {
       const url = 'POST /v1/tasks/' + taskId + '/proposals/' + id + '/preview'
@@ -124,32 +137,50 @@ function compareConflict(row, rows, related = []) {
     }
     return box
   }
-  let index = 0
-  const left = panel('当前文件', row.fromPath, proposals.get(row.proposalId), row.incoming)
-  function render() {
-    const old = $('compare-files').lastElementChild
+  const host = $('compare-files')
+  function render(side) {
+    const old = host.children[side]
     cleanups.get(old)?.()
     cleanups.delete(old)
-    const peer = peers[index]
-    const right = peer ? panel(peer.existing ? '目标位置已有文件' : '同批待整理文件',
-      peer.path, peer.item, peer.existing ? row.existing : peer.item, peer.existing)
+    const peer = peers[indices[side]]
+    const box = peer ? panel(peer.existing ? '目标位置已有文件' : '本次整理文件',
+      peer.path, peer.item, peer.existing ? row.existing : peer.info ?? peer.item, peer.existing)
       : el('article', 'compare-file', '无法确认另一份文件的位置，请重新扫描后核对。')
-    if (!left.isConnected) $('compare-files').append(left, right)
-    else old.replaceWith(right)
-    $('compare-switch').hidden = peers.length < 2
-    $('compare-count').textContent = '对比文件 ' + (index + 1) + ' / ' + peers.length
-    $('compare-prev').disabled = index === 0
-    $('compare-next').disabled = index + 1 >= peers.length
+    if (peers.length > 2) {
+      const bar = el('div', 'compare-picker')
+      const picker = el('select')
+      const label = side === 0 ? '左侧文件' : '右侧文件'
+      picker.setAttribute('aria-label', label)
+      picker.title = peer.path
+      peers.forEach(({ path }, index) => {
+        const option = new Option((index + 1) + ' · ' + path, String(index))
+        option.disabled = index === indices[1 - side]
+        picker.add(option)
+      })
+      picker.selectedIndex = indices[side]
+      picker.onchange = () => {
+        const next = picker.selectedIndex
+        if (next < 0 || next === indices[1 - side]) return
+        indices[side] = next
+        const opposite = host.children[1 - side].querySelector('select')
+        for (const option of opposite.options) option.disabled = option.index === next
+        render(side)
+        host.children[side].querySelector('select').focus()
+      }
+      bar.append(el('span', 'hint', label), picker)
+      box.prepend(bar)
+    }
+    if (old) old.replaceWith(box)
+    else host.append(box)
   }
-  $('compare-prev').onclick = () => { index--; render() }
-  $('compare-next').onclick = () => { index++; render() }
   dialog.onclose = () => {
     if (dialog.open) return
     for (const cleanup of cleanups.values()) cleanup()
     cleanups.clear()
-    $('compare-files').replaceChildren()
-    $('compare-prev').onclick = $('compare-next').onclick = dialog.onclose = null
+    host.replaceChildren()
+    dialog.onclose = null
   }
-  render()
+  render(0)
+  render(1)
   dialog.showModal()
 }

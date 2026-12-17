@@ -454,6 +454,10 @@
       #guide-route .step-chip { margin-left:auto; }
       #guide-arrow { position:fixed; pointer-events:none; width:60px; height:48px; color:#ff4d00;
         filter:drop-shadow(0 2px 1px #fff) drop-shadow(0 0 5px #ffb800); }
+      #collision-title { font-size:14px; overflow-wrap:anywhere; }
+      #collision-switch [aria-pressed=true] { color:var(--accent); background:var(--accent-weak); border-color:var(--accent); }
+      .compare-picker { width:100%; display:flex; gap:8px; align-items:center; }
+      .compare-picker select { flex:1; min-width:0; width:0; }
       #compare-dialog { width:96vw; max-width:96vw; max-height:96vh; padding:16px; }
       #compare-files { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:12px; }
       .compare-file { display:flex; flex-direction:column; align-items:flex-start; gap:6px; padding:12px;
@@ -571,7 +575,10 @@
             <div class="card">
               <div class="card-head">
                 <h2 id="collision-title"></h2>
-                <button class="btn btn-sm" id="collision-switch" hidden></button>
+                <div class="row" id="collision-switch">
+                  <button class="btn btn-sm" id="collision-tab"></button>
+                  <button class="btn btn-sm" id="related-tab"></button>
+                </div>
               </div>
               <div class="row" id="collision-tools">
                 <button class="btn" id="collision-back">← 返回整理预览</button>
@@ -1021,11 +1028,6 @@
     <dialog id="compare-dialog" aria-labelledby="compare-title">
       <div class="row">
         <h2 id="compare-title">同名文件对比</h2>
-        <div class="row" id="compare-switch">
-          <button id="compare-prev" class="btn" aria-label="上一份对比文件">‹</button>
-          <span id="compare-count" aria-live="polite"></span>
-          <button id="compare-next" class="btn" aria-label="下一份对比文件">›</button>
-        </div>
         <button class="btn btn-primary" style="margin-left:auto" data-close>返回处理</button>
       </div>
       <div id="compare-files"></div>
