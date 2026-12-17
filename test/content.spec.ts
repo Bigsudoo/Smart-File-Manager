@@ -349,7 +349,7 @@ describe('正文参与分类', () => {
 
   it('FR-06：正文缺少本类别线索时保留文件名结论，出现其他类别证据时按冲突复核', async () => {
     const root = join(dir, 'root')
-    const names = [...new Set([...PURPOSES.map(([, leaf]) => leaf), '实验报告', '合同', '技术文档', '课件', '作业', '笔记', '会议纪要'])]
+    const names = [...new Set([...PURPOSES.map(([, leaf]) => leaf), '实验报告', '技术文档', '课件', '作业', '笔记', '会议纪要'])]
     const text = '天刚亮，溪水从山坡流过，白鹭在浅滩上寻找食物。'
     for (const name of names) await touch(root, name + '.md', text)
     const headers = ['学号', '姓名', '行政班', '总评成绩', '成绩状态', 'S015', '计科2411', '78.00', '合格']

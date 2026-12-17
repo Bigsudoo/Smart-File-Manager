@@ -59,7 +59,7 @@ const RULES: Rule[] = [
   { keyword: ['会议纪要', '会议记录', '碰头记录', '讨论记录'],
     subdir: '会议纪要', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'common' },
   { keyword: ['采购合同', '租赁合同', '劳动合同', '合同协议', '合同', '协议', '合约'],
-    subdir: '合同', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'mixed' },
+    subdir: '合同协议', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'mixed' },
   { keyword: ['增值税发票', '电子发票', '报销凭证', '票据报销', '票据', '发票', '收据', '报销单'],
     subdir: '票据', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'mixed' },
   { keyword: '技术文档', subdir: '技术文档', documentOnly: true, fileNameOnly: true, source: 'corpus' },

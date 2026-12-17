@@ -272,12 +272,12 @@ describe('扫描复用已确认叶子', () => {
   })
 
   it('仅本地规则也能复用符合条件的历史叶子', async () => {
-    const service = memoryService(() => '文书档案', () => '合同')
+    const service = memoryService(() => '文书档案', () => '合同协议')
     await seedHistory(service)
     await seedHistory(service, undefined, '补充')
     service.patchModelConfig({ mode: 'rules' })
     const proposal = await scanFollowup(service, scanRoot, '采购合同.txt')
-    assert.equal(proposal.targetPath, join(scanRoot, '文书档案', '合同', proposal.fileName))
+    assert.equal(proposal.targetPath, join(scanRoot, '文书档案', '合同协议', proposal.fileName))
     assert.equal(proposal.confidenceTier, 'low')
     assert.match(proposal.reason, /沿用本目录历史大类/)
   })
@@ -418,7 +418,7 @@ describe('按历史和同批次补齐具体大类', () => {
   const otherTopic = '其他资料'
   const body = '双方约定了本次交付日期与核对办法。'
 
-  function contracts(topicFor: (subdir: string) => string, leafFor = (_name: string) => '合同'): TaskService {
+  function contracts(topicFor: (subdir: string) => string, leafFor = (_name: string) => '合同协议'): TaskService {
     return createService(async (categories) => categories.map(({ subdir }, index) => ({
       categoryIndex: index + 1, topic: topicFor(subdir), subdir,
     })), [], leafFor)
@@ -455,8 +455,8 @@ describe('按历史和同批次补齐具体大类', () => {
     await executeHistory(service, 4)
     topic = otherTopic
     const { task, proposal } = await scanNew(service)
-    assert.equal(dominantTopicFor(db, task.id, scanRoot, '合同'), documentTopic)
-    assert.equal(proposal.targetPath, join(scanRoot, documentTopic, '合同', proposal.fileName))
+    assert.equal(dominantTopicFor(db, task.id, scanRoot, '合同协议'), documentTopic)
+    assert.equal(proposal.targetPath, join(scanRoot, documentTopic, '合同协议', proposal.fileName))
     assert.equal(proposal.confidenceTier, 'medium')
     assert.match(proposal.reason, /沿用本目录历史大类/)
   })
@@ -467,22 +467,22 @@ describe('按历史和同批次补齐具体大类', () => {
     await executeHistory(service, 2)
     topic = otherTopic
     const { task, proposal } = await scanNew(service)
-    assert.equal(dominantTopicFor(db, task.id, scanRoot, '合同'), undefined)
-    assert.equal(proposal.targetPath, join(scanRoot, documentTopic, '合同', proposal.fileName))
+    assert.equal(dominantTopicFor(db, task.id, scanRoot, '合同协议'), undefined)
+    assert.equal(proposal.targetPath, join(scanRoot, documentTopic, '合同协议', proposal.fileName))
     assert.doesNotMatch(proposal.reason, /沿用本目录历史大类/)
   })
 
   it('同根历史九成的合同大类优先于映射和模型', async () => {
     let groupingCalls = 0
-    const service = createService(async () => { groupingCalls += 1; return [] }, [], () => '合同')
+    const service = createService(async () => { groupingCalls += 1; return [] }, [], () => '合同协议')
     const { task, execution } = await executeHistory(service, 10)
     // 模拟升级前已执行的归档记录，九份在不同于默认映射的大类下。
     const update = db.prepare('UPDATE execution_items SET to_path = ? WHERE task_id = ? AND to_path = ?')
     for (const { toPath } of execution.items.slice(0, 9)) {
-      update.run(join(scanRoot, '申请与证明', '合同', basename(toPath)), task.id, toPath)
+      update.run(join(scanRoot, '申请与证明', '合同协议', basename(toPath)), task.id, toPath)
     }
     const { proposal } = await scanNew(service)
-    assert.equal(proposal.targetPath, join(scanRoot, '申请与证明', '合同', proposal.fileName))
+    assert.equal(proposal.targetPath, join(scanRoot, '申请与证明', '合同协议', proposal.fileName))
     assert.match(proposal.reason, /沿用本目录历史大类/)
     assert.equal(groupingCalls, 0)
   })
@@ -494,12 +494,12 @@ describe('按历史和同批次补齐具体大类', () => {
     for (let index = 0; index < 7; index += 1) await touch(scanRoot, `同类样本-${index}.txt`, body)
     const { task, items } = await scan(service)
     assert.equal(items.length, 8)
-    for (const { fileName, targetPath } of items) assert.equal(targetPath, join(scanRoot, documentTopic, '合同', fileName))
+    for (const { fileName, targetPath } of items) assert.equal(targetPath, join(scanRoot, documentTopic, '合同协议', fileName))
     assert.match(items.find(({ fileName }) => fileName === '补类样本.txt')!.reason, /按用途映射大类/)
     assert.equal(service.patchProposals(task.id, [{ op: 'confirm', proposalIds: items.map(({ id }) => id) }]).applied, 8)
     assert.equal((await service.execute(task.id)).counts.success, 8)
-    assert.equal((await readdir(join(scanRoot, documentTopic, '合同'))).length, 8)
-    assert.equal(existsSync(join(scanRoot, '合同')), false)
+    assert.equal((await readdir(join(scanRoot, documentTopic, '合同协议'))).length, 8)
+    assert.equal(existsSync(join(scanRoot, '合同协议')), false)
   })
 
   it('四次记录全部撤销后不再提供主导大类', async () => {
@@ -509,7 +509,7 @@ describe('按历史和同批次补齐具体大类', () => {
     assert.equal((await service.revert(task.id, { executionId: execution.executionId })).result, 'completed')
     topic = otherTopic
     const result = await scanNew(service)
-    assert.equal(dominantTopicFor(db, result.task.id, scanRoot, '合同'), undefined)
+    assert.equal(dominantTopicFor(db, result.task.id, scanRoot, '合同协议'), undefined)
     assert.doesNotMatch(result.proposal.reason, /沿用本目录历史大类/)
   })
 
@@ -520,14 +520,14 @@ describe('按历史和同批次补齐具体大类', () => {
     topic = otherTopic
     const otherRoot = join(workDir, '第二授权根')
     const { task, proposal } = await scanNew(service, otherRoot)
-    assert.equal(dominantTopicFor(db, task.id, otherRoot, '合同'), undefined)
-    assert.equal(proposal.targetPath, join(otherRoot, documentTopic, '合同', proposal.fileName))
+    assert.equal(dominantTopicFor(db, task.id, otherRoot, '合同协议'), undefined)
+    assert.equal(proposal.targetPath, join(otherRoot, documentTopic, '合同协议', proposal.fileName))
     assert.match(proposal.reason, /按用途映射大类/)
   })
 
   it('主导占比达到八成后，未映射小类也优先使用历史', async () => {
     let topic = documentTopic
-    const leaf = '交付协议'
+    const leaf = '交付凭证'
     const service = contracts(() => topic, () => leaf)
     await executeHistory(service, 2)
     topic = '申请与证明'
@@ -550,14 +550,14 @@ describe('按历史和同批次补齐具体大类', () => {
     const { items } = await scan(service)
     assert.equal(groupingCalls, 0)
     assert.equal(items.length, 3)
-    for (const { targetPath, fileName } of items) assert.equal(targetPath, join(scanRoot, documentTopic, '合同', fileName))
+    for (const { targetPath, fileName } of items) assert.equal(targetPath, join(scanRoot, documentTopic, '合同协议', fileName))
   })
 
   it('现存的同名两级目录阻止顶层落位，但不作为主导样本', async () => {
-    await mkdir(join(scanRoot, documentTopic, '合同'), { recursive: true })
+    await mkdir(join(scanRoot, documentTopic, '合同协议'), { recursive: true })
     const service = contracts(() => otherTopic)
     const { proposal } = await scanNew(service)
-    assert.equal(proposal.targetPath, join(scanRoot, documentTopic, '合同', proposal.fileName))
+    assert.equal(proposal.targetPath, join(scanRoot, documentTopic, '合同协议', proposal.fileName))
     assert.doesNotMatch(proposal.reason, /沿用本目录历史大类/)
   })
 })
@@ -657,13 +657,13 @@ describe('使用小类映射确定大类（FR-06）', () => {
     await touch(scanRoot, name, '%PDF-1.4\n%%EOF')
     const leafCalls: ModelFilePayload[] = []
     let groupingCalls = 0
-    const service = createService(async () => { groupingCalls += 1; return [] }, leafCalls, () => '合同')
+    const service = createService(async () => { groupingCalls += 1; return [] }, leafCalls, () => '合同协议')
     const task = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, task.id)).status, 'completed')
     assert.deepEqual(leafCalls, [])
     assert.equal(groupingCalls, 0)
     const [proposal] = service.listProposals(task.id).items
-    assert.equal(proposal?.targetPath, join(scanRoot, '文书档案', '合同', name))
+    assert.equal(proposal?.targetPath, join(scanRoot, '文书档案', '合同协议', name))
     assert.deepEqual(proposal?.keywords, ['合同'])
     assert.equal(proposal?.confidenceTier, 'low')
     assert.match(proposal?.reason ?? '', /文件名包含「合同」.*正文不可用/)
@@ -684,7 +684,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
 
   it('FR-08：同根同名且正文相同仅推理一次，两个来源均进入预览并触发目标冲突', async () => {
     const calls: ModelFilePayload[] = []
-    const service = createService(async () => [], calls, () => calls.length === 1 ? '合同' : '服务协议')
+    const service = createService(async () => [], calls, () => calls.length === 1 ? '合同协议' : '服务协议')
     for (const path of ['第六批资料.txt', '子目录/第六批资料.txt']) {
       await touch(scanRoot, path, '设备巡检服务协议 双方约定巡检服务的交付范围和验收办法。')
     }
@@ -746,7 +746,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
 })
 
 describe('本机模型归纳目录树', () => {
-  it('D-01：模型使用合同别名时先归一，沿用同一套正文证据重新定档', async () => {
+  it('D-01：模型给出具体协议名称时，凭正文收拢到合同协议并定档', async () => {
     const files = new Map([
       ['合同协议-设备巡检服务协议.txt', '服务协议'],
       ['合同协议-设备巡检服务协议（第一阶段）.txt', '巡检服务协议'],
@@ -763,7 +763,7 @@ describe('本机模型归纳目录树', () => {
       const task = await service.createTask({ rangeRoots: [scanRoot] })
       assert.equal((await scanAndWait(service, task.id)).status, 'completed')
       for (const item of service.listProposals(task.id).items) {
-        assert.equal(item.targetPath, join(scanRoot, '文书档案', '合同', item.fileName))
+        assert.equal(item.targetPath, join(scanRoot, '文书档案', '合同协议', item.fileName))
         assert.equal(item.confidenceTier, 'high')
         assert.equal(item.confidenceEvidence?.code, 'nameAndBody')
         assert.ok(item.confidenceEvidence?.excerpts.some(quote => quote.text === '双方约定'))
@@ -772,6 +772,21 @@ describe('本机模型归纳目录树', () => {
     }
     assert.deepEqual(new Set(calls.map(file => file.fileName)), new Set(files.keys()))
     assert.equal(groupingCalls, 0, '已归一的合同小类无需模型归纳大类')
+  })
+
+  it('FR-06：无合同正文时不强行收拢，正文支持的自拟小类仍可使用', async () => {
+    await touch(scanRoot, '材料甲.txt', '设备每晚自动上线，日志存放在工作目录。')
+    await touch(scanRoot, '材料乙.txt', '本文件为接口巡检清单。')
+    const service = createService(async categories => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: '系统与技术', subdir,
+    })), [], name => name === '材料甲.txt' ? '服务协议' : '接口巡检清单')
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const rows = new Map(service.listProposals(task.id).items.map(item => [item.fileName, item]))
+    assert.equal(rows.get('材料甲.txt')?.targetPath, join(scanRoot, '系统与技术', '服务协议', '材料甲.txt'))
+    assert.equal(rows.get('材料甲.txt')?.confidenceTier, 'low')
+    assert.equal(rows.get('材料乙.txt')?.targetPath, join(scanRoot, '系统与技术', '接口巡检清单', '材料乙.txt'))
+    assert.equal(rows.get('材料乙.txt')?.confidenceTier, 'medium')
   })
 
   it('D-01：归纳改动小类后按最终小类重新定档，正文支持最终小类时仍可给高档', async () => {
@@ -808,9 +823,9 @@ describe('本机模型归纳目录树', () => {
   it('具体大类优先采用两级目录，组合目标被排除时回落到大类下的其他资料', async () => {
     const name = '设备采购合同.txt'
     await touch(scanRoot, name, '双方确认设备数量、交付日期和验收流程。')
-    const service = createService(async () => [{ categoryIndex: 1, topic: '文书档案', subdir: '合同' }])
+    const service = createService(async () => [{ categoryIndex: 1, topic: '文书档案', subdir: '合同协议' }])
     const categoryDir = join(scanRoot, '文书档案')
-    const nested = join(categoryDir, '合同')
+    const nested = join(categoryDir, '合同协议')
 
     const first = await service.createTask({ rangeRoots: [scanRoot] })
     assert.equal((await scanAndWait(service, first.id)).status, 'completed')
@@ -919,7 +934,7 @@ describe('本机模型归纳目录树', () => {
 
   it('五组模型小类归一后映射大类，实际执行合并到同一规范目录', async () => {
     const groups = [
-      { leaf: '合同', topic: '文书档案', aliases: ['合同协议', '加工合同', '租赁合同', '借用协议', '使用协议', '代售协议', '定制协议', '拍摄协议', '配送协议', '运输协议', '巡检协议', '借展确认'] },
+      { leaf: '合同协议', topic: '文书档案', aliases: ['合同', '加工合同', '租赁合同', '借用协议', '使用协议', '代售协议', '定制协议', '拍摄协议', '配送协议', '运输协议', '巡检协议', '借展确认'] },
       { leaf: '票据', topic: '申请与证明', aliases: ['票据报销', '报销单', '交通票据', '费用记录', '支出记录'] },
       { leaf: '课件', topic: '教学相关', aliases: ['教学课件', '教学文档', '教学材料'] },
       { leaf: '会议纪要', topic: '文书档案', aliases: ['会议记录', '会议议程'] },

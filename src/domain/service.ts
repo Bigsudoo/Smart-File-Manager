@@ -2009,12 +2009,20 @@ export class TaskService {
     const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
       const category = normalizeCategoryName(classification.subdir)
       if (!category) return null
-      const canonicalCategory = canonicalLeaf(category)
+      let canonicalCategory = canonicalLeaf(category)
       const conflict = conflicts.get(file.absPath)
       const parsed = snippets?.get(file.absPath)
+      const snapshot = parsed?.evidenceText ?? parsed?.snippet ?? ''
+      // 模型有时返回更具体的协议名称。正文必须独立支持合同协议，才收拢到该预设小类。
+      if (!CLASSIFICATION_SUBDIRS.has(canonicalCategory) && /(?:合同|协议|合约)$/u.test(canonicalCategory)) {
+        const named = analyzeRuleMatches(file).classification.subdir
+        if ((named === UNCLASSIFIED_GROUP || named === '合同协议') &&
+          assessBodyConfidence({ leaf: '合同协议', fileType: file.fileType, snapshot,
+            trigger: classification.modelTrigger }).tier !== 'low') canonicalCategory = '合同协议'
+      }
       if (conflict && canonicalCategory === canonicalLeaf(conflict.named)) {
         const body = assessBodyConfidence({ leaf: canonicalCategory, fileType: file.fileType,
-          snapshot: parsed?.evidenceText ?? parsed?.snippet ?? '' })
+          snapshot })
         if (body.tier === 'low') return null
       }
       const root = pickScopeRoot(file.absPath, scopes)

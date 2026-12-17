@@ -195,7 +195,7 @@ describe('歧义闸门：只送歧义子集', () => {
     for (const [name, target] of [
       ['财务部电子发票.txt', '票据'],
       ['项目会议纪要.txt', '会议纪要'],
-      ['房屋租赁合同.txt', '合同'],
+      ['房屋租赁合同.txt', '合同协议'],
     ] as const) {
       const proposal = proposalOf(service, taskId, name)
       assert.ok(dirname(proposal.targetPath).endsWith(target))
