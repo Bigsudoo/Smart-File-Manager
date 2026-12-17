@@ -3,8 +3,8 @@ function setupGuide() {
   const key = 'folio.guide.seen'
   const dialog = $('guide')
   const steps = [
-    ['rules', 'set-conflictPolicy', '目标重名时的默认选择', '遇到同名文件怎么办？',
-      '默认跳过并保留原文件。也可以选择改名保留两份，或每次询问。分析后有同名文件时，会先进入处理页。可以并排对比、批量选择策略，也可以单独修改名称。'],
+    ['rules', 'bulk-auto-rename', '批量改名保留同名文件', '遇到同名文件怎么办？',
+      '存在未处理的同名冲突时，可以在冲突页对比文件、批量选择策略或单独修改名称。这里可以批量为同名文件添加序号。'],
     ['rules', 'set-suggestNamesFromContent', '根据正文关键词自动生成文件名', '给含糊的文件名生成建议',
       '需要时开启正文关键词改名，点击「保存规则」。预览时可以批量采纳，也可以单独改名。建议不会立即改变文件。'],
     ['settings', 'set-modelProvider', '模型来源', '选择分析方式',

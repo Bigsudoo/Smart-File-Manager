@@ -1635,7 +1635,6 @@ async function loadRules() {
       if (state.selectionReady) renderPreview()
     }
     state.conflictPolicy = settings.conflictPolicy
-    $('set-conflictPolicy').value = settings.conflictPolicy
     $('set-undoWindowHours').value = String(settings.undoWindowHours)
     $('set-maxBatch').value = String(settings.maxBatch)
     $('set-renameTemplate').value = settings.renameTemplate
@@ -1730,7 +1729,6 @@ async function saveExclusionRules() {
 
 async function saveRules() {
   const patch = {
-    conflictPolicy: $('set-conflictPolicy').value,
     undoWindowHours: Number($('set-undoWindowHours').value),
     maxBatch: Number($('set-maxBatch').value),
     renameTemplate: $('set-renameTemplate').value,
@@ -1742,7 +1740,7 @@ async function saveRules() {
     const saved = await invoke('PATCH /v1/settings', patch)
     await loadRules()
     state.conflictPolicy = saved.conflictPolicy
-    setRulesStatus(`已保存：撤销窗口 ${saved.undoWindowHours}h · 单批 ${saved.maxBatch} · 冲突 ${saved.conflictPolicy}`)
+    setRulesStatus(`已保存（撤销窗口 ${saved.undoWindowHours} 小时，单批 ${saved.maxBatch} 项）`)
   } catch (error) {
     setRulesStatus(`保存失败：${error.message}`)
   }
@@ -1755,7 +1753,6 @@ async function enableAutoRenameConflicts() {
   try {
     const { tasks, renamed, remaining } = await invoke('POST /v1/settings/conflicts/auto-rename')
     state.conflictPolicy = 'rename'
-    $('set-conflictPolicy').value = 'rename'
     $('set-renameTemplate').value = '{name}_{n}{ext}'
     setRulesStatus(`已检查 ${tasks} 个任务，已改名 ${renamed} 项，剩余 ${remaining} 条冲突`)
     if (state.taskId) await loadPreview(state.taskId).catch(() => setStatus('请重新打开任务以刷新预览'))

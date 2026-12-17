@@ -13,8 +13,20 @@ async function exercise() {
   const file = { name: '演出安排.pdf', path: 'D:/示例/演出安排.pdf', fileId: 'one', actions: ['revealInFolder'] }
   window.folio = { invoke: async (action, body) => {
     calls.push({ action, body })
+    if (action === 'GET /v1/settings' || action === 'PATCH /v1/settings') {
+      return { status: 200, body: { conflictPolicy: 'ask', undoWindowHours: 24, maxBatch: 1000,
+        renameTemplate: '{name}_{n}{ext}', logRetentionDays: 30, exclusionRules: [] } }
+    }
     return { status: 200, body: { items: action === 'POST /v1/search' ? [file] : [], revealed: true } }
   } }
+  showPage('rules')
+  await loadRules()
+  check(!document.getElementById('set-conflictPolicy'), '规则页仍显示默认重名策略')
+  check(state.conflictPolicy === 'ask', '未保留现有的冲突策略')
+  await saveRules()
+  const settingsPatch = calls.find(call => call.action === 'PATCH /v1/settings')
+  check(settingsPatch?.body.undoWindowHours === 24, '移除下拉框后无法保存其他规则')
+  check(!Object.hasOwn(settingsPatch.body, 'conflictPolicy'), '保存其他规则时覆盖了现有策略')
   showPage('search')
   $('search-input').value = '帮我找演出安排'
   await runSearch()
