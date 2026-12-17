@@ -11,7 +11,7 @@
  * 记录结果后退出——用于在无图形界面的环境里验证主进程链路。
  */
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray, type OpenDialogOptions } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell, Tray, type OpenDialogOptions } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -30,9 +30,7 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let logPath: string | null = null
 
-/** 托盘图标（16×16 PNG，深蓝渐变），避免依赖外部资源文件。 */
-const TRAY_ICON_DATA_URL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACMklEQVR4nBXMgcWuAABA0bfMTyISkYhEJJoiEpGIRCQi0Z53jft8Z4Dz76/HoMewx6jHuMekx7THrMe8x6LHsseqx7rHpse2x67Hf38DBgOGA0YDxgMmA6YDZgPmAxYDlgNWA9YDNgO2A3bDLxgxGDEcMRoxHjEZMR0xGzEfsRixHLEasR6xGbEdsRt/wYTBhOGE0YTxhMmE6YTZhPmExYTlhNWE9YTNhO2E3fQLZgxmDGeMZoxnTGZMZ8xmzGcsZixnrGasZ2xmbGfs5l+wYLBguGC0YLxgsmC6YLZgvmCxYLlgtWC9YLNgu2C3/IIVgxXDFaMV4xWTFdMVsxXzFYsVyxWrFesVmxXbFbv1F2wYbBhuGG0Yb5hsmE6YbZhvWGxYblhtWG/YbNhu2G2/YMdgx3DHaMd4x2THdMdsx3zHYsdyx2rHesdmx3bHbv8FBwYHhgdGB8YHJgemB2YH5gcWB5YHVgfWBzYHtgd2xy84MTgxPDE6MT4xOTE9MTsxP7E4sTyxOrE+sTmxPbE7f8GFwYXhhdGF8YXJhemF2YX5hcWF5YXVhfWFzYXthd31C24MbgxvjG6Mb0xuTG/MbsxvLG4sb6xurG9sbmxv7O5f8GDwYPhg9GD8YPJg+mD2YP5g8WD5YPVg/WDzYPtg9/yCF4MXwxejF+MXkxfTF7MX8xeLF8sXqxfrF5sX2xe79xd8GHwYfhh9GH+YfJh+mH2Yf1h8WH5YfVh/2HzYfth9+B9acpUfIlqFsAAAAABJRU5ErkJggg=='
+const appIcon = join(import.meta.dirname, '..', '..', 'FolioMind-LOGO.ico')
 
 function log(message: string): void {
   const line = `[${new Date().toISOString()}] ${message}\n`
@@ -147,7 +145,7 @@ async function bootstrap(): Promise<void> {
         return { shown: false }
       }
       try {
-        new Notification({ title: options.title, body: options.body ?? '' }).show()
+        new Notification({ icon: appIcon, title: options.title, body: options.body ?? '' }).show()
         log(`notify shown: ${options.title}`)
         return { shown: true }
       } catch (error) {
@@ -181,6 +179,7 @@ async function bootstrap(): Promise<void> {
       // preload 是 CommonJS 产物（dist/main/preload.cjs），满足 sandbox: true 的要求（ADR-001 §1.3）。
       sandbox: true,
       preload: join(import.meta.dirname, 'preload.cjs'),
+    icon: appIcon,
     },
   })
   mainWindow.once('ready-to-show', () => {
@@ -205,7 +204,7 @@ async function bootstrap(): Promise<void> {
 
   // FR-16：托盘只提供"打开/退出"入口，不改变现有窗口关闭行为。
   try {
-    tray = new Tray(nativeImage.createFromDataURL(TRAY_ICON_DATA_URL))
+    tray = new Tray(appIcon)
     tray.setToolTip('FolioMind')
     tray.setContextMenu(
       Menu.buildFromTemplate([

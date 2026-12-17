@@ -175,14 +175,9 @@ async function main() {
   const launcherManifest = join(outDir, 'Launcher.manifest')
   await writeFile(launcherSource, LAUNCHER_SOURCE, 'utf8')
   await writeFile(launcherManifest, LAUNCHER_MANIFEST, 'utf8')
-  const appIcon = join(outDir, 'app.ico')
-  // 启动器默认没有图标；从 Electron 运行时提取图标嵌入，避免显示空白/通用图标。
-  const iconScript = `Add-Type -AssemblyName System.Drawing; $i=[System.Drawing.Icon]::ExtractAssociatedIcon('${coreExe}'); if ($i) { $s=[System.IO.File]::Create('${appIcon}'); $i.Save($s); $s.Close() }`
-  const iconResult = spawnSync('powershell', ['-NoProfile', '-Command', iconScript], { encoding: 'utf8' })
-  const iconArgs = iconResult.status === 0 && existsSync(appIcon) ? [`/win32icon:${appIcon}`] : []
-  if (iconArgs.length === 0) console.warn('   未能提取图标，启动器将使用默认图标')
-
-  run(csc, ['/nologo', '/target:winexe', ...iconArgs, `/win32manifest:${launcherManifest}`, `/out:${appExe}`, launcherSource])
+  const appIcon = join(appDir, 'FolioMind-LOGO.ico')
+  await cp(join(projectRoot, 'FolioMind-LOGO.ico'), appIcon)
+  run(csc, ['/nologo', '/target:winexe', `/win32icon:${appIcon}`, `/win32manifest:${launcherManifest}`, `/out:${appExe}`, launcherSource])
   const launcherImage = await readFile(appExe)
   if (!launcherImage.includes(Buffer.from('<requestedExecutionLevel level="requireAdministrator" uiAccess="false" />'))) {
     throw new Error('启动器缺少 requireAdministrator 清单')

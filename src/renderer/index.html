@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; worker-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'" />
     <title>FolioMind</title>
+    <link rel="icon" href="../../FolioMind-LOGO.ico">
     <style>
       :root {
         --bg: #f5f6f8;
@@ -81,12 +82,7 @@
         position: sticky; top: 0; z-index: 6; min-height: 64px;
       }
       .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; }
-      .brand-mark {
-        width: 32px; height: 32px; border-radius: 9px;
-        background: linear-gradient(135deg, var(--accent), #7c3aed);
-        color: #fff; font-weight: 700; font-size: 15px;
-        display: grid; place-items: center;
-      }
+      .brand-mark { width:40px; height:40px; object-fit:contain; }
       .brand-text strong { display: block; font-size: 14px; letter-spacing: .2px; }
       .brand-text small { color: var(--muted); font-size: 11px; }
 
@@ -502,7 +498,7 @@
     <div class="app">
       <header class="app-header">
         <div class="brand">
-          <div class="brand-mark">F</div>
+          <img class="brand-mark" src="../../FolioMind-LOGO.ico" alt="">
           <div class="brand-text"><strong>FolioMind</strong><small>本地文件整理</small></div>
         </div>
         <nav class="nav" id="nav">
