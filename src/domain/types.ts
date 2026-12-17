@@ -138,6 +138,7 @@ export interface ProposalPage {
 export type ProposalOperation =
   | { op: 'setTarget'; proposalIds: string[]; targetPath: string }
   | { op: 'confirm'; proposalIds: string[] }
+  | { op: 'restore'; proposalIds: string[] }
   | { op: 'unconfirm'; proposalIds: string[] }
   | { op: 'exclude'; proposalIds: string[] }
   | { op: 'rename'; proposalIds: string[]; template: string }

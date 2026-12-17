@@ -1263,7 +1263,17 @@ export class TaskService {
         this.db.prepare("UPDATE proposals SET status = 'confirmed' WHERE id = ?").run(proposalId)
         return true
       }
+      case 'restore':
       case 'unconfirm': {
+        if (operation.op === 'restore') {
+          if (row.status !== 'excluded' || foldPath(row.abs_path) === foldPath(row.target_path)) {
+            throw new DomainError('E_TASK_STATE_INVALID', '该文件没有可恢复的排除建议')
+          }
+          assertWritableTarget(dirname(row.target_path), scopes, task.exclusions, this.policy)
+          assertWritableTarget(row.target_path, scopes, task.exclusions, this.policy)
+        } else if (row.status !== 'confirmed') {
+          throw new DomainError('E_TASK_STATE_INVALID', '只能取消已确认的建议')
+        }
         this.db.prepare("UPDATE proposals SET status = 'pending' WHERE id = ?").run(proposalId)
         return true
       }

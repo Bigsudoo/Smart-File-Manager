@@ -25,6 +25,36 @@ afterEach(async () => {
 })
 
 describe('执行拆批（D-03）', () => {
+  it('FR-07：恢复排除项保留原分类和名称，重新确认并检查冲突', async () => {
+    const root = join(workDir, '恢复测试')
+    const dir = join(root, '学术科研', '实验报告')
+    await touch(root, '测试.txt', '正文')
+    const task = await service.createTask({rangeRoots: [root]})
+    await scanAndWait(service, task.id)
+    const current = () => service.listProposals(task.id).items[0]!
+    const proposalIds = [current().id]
+    service.patchProposals(task.id, [
+      {op:'setTarget', targetPath:dir, proposalIds},
+      {op:'renameFile', fileStem:'实验三', proposalIds},
+      {op:'confirm', proposalIds},
+    ])
+    const original = current()
+    assert.equal(original.status, 'confirmed')
+    service.patchProposals(task.id, [{op:'exclude', proposalIds}])
+    assert.equal(current().status, 'excluded')
+    assert.equal(service.patchProposals(task.id, [{op:'unconfirm', proposalIds}]).applied, 0)
+    await touch(dir, '实验三.txt', '已占用')
+    const before = await snapshotTree(root)
+    assert.equal(service.patchProposals(task.id, [{op:'restore', proposalIds}]).applied, 1)
+    assert.equal(current().targetPath, original.targetPath)
+    assert.equal(current().topic, original.topic)
+    assert.equal(current().status, 'pending')
+    await service.detectConflicts(task.id)
+    assert.equal(current().status, 'conflict')
+    assert.equal(service.patchProposals(task.id, [{op:'restore', proposalIds}]).applied, 0)
+    assert.deepEqual(await snapshotTree(root), before)
+  })
+
   it('FR-09：按来源和目标分类执行，同类待确认阻断，其他分类冲突和排除项不阻断', async () => {
     const a = join(workDir, 'A')
     const b = join(workDir, 'B')

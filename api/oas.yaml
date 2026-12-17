@@ -1680,12 +1680,12 @@ components:
 
     StatusOperation:
       type: object
-      description: 确认或取消确认（只影响建议层）
+      description: 确认、取消确认、排除或恢复排除项。restore 只将可恢复的已排除建议放回原目标分类，需重新确认。
       required: [op, proposalIds]
       properties:
         op:
           type: string
-          enum: [confirm, unconfirm, exclude]
+          enum: [confirm, unconfirm, exclude, restore]
         proposalIds:
           type: array
           minItems: 1
@@ -1748,6 +1748,7 @@ components:
                 confirm: '#/components/schemas/StatusOperation'
                 unconfirm: '#/components/schemas/StatusOperation'
                 exclude: '#/components/schemas/StatusOperation'
+                restore: '#/components/schemas/StatusOperation'
                 rename: '#/components/schemas/RenameOperation'
                 renameFile: '#/components/schemas/ManualRenameOperation'
 

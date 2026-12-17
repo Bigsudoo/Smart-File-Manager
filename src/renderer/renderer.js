@@ -873,6 +873,29 @@ function renderProposalRow(proposal, onSelectionChange = () => {}) {
     })
     actions.append(retarget)
   }
+  if (!proposal.attempted && proposal.status === 'excluded' && state.taskStatus === 'ready') {
+    const restore = el('button', 'btn btn-sm btn-soft', '恢复')
+    restore.type = 'button'
+    restore.title = '恢复到原分类，重新等待确认'
+    restore.onclick = async event => {
+      event.stopPropagation()
+      if (state.busy) return
+      restore.disabled = state.busy = true
+      updatePreviewToolbar()
+      try {
+        const result = await patchProposals([{ op:'restore', proposalIds:[proposal.id] }])
+        if (result?.applied) {
+          const restored = state.proposals.find(item => item.id === proposal.id)
+          const note = restored?.status === 'conflict' ? '请处理同名冲突' : '请重新确认'
+          setStatus('已恢复到「' + targetDirectory(proposal.targetPath) + '」，' + note + '。')
+        }
+      } finally {
+        restore.disabled = state.busy = false
+        updatePreviewToolbar()
+      }
+    }
+    actions.append(restore)
+  }
   const detail = el('button', 'btn btn-sm', '依据')
   detail.type = 'button'
   detail.addEventListener('click', (event) => {
@@ -1318,18 +1341,51 @@ function askTargetDirectory(items, initial = '', across = items) {
   const form = $('retarget-form')
   const input = $('retarget-path')
   input.value = initial
-  const dirs = new Set([...state.previewScopeRoots, ...state.proposals.map((item) => targetDirectory(item.targetPath))])
-  $('retarget-suggestions').replaceChildren(...[...dirs].map((dir) => {
-    const option = document.createElement('option')
-    option.value = dir
+  const toggle = $('retarget-toggle')
+  const list = $('retarget-suggestions')
+  const key = path => previewPathKey(path.replaceAll('\\', '/').replace(/\/+$/, ''))
+  const dirs = new Map()
+  for (const root of state.previewScopeRoots) dirs.set(key(root), root)
+  // 包含尚未创建的预览目录和上级分类，虚拟分组不作为目标。
+  for (const item of state.proposals) {
+    let dir = targetDirectory(item.targetPath)
+    while (dir && !dirs.has(key(dir))) {
+      dirs.set(key(dir), dir)
+      const parent = targetDirectory(dir)
+      if (parent === dir || !state.previewScopeRoots.some(root => key(parent) === key(root) || key(parent).startsWith(key(root) + '/'))) break
+      dir = parent
+    }
+  }
+  function expand(open) {
+    list.hidden = !open
+    toggle.setAttribute('aria-expanded', String(open))
+    if (open) {
+      const current = key(input.value)
+      for (const option of list.children) option.setAttribute('aria-current', String(key(option.textContent) === current))
+      list.scrollTop = 0
+    }
+  }
+  list.replaceChildren(...[...dirs.values()].sort((a,b) => a.localeCompare(b, 'zh-CN', {numeric:true})).map(dir => {
+    const option = el('button', '', dir)
+    option.type = 'button'
+    option.onclick = () => {
+      input.value = dir
+      expand(false)
+      input.focus()
+    }
     return option
   }))
+  toggle.onclick = () => expand(list.hidden)
+  input.oninput = () => expand(false)
   modal.hidden = false
   input.focus()
   input.select()
   return new Promise((resolve) => {
     const finish = (value) => {
       modal.hidden = true
+      expand(false)
+      list.replaceChildren()
+      input.oninput = toggle.onclick = null
       form.onsubmit = null
       scope.onchange = null
       modal.onkeydown = null
@@ -1344,10 +1400,21 @@ function askTargetDirectory(items, initial = '', across = items) {
       }
     }
     modal.onkeydown = (event) => {
-      if (event.key === 'Escape') finish(null)
+      if (event.key === 'Escape') {
+        if (list.hidden) finish(null)
+        else { expand(false); input.focus() }
+      } else if (['ArrowDown', 'ArrowUp'].includes(event.key) &&
+          (event.target === input || event.target === toggle || list.contains(event.target))) {
+        event.preventDefault()
+        if (list.hidden) expand(true)
+        const down = event.key === 'ArrowDown'
+        const next = list.contains(event.target) && (down ? event.target.nextElementSibling : event.target.previousElementSibling)
+        ;(next || (down ? list.firstElementChild : list.lastElementChild))?.focus()
+      }
     }
     $('retarget-cancel').onclick = () => finish(null)
     $('retarget-browse').onclick = async () => {
+      expand(false)
       try {
         const path = await pickDirectory('选择新的目标目录（必须在授权范围内）')
         if (path && !modal.hidden) input.value = path

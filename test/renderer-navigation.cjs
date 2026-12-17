@@ -323,6 +323,23 @@ async function exercise() {
   renderPreview()
   check(state.visibleItems.length === 1 && state.visibleItems[0].id === 'three' &&
     $('category-list').lastElementChild.textContent.includes('已排除文件'), '排除项未单独置底')
+  const restoreButton = [...$('preview-groups').querySelectorAll('button')].find(button => button.textContent === '恢复')
+  await restoreButton.onclick({stopPropagation() {}})
+  check(patches.at(-1)[0].op === 'restore' && patches.at(-1)[0].proposalIds.join() === 'three', '恢复提交了错误的文件')
+  for (let i = 0; i < 80; i++) state.proposals.push(make(roots[0], 'sample' + i, 'test.md', '项目/目录' + i))
+  const picking = askTargetDirectory([state.proposals[1]], roots[0] + '/未归类')
+  $('retarget-toggle').click()
+  const dirsList = $('retarget-suggestions')
+  check(!dirsList.hidden && dirsList.scrollHeight > dirsList.clientHeight &&
+    dirsList.textContent.includes('D:/乙/教学') && dirsList.textContent.includes('D:/甲/项目/目录79'), '分类下拉被输入框过滤或截断')
+  $('retarget-path').value = '随意输入'
+  $('retarget-path').dispatchEvent(new Event('input'))
+  $('retarget-toggle').click()
+  const lastDir = [...dirsList.children].find(button => button.textContent === 'D:/甲/项目/目录79')
+  lastDir.click()
+  check(dirsList.hidden && $('retarget-path').value === lastDir.textContent, '目录选择未写入路径')
+  $('retarget-form').requestSubmit()
+  check((await picking).targetPath === lastDir.textContent, '改目标未使用选中目录')
   state.category = null
   state.previewScopeRoots = ['D:/示例']
   state.sourceRoot = null
