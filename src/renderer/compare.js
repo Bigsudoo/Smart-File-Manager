@@ -90,6 +90,13 @@ function compareConflict(row, rows, related = [], indices = [0, 1]) {
     }
     box.append(el('span', 'hint', label), el('strong', '', path.split(/[\\/]/).pop()),
       el('div', 'path-line', path))
+    const target = item?.targetPath || (existing ? path : row.targetPath)
+    if (target) {
+      const directory = el('div', 'compare-target', (existing && !item ? '所在目录　' : '目标目录　') +
+        movementDirectories(path, target, state.previewScopeRoots)[1])
+      directory.title = targetDirectory(target)
+      box.append(directory)
+    }
     if (info) box.append(el('div', 'hint', formatBytes(info.size) + ' · ' + new Date(info.modifiedAt).toLocaleString()))
     const view = el('div', 'compare-text', '正在读取文件…')
     const tools = el('div', 'row')

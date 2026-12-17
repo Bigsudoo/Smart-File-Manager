@@ -106,7 +106,9 @@ async function exercise() {
   state.taskStatus = 'ready'
   state.proposals = state.relatedNames[0].members
   const patches = []
+  const opened = []
   window.folio.invoke = async (action, body) => {
+    if (action.endsWith('/open')) opened.push(action)
     if (action.startsWith('PATCH')) patches.push(body.operations)
     return { status: 200, body: { applied: 2, items: action.endsWith('/proposals') ? state.proposals :
       action.endsWith('/conflicts') ? state.conflicts : [],
@@ -138,6 +140,19 @@ async function exercise() {
   check($('drawer').classList.contains('is-open') && !$('drawer').hidden && preview.querySelector('.is-inspected') === rows[1], '切换依据丢失高亮')
   $('drawer-close').click()
   check(!preview.querySelector('.is-inspected'), '关闭后仍高亮')
+  const suggestion = { ...conflict, id:'suggestion', fromPath:'D:/示例/123.md',
+    targetPath:'D:/示例/教学/123.md', snippet:'课程实验报告' }
+  state.suggestNamesFromContent = true
+  reviewNames([suggestion])
+  const entry = $('name-list').querySelector('.rename-entry')
+  check(entry.querySelector('.movement-target').textContent === '教学' &&
+    entry.querySelector('input[type=text]').value === '课程实验报告', '建议名列表缺少目录或输入框')
+  await entry.querySelector('button').onclick()
+  check(opened.at(-1) === 'POST /v1/tasks/demo/proposals/suggestion/open' && patches.length === 2,
+    '打开建议文件应使用原建议 ID 且不提交改名')
+  const cancelled = new Promise(resolve => $('name-dialog').addEventListener('close', resolve, { once:true }))
+  $('name-cancel').click()
+  await cancelled
   state.conflicts = [{ ...conflict, id: 'collision', proposalId: 'b', resolved: false }]
   renderReviews()
   check(!state.relatedNames.length && !$('review-conflicts').hidden && !$('stepbar').hidden, '冲突重复或自动跳转')
@@ -175,6 +190,8 @@ async function exercise() {
     } }
   openDrawer(sample, rows[0])
   check(drawer.innerText.includes('实验报告') && !drawer.textContent.includes('文件名指向「未归类」'), '冲突解释不准确')
+  check(drawer.querySelectorAll('details[open]').length === 3 &&
+    drawer.innerText.includes('目标路径') && drawer.innerText.includes('实验过程与实验结果'), '依据详情未默认展开')
   check(drawer.querySelectorAll('blockquote').length === 1 && drawer.querySelector('blockquote').textContent === '实验过程', '未校验原文')
   $('drawer-close').click()
   // 同一任务的两个来源分别有 1、2 项冲突，同名组只在第二个来源核对。
@@ -206,6 +223,8 @@ async function exercise() {
     picker.onchange()
   }
   $('conflict-list').querySelector('button').click()
+  check(compareHost.querySelectorAll('.compare-target').length === 2 &&
+    compareHost.querySelector('.compare-target').textContent.includes('共同'), '冲突对比缺少目标目录')
   choose(0, 2)
   choose(1, 0)
   check(compareHost.children[0].textContent.includes(group[2].fromPath) &&
@@ -224,6 +243,7 @@ async function exercise() {
   $('related-tab').click()
   $('related-names').querySelector('button').click()
   choose(1, 2)
+  check(compareHost.children[1].querySelector('.compare-target').title === 'D:/乙/h', '切换后目标目录不匹配')
   const moveOne = actionOn(1, '改目录').onclick()
   $('retarget-path').value = 'D:/乙/新目录'
   $('retarget-form').requestSubmit()

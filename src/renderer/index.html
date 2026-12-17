@@ -454,8 +454,16 @@
       #guide-route .step-chip { margin-left:auto; }
       #guide-arrow { position:fixed; pointer-events:none; width:60px; height:48px; color:#ff4d00;
         filter:drop-shadow(0 2px 1px #fff) drop-shadow(0 0 5px #ffb800); }
-      #collision-title { font-size:14px; overflow-wrap:anywhere; }
-      #collision-switch [aria-pressed=true] { color:var(--accent); background:var(--accent-weak); border-color:var(--accent); }
+      .card-head.check-head { align-items:center; flex-wrap:wrap; }
+      #collision-title { font-size:14px; overflow-wrap:anywhere; color:var(--accent-strong); background:var(--accent-weak);
+        padding:8px 14px; border-radius:9px; margin:0 0 0 auto; max-width:100%; }
+      #collision-switch .btn, #review-tools .btn { font-weight:600; color:var(--accent-strong);
+        background:var(--accent-weak); border-color:var(--accent); }
+      #collision-switch .btn[aria-pressed=true] { background:var(--accent); color:white; }
+      #review-tools .btn-danger { border-color:var(--danger); color:var(--danger);
+        background:color-mix(in srgb,var(--danger) 7%,var(--surface)); }
+      #collision-switch .btn:hover:enabled, #review-tools .btn:hover:enabled { box-shadow:0 0 0 2px var(--border); }
+      .compare-target { color:var(--accent-strong); font-weight:600; overflow-wrap:anywhere; }
       .compare-picker { width:100%; display:flex; gap:8px; align-items:center; }
       .compare-picker select { flex:1; min-width:0; width:0; }
       #compare-dialog { width:96vw; max-width:96vw; max-height:96vh; padding:16px; }
@@ -484,11 +492,19 @@
         .with-policy .row { grid-column:2; justify-content:flex-start; }
         .with-policy.movement-header > :last-child { display:none; }
       }
-      #name-dialog { width:min(920px,94vw); }
-      #name-list { max-height:43vh; overflow:auto; margin-top:10px; }
-      .name-pair { display:grid; grid-template-columns:auto minmax(0,1fr) auto minmax(0,1.4fr) auto; gap:9px; align-items:center; }
-      .name-pair input[type=text] { width:100%; min-width:0; }
-      .name-pair strong { overflow-wrap:anywhere; }
+      #name-dialog { width:min(1300px,96vw); max-height:92vh; }
+      #name-list { max-height:54vh; overflow:auto; margin-top:14px; }
+      .name-pair { display:grid; grid-template-columns:18px minmax(420px,1.8fr) minmax(210px,1fr) 76px;
+        gap:12px; align-items:center; padding:9px 12px; min-width:790px; }
+      .name-pair.movement-header { position:sticky; top:0; z-index:1; margin:0; }
+      .rename-entry { border-bottom:1px solid var(--border); min-width:790px; }
+      .rename-entry:hover { background:var(--accent-weak); }
+      .rename-entry details { padding:0 14px 8px 42px; font-size:12px; overflow-wrap:anywhere; }
+      .rename-entry summary { color:var(--accent-strong); cursor:pointer; }
+      .rename-entry p { white-space:pre-wrap; margin:6px 0; }
+      .name-pair input[type=checkbox] { accent-color:var(--accent); }
+      .name-pair label { display:flex; align-items:center; gap:4px; min-width:0; }
+      .name-pair input[type=text] { flex:1; min-width:0; }
       #name-dialog footer { flex-wrap:wrap; align-items:center; }
       #name-status { margin-right:auto; }
       .name-rule { display:flex; align-items:center; gap:9px; font-weight:600; cursor:pointer; }
@@ -573,12 +589,12 @@
         <div class="content" id="content">
           <section class="page" data-page="collisions" hidden>
             <div class="card">
-              <div class="card-head">
-                <h2 id="collision-title"></h2>
-                <div class="row" id="collision-switch">
-                  <button class="btn btn-sm" id="collision-tab"></button>
-                  <button class="btn btn-sm" id="related-tab"></button>
+              <div class="card-head check-head">
+                <div class="row" id="collision-switch" role="group" aria-label="同名检查类型">
+                  <button class="btn" id="collision-tab"></button>
+                  <button class="btn" id="related-tab"></button>
                 </div>
+                <h2 id="collision-title"></h2>
               </div>
               <div class="row" id="collision-tools">
                 <button class="btn" id="collision-back">← 返回整理预览</button>

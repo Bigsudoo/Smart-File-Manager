@@ -681,6 +681,7 @@ function renderDrawerEvidence(body, proposal) {
   }
   function details(title, lines) {
     const block = el('details')
+    block.open = true
     block.append(el('summary', undefined, title))
     for (const line of lines) block.append(el('p', undefined, line))
     body.append(block)
@@ -703,14 +704,13 @@ function renderDrawerEvidence(body, proposal) {
     const sources = { body: '正文', fileName: '文件名', fileType: '文件类型', modelReason: '模型建议', history: '历史记录' }
     const source = sources[evidence.source] || '未核验'
     const notes = [`证据来源　${source}`, evidence.ruleReason, reason.replace('文件名指向「未归类」；', '')]
-    if (proposal.snippet) details('查看正文片段', [proposal.snippet])
-    details('查看判定记录', notes.filter(Boolean))
+    details('正文片段', [proposal.snippet || evidence.snapshot || '未提取到正文片段。'])
+    details('判定记录', notes.filter(Boolean))
   } else {
-    section('历史分类说明', reason || '这条旧记录没有保存分类说明。')
-    if (proposal.snippet) details('查看正文片段', [proposal.snippet])
-    body.append(el('div', 'source-note', '旧记录的正文依据未经核验。'))
+    details('正文片段', [proposal.snippet || '这条旧记录没有保存正文片段。'])
+    details('判定记录', [reason || '这条旧记录没有保存分类说明。', '旧记录的正文依据未经核验。'])
   }
-  details('查看完整路径', ['原路径　' + proposal.fromPath, '目标路径　' + proposal.targetPath])
+  details('完整路径', ['原路径　' + proposal.fromPath, '目标路径　' + proposal.targetPath])
 }
 
 function openDrawer(proposal, row) {

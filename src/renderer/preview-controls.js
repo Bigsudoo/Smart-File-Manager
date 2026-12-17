@@ -133,10 +133,14 @@ function reviewNames(members, manual = false) {
     $('name-page').textContent = (page + 1) + ' / ' + Math.ceil(list.length / size)
   }
   function render() {
-    host.replaceChildren()
+    const header = movementHeader(false)
+    header.className = 'name-pair movement-header'
+    header.children[1].textContent = manual ? '新文件名' : '建议文件名（可编辑）'
+    header.prepend(el('span'))
+    host.replaceChildren(header)
     for (const draft of list.slice(page * size, (page + 1) * size)) {
       const { item } = draft
-      const card = el('div', 'list-card')
+      const card = el('div', 'rename-entry')
       const pair = el('div', 'name-pair')
       const check = el('input')
       check.type = 'checkbox'
@@ -146,7 +150,6 @@ function reviewNames(members, manual = false) {
       const input = el('input')
       input.type = 'text'
       input.value = draft.stem
-      input.setAttribute('aria-label', item.fileName + ' 的新文件名')
       input.setAttribute('aria-label', item.fromPath + ' 的新名称')
       input.oninput = () => {
         draft.stem = input.value
@@ -161,8 +164,29 @@ function reviewNames(members, manual = false) {
         }
       }
       input.maxLength = 255 - ext.length
-      pair.append(check, el('strong', undefined, leaf), el('span', undefined, '→'), input, el('span', undefined, ext))
-      card.append(pair, el('div', 'path-line', item.fromPath), el('div', 'reason-line', item.snippet))
+      const edit = el('label')
+      edit.append(input, el('span', 'hint', ext))
+      const open = el('button', 'btn btn-sm', '打开文件')
+      open.setAttribute('aria-label', '打开文件 ' + item.fromPath)
+      const errorText = el('div', 'hint')
+      errorText.setAttribute('role', 'status')
+      open.onclick = async () => {
+        if (saving || taskId !== state.taskId) return
+        open.disabled = true
+        errorText.textContent = ''
+        try {
+          await invoke('POST /v1/tasks/' + taskId + '/proposals/' + item.id + '/open')
+        } catch (error) {
+          errorText.textContent = error.message
+        } finally {
+          open.disabled = saving
+        }
+      }
+      pair.append(check, movementLine(item.fromPath, item.targetPath, state.previewScopeRoots), edit, open)
+      const detail = el('details')
+      detail.append(el('summary', '', '完整路径与正文片段'), el('div', 'path-line', item.fromPath),
+        el('p', '', item.snippet || '未提取到正文片段。'))
+      card.append(pair, errorText, detail)
       host.append(card)
     }
     host.scrollTop = 0
