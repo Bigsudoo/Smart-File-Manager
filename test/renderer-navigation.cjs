@@ -110,6 +110,28 @@ async function exercise() {
   check(paths.open && paths.textContent.includes(conflict.targetPath), '未展示完整路径')
   $('result-back').click()
   check(state.resultFolder.label === '教学', '返回上级失败')
+  showStep(3)
+  const drawer = $('drawer-body')
+  const sample = { ...conflict, confidenceTier: 'low', targetPath: 'D:/示例/未归类/实验3.docx',
+    reason: '文件名指向「未归类」；模型建议', confidenceEvidence: {
+      code: 'conflict', source: 'body', snapshot: '实验过程与实验结果',
+      ruleReason: '正文用途指向「实验报告」，与候选冲突',
+      excerpts: [{ label: '正文用途字段', start: 0, end: 4, text: '实验过程' },
+        { label: '错误引文', start: 0, end: 4, text: '模型猜测' }],
+    } }
+  openDrawer(sample, rows[0])
+  check(drawer.innerText.includes('实验报告') && !drawer.textContent.includes('文件名指向「未归类」'), '冲突解释不准确')
+  check(drawer.querySelectorAll('blockquote').length === 1 && drawer.querySelector('blockquote').textContent === '实验过程', '未校验原文')
+  $('drawer-close').click()
+  state.proposals = []
+  state.counts = null
+  state.dirs = ['D:/示例']
+  renderPreview()
+  const requests = []
+  window.folio.invoke = async action => { requests.push(action) }
+  $('restart-preview').click()
+  check(state.step === 1 && !state.taskId && !state.dirs.length && !requests.length, '空预览无法安全返回授权页')
+  check(!$('pick-dir').disabled && !$('auth-card').hidden, '无法重新选择目录')
 }
 
 app.whenReady().then(async () => {

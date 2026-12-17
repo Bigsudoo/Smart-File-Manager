@@ -296,7 +296,7 @@
 
       /* ---------- 抽屉 / 弹窗 ---------- */
       .drawer {
-        position: fixed; top: 0; right: 0; bottom: 0; width: 380px; max-width: 86vw;
+        position: fixed; top: 0; right: 0; bottom: 0; width: 460px; max-width: 94vw;
         background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--shadow);
         transform: translateX(100%); transition: transform .18s ease; z-index: 30; display: flex; flex-direction: column;
       }
@@ -305,7 +305,21 @@
       .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
       .drawer-head h3 { max-height:4.5em; overflow:auto; margin: 0; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
       .drawer-head button { flex: none; white-space: nowrap; }
-      .drawer-body { padding: 16px 18px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+      .drawer-body { padding: 18px 20px; overflow: auto; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; }
+      .drawer-body > :not(:empty):not([hidden]) + :not(:empty):not([hidden]) { margin-top: 16px; }
+      .drawer-body h4 { margin: 0 0 5px; font-size: 14px; }
+      .drawer-body p { margin: 0; white-space: pre-wrap; }
+      .drawer-summary { background:var(--surface-2); padding:12px 14px; border-radius:var(--radius); }
+      .drawer-summary strong { display:block; margin-top:6px; color:var(--accent-strong); font-size:16px; }
+      .drawer-summary .tier { display:inline-block; padding:1px 8px; font-size:12px; margin-right:10px; }
+      .drawer-summary .low { color:var(--text); border-color:var(--muted); }
+      .drawer-body blockquote { margin:6px 0; padding:6px 12px; border-left:3px solid var(--accent); background:var(--accent-weak); white-space:pre-wrap; }
+      .drawer-body summary { cursor:pointer; font-weight:600; }
+      .drawer-body details { border-top:1px solid var(--border); padding-top:12px; }
+      .drawer-body details p { margin-top:6px; font-size:13px; }
+      .drawer-body .source-note { color:var(--muted); font-size:13px; }
+      #preview-card > .card-head { flex-wrap:wrap; align-items:center; }
+      #preview-summary { flex:1 1 240px; }
       .drawer-body .kv { display: flex; flex-direction: column; gap: 3px; }
       .drawer-body .kv em { font-style: normal; font-size: 11px; color: var(--faint); }
       .drawer-body .kv div { font-family: var(--mono); font-size: 11px; word-break: break-all; }
@@ -352,7 +366,6 @@
       .category:hover { background: var(--surface-2); }
       .category[aria-pressed=true] { color: var(--accent-strong); background: var(--accent-weak); font-weight: 600; }
       :is(#preview-card,#result-card) { margin: 18px 0; min-width: 0; }
-      #preview-card .card-head { flex-wrap: wrap; }
       #analysis-card { padding: 32px; }
       #analysis-card .row { margin-top: 22px; }
       #status:not(:empty) { display: block; margin: 10px 0; overflow-wrap: anywhere; }
@@ -643,6 +656,7 @@
               <div class="card-head">
                 <h2><span class="step-chip">STEP 3</span> 整理预览</h2>
                 <span id="preview-summary" class="hint"></span>
+                <button class="btn" id="restart-preview" type="button" title="保留本次整理记录，返回授权页选择新目录">重新选目录</button>
               </div>
               <div class="toolbar"><strong>筛选</strong>
                 <span class="count-chip" data-filter="pending" role="button" tabindex="0" title="只看待确认">待确认 <b id="count-pending">0</b></span>

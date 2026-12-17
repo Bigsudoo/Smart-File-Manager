@@ -188,6 +188,7 @@ function updateStepbar() {
   $('continue-sources').disabled = state.busy
   $('new-round').hidden = !$('continue-sources').hidden
   $('new-round').disabled = state.busy || state.scanning
+  $('restart-preview').disabled = state.busy || state.scanning
   $('action-batch').disabled = state.busy
   $('retry-failed').disabled = state.busy
   $('to-preview').hidden = !state.selectionReady
@@ -590,6 +591,7 @@ function updatePreviewToolbar() {
   $('execute-confirmed').disabled = blocked !== ''
   $('delete-preview-task').hidden = state.taskStatus !== 'ready' || state.proposals.some((item) => item.attempted)
   $('delete-preview-task').disabled = state.busy
+  $('restart-preview').disabled = state.busy || state.scanning
   const canRevert =
     !state.busy &&
     state.lastExecutionId !== null &&
@@ -616,6 +618,104 @@ function tierBadge(tier) {
 let inspectedId = null
 let drawerTimer
 
+function explainTier(evidence, leaf, reason) {
+  const clue = evidence.fileNameClue
+  switch (evidence.code) {
+    case 'nameAndBody':
+      return `文件名中的「${clue || leaf}」和正文都支持「${leaf}」，两者用途一致。`
+    case 'limitedBody':
+      if (evidence.source === 'fileName') {
+        return `文件名中的「${clue || leaf}」指向「${leaf}」。正文可读，未发现其他明确用途，但缺少独立佐证。`
+      }
+      return `正文支持「${leaf}」。要评为依据充分，文件名和正文还需分别指向同一个预设分类。`
+    case 'conflict': {
+      const supported = evidence.ruleReason.match(/正文用途指向「([^」]+)」/)?.[1]
+      const candidate = reason.match(/^建议小类为「([^」]+)」/)?.[1]
+      const suggestion = candidate ? `建议小类「${candidate}」` : '系统最初的分类建议'
+      return supported
+        ? `正文中的线索指向「${supported}」，与${suggestion}不一致。请核对原文后再决定是否归入「${supported}」。`
+        : evidence.ruleReason
+    }
+    case 'unsupported':
+      return leaf === '未归类' ? '现有信息不足以判断文件用途，请打开文件核对。'
+        : `没有找到足以说明这份文件属于「${leaf}」的原文。请核对文件内容，必要时点击「改目标」。`
+    case 'unreadable': return '未能读取有效正文，无法核对文件用途。请打开文件查看。'
+    case 'template': return '发现了待填写的栏目或填写说明，尚未找到实际结果。请确认它是否为空白模板。'
+    case 'referenceOnly': return '正文主要列出其他文件。条目里的名称、分类和说明无法证明这份清单自身的用途。'
+    case 'typeFallback': return `根据文件类型归入「${leaf}」，未分析文件内容。`
+    case 'targetInvalid': return '建议目录未通过路径检查，请点击「改目标」选择可用目录。'
+    default: return evidence.ruleReason
+  }
+}
+
+function explainDirectory(reason, destination, leaf, source) {
+  if (reason.includes('目标目录由用户指定')) return '当前目录由你指定。分类依据来自修改前的扫描结果。'
+  if (leaf === '未归类') return '暂时保留在「未归类」。可以点击「改目标」选择更合适的目录。'
+  const parts = destination.split(' › ')
+  const parent = parts.at(-2)
+  const notes = []
+  if (reason.includes('已回退规则')) notes.push('本地模型未能给出可用结果，本次采用本地规则。')
+  else if (reason.includes('模型建议')) notes.push(`本地模型建议按「${leaf}」整理。`)
+  else if (source === 'fileName') notes.push(`根据文件名建议归入「${leaf}」。`)
+  if (reason.includes('按用途映射大类') && parent) notes.push(`在预设分类中，「${leaf}」属于「${parent}」。`)
+  else if (/沿用你此前|历史大类|复用本目录/.test(reason)) notes.push('目录位置参考了你之前确认的分类。')
+  else if (reason.includes('沿用本批次')) notes.push('同批次的同类文件使用相同的大类。')
+  else if (reason.includes('本地模型归纳') && parent) notes.push(`本地模型将这类文件归入「${parent}」。`)
+  if (reason.includes('相近的小类已合并')) notes.push('相近的用途已合并到同一目录。')
+  return notes.join('')
+}
+
+function renderDrawerEvidence(body, proposal) {
+  const [origin, destination] = movementDirectories(proposal.fromPath, proposal.targetPath, state.previewScopeRoots)
+  const leaf = destination.split(' › ').at(-1)
+  const reason = proposal.reason || ''
+  const evidence = proposal.confidenceEvidence
+  const summary = el('section', 'drawer-summary')
+  const status = proposal.attempted ? '已有执行结果' : STATUS_LABEL[proposal.status] ?? proposal.status
+  summary.append(tierBadge(proposal.confidenceTier), el('span', 'source-note', status),
+    el('strong', undefined, destination), el('div', 'source-note', '原目录　' + origin))
+  body.append(summary)
+
+  function section(title, text) {
+    const block = el('section')
+    block.append(el('h4', undefined, title), el('p', undefined, text))
+    body.append(block)
+    return block
+  }
+  function details(title, lines) {
+    const block = el('details')
+    block.append(el('summary', undefined, title))
+    for (const line of lines) block.append(el('p', undefined, line))
+    body.append(block)
+  }
+  if (evidence && evidence.code !== 'legacy') {
+    const manual = reason.includes('目标目录由用户指定')
+    if (!manual) section('为什么是' + TIER_LABEL[proposal.confidenceTier] + '？', explainTier(evidence, leaf, reason))
+    const directory = explainDirectory(reason, destination, leaf, evidence.source)
+    if (directory) section('目录是怎么选的？', directory)
+    const excerpts = evidence.excerpts.filter(item => item.text && evidence.snapshot.slice(item.start, item.end) === item.text)
+    if (excerpts.length) {
+      const quotes = el('section')
+      quotes.append(el('h4', undefined, '正文依据'))
+      for (const item of excerpts) {
+        quotes.append(el('div', 'source-note', item.label), el('blockquote', undefined, item.text))
+      }
+      body.append(quotes)
+    }
+    if (evidence.modelReason) section('模型解释', evidence.modelReason)
+    const sources = { body: '正文', fileName: '文件名', fileType: '文件类型', modelReason: '模型建议', history: '历史记录' }
+    const source = sources[evidence.source] || '未核验'
+    const notes = [`证据来源　${source}`, evidence.ruleReason, reason.replace('文件名指向「未归类」；', '')]
+    if (proposal.snippet) details('查看正文片段', [proposal.snippet])
+    details('查看判定记录', notes.filter(Boolean))
+  } else {
+    section('历史分类说明', reason || '这条旧记录没有保存分类说明。')
+    if (proposal.snippet) details('查看正文片段', [proposal.snippet])
+    body.append(el('div', 'source-note', '旧记录的正文依据未经核验。'))
+  }
+  details('查看完整路径', ['原路径　' + proposal.fromPath, '目标路径　' + proposal.targetPath])
+}
+
 function openDrawer(proposal, row) {
   clearTimeout(drawerTimer)
   document.querySelector('.proposal.is-inspected')?.classList.remove('is-inspected')
@@ -624,31 +724,7 @@ function openDrawer(proposal, row) {
   $('drawer-title').textContent = proposal.fromPath.split(/[\\/]/).pop()
   const body = $('drawer-body')
   body.replaceChildren()
-  const addKv = (label, value) => {
-    const block = el('div', 'kv')
-    block.append(el('em', undefined, label))
-    block.append(el('div', undefined, value))
-    body.append(block)
-  }
-  addKv('状态', proposal.attempted ? '已有执行结果' : (STATUS_LABEL[proposal.status] ?? proposal.status))
-  addKv('置信档', TIER_LABEL[proposal.confidenceTier] ?? proposal.confidenceTier)
-  addKv('原路径', proposal.fromPath)
-  addKv('目标路径', proposal.targetPath)
-  const evidence = proposal.confidenceEvidence
-  if (evidence && evidence.code !== 'legacy') {
-    const sources = { body: '正文', fileName: '文件名', fileType: '文件类型', modelReason: '模型理由', history: '历史记录' }
-    const excerpts = evidence.excerpts.filter(item => evidence.snapshot.slice(item.start, item.end) === item.text)
-    addKv('原文引文', excerpts.length ? excerpts.map(item => `${item.label} · 「${item.text}」`).join('\n') : '无可核验引文')
-    addKv('证据来源', sources[evidence.source] ?? '未核验')
-    if (evidence.fileNameClue) addKv('文件名线索', evidence.fileNameClue)
-    addKv('定档原因', evidence.ruleReason)
-    if (evidence.modelReason) addKv('模型理由', evidence.modelReason)
-    addKv('目录建议说明', proposal.reason || '（无）')
-  } else {
-    addKv('证据来源', '旧记录，未核验')
-    addKv('历史分类说明', proposal.reason || '（无）')
-  }
-  addKv('正文片段', proposal.snippet || '本次未提取正文片段，详见分类依据')
+  renderDrawerEvidence(body, proposal)
 
   const actions = $('drawer-actions')
   actions.replaceChildren()
@@ -982,6 +1058,9 @@ function renderPreview() {
   $('preview-summary').append(state.previewScopeRoots.length > 1
     ? '。每个目录确认或排除完即可执行，其余目录保留进度。'
     : '。未归类项可改目标，或确认后移入「未归类」。')
+  if (!counts.total) {
+    $('preview-summary').textContent = '本次没有可整理的文件，可以重新选择目录。'
+  }
   const filter = state.filter ?? 'all'
   for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
     chip.classList.toggle('active', (chip.dataset.filter ?? 'all') === filter)
@@ -2499,6 +2578,7 @@ $('result-prev').onclick = () => renderResultList(state.resultPage - 1)
 $('result-next').onclick = () => renderResultList(state.resultPage + 1)
 $('continue-sources').addEventListener('click', continueSources)
 $('new-round').addEventListener('click', newRound)
+$('restart-preview').addEventListener('click', newRound)
 $('type-row').addEventListener('change', () => {
   invalidatePreview()
   updateScanButton()

@@ -781,7 +781,9 @@ export class TaskService {
       let reason = assessment.evidence.code === 'referenceOnly' ? assessment.evidence.ruleReason
         : broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
       if (assessment.evidence.code === 'conflict' && !reason.includes('冲突')) {
-        reason = `文件名指向「${titleLeaf}」；${assessment.evidence.ruleReason}；${reason}`
+        const candidateLabel = original?.evidence.code === 'conflict'
+          ? `文件名指向「${titleLeaf}」` : `建议小类为「${evidenceLeaf}」`
+        reason = `${candidateLabel}；${assessment.evidence.ruleReason}；${reason}`
       }
       let unplaced = !classification.modelReviewDirectory && !placement && Boolean(categoryTree?.unplaced.has(placementKey))
       if (placement) {
