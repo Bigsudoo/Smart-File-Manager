@@ -16,20 +16,21 @@ function collectPreviewGroups(proposals, scopeRoots) {
   }).sort((a, b) => b.path.length - a.path.length)
 
   for (const proposal of proposals) {
-    const unclassified = proposal.topic === null || proposal.topic === '未归类'
+    const excluded = proposal.status === 'excluded'
+    const unclassified = excluded || proposal.topic === null || proposal.topic === '未归类'
     const directory = targetDirectory(proposal.targetPath)
     const path = directory.replaceAll('\\', '/').replace(/\/+$/, '')
     const key = previewPathKey(path)
     const scope = unclassified ? null : roots.find((root) => key === root.key || key.startsWith(`${root.key}/`))
     const root = scope && key !== scope.key ? scope : null
-    const names = root ? path.slice(root.path.length + 1).split('/') : [unclassified ? '未归类（需复核）' : directory]
+    const names = excluded ? ['已排除文件'] : root ? path.slice(root.path.length + 1).split('/') : [unclassified ? '未归类（需复核）' : directory]
     let children = groups
     let currentPath = root?.path ?? ''
     let group
     for (const [depth, name] of names.entries()) {
       const absolute = root ? (currentPath += `/${name}`) : path
       const groupPath = unclassified ? name : (directory.includes('\\') ? absolute.replaceAll('/', '\\') : absolute)
-      const groupKey = unclassified ? 'unclassified' : `directory:${previewPathKey(absolute)}`
+      const groupKey = excluded ? 'excluded' : unclassified ? 'unclassified' : `directory:${previewPathKey(absolute)}`
       group = children.get(groupKey)
       if (!group) {
         group = {
@@ -128,8 +129,14 @@ function previewFolderItems(folder, ranked, searching) {
   return ranked.filter(item => included.has(item))
 }
 
+function isManuallyReviewed(item) {
+  return item.confidenceTier === 'low' && item.status !== 'excluded' && item.topic &&
+    item.topic !== '未归类' && item.reason?.startsWith('目标目录由用户指定')
+}
+
 function matchesPreviewFilter(item, filter) {
-  if (filter === 'review') return item.confidenceTier === 'low'
+  if (filter === 'reviewed') return Boolean(isManuallyReviewed(item))
+  if (filter === 'review') return item.status !== 'excluded' && item.confidenceTier === 'low' && !isManuallyReviewed(item)
   return filter === 'all' || item.status === filter
 }
 

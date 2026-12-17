@@ -266,6 +266,34 @@ async function exercise() {
   showPage('organize')
   state.sourceRoot = null
   state.conflicts = []
+  state.sourceRoot = roots[0]
+  state.previewScopeRoots = roots
+  state.folderTrail = []
+  state.proposals = [
+    { ...make(roots[0], 'one', 'abc.md', '教学'), topic:'教学', reason:'目标目录由用户指定', confidenceTier:'low', status:'confirmed' },
+    { ...make(roots[0], 'two', 'def.md', '未归类'), topic:'未归类', confidenceTier:'low', status:'pending' },
+    { ...make(roots[0], 'three', 'ghi.md', '未归类'), topic:'未归类', confidenceTier:'low', status:'excluded' },
+    { ...make(roots[1], 'four', 'jkl.md', '教学'), topic:'教学', status:'confirmed' },
+  ]
+  state.category = 'unclassified'
+  state.filter = 'review'
+  renderPreview()
+  check(!$('count-review').parentElement.hidden && state.visibleItems.length === 1, '需复核混入已排除文件')
+  state.category = 'directory:d:/甲/教学'
+  renderPreview()
+  check($('count-review').parentElement.hidden && $('preview-groups').querySelector('.tier.reviewed'), '人工复核标识错误')
+  check(executionPlan().items.length === 1 && !$('execute-confirmed').disabled, '已确认分类应能单独执行')
+  state.proposals.push({ ...make(roots[0], 'five', 'xyz.md', '教学'), topic:'教学', status:'pending' })
+  state.filter = 'reviewed'
+  renderPreview()
+  check(state.visibleItems.length === 1 && $('execute-confirmed').disabled, '筛选不应绕过分类完整性检查')
+  state.category = 'excluded'
+  renderPreview()
+  check(state.visibleItems.length === 1 && state.visibleItems[0].id === 'three' &&
+    $('category-list').lastElementChild.textContent.includes('已排除文件'), '排除项未单独置底')
+  state.category = null
+  state.previewScopeRoots = ['D:/示例']
+  state.sourceRoot = null
   state.proposals = []
   state.counts = null
   state.dirs = ['D:/示例']

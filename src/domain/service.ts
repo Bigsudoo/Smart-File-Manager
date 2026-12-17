@@ -211,7 +211,7 @@ export interface ListProposalsOptions {
 }
 
 export interface ExecuteOptions {
-  scope?: 'all' | 'group' | 'sources'
+  scope?: 'all' | 'group' | 'sources' | 'categories'
   sourceRoots?: string[]
   groupPath?: string | null
   /** 单批上限（D-03），默认 2000。 */
@@ -1298,7 +1298,8 @@ export class TaskService {
     }
 
     // BR-02：存在未决冲突时显式阻断，避免用户以为整批都执行了（冲突项不会被静默跳过）。
-    const bySource = options.scope === 'sources'
+    const categories = options.scope === 'categories'
+    const bySource = options.scope === 'sources' || categories
     if (options.sourceRoots !== undefined && !bySource) throw new DomainError('E_INVALID_ARGUMENT', '请指定来源目录执行范围')
     const unresolvedConflicts = bySource ? 0 : this.countUnresolvedConflicts(taskId)
     if (unresolvedConflicts > 0) {
@@ -1318,8 +1319,18 @@ export class TaskService {
       throw new DomainError('E_INVALID_ARGUMENT', '来源必须是本任务授权的目录')
     }
     const selectedRoots = new Set(requested)
+    let checked: ExecutionRow[] | undefined
     let selection = options.selection
     if (bySource) {
+      // 先核对清单的 ID、确认状态和目标快照，再按实际目标目录检查未入选的同组文件。
+      let directories: Set<string> | undefined
+      if (categories) {
+        if (requested?.length !== 1 || !Array.isArray(selection)) {
+          throw new DomainError('E_INVALID_ARGUMENT', '按分类执行需要指定一个来源及已确认文件清单')
+        }
+        checked = selectExecutionRows(this.db, taskId, limit, selection)
+        directories = new Set(selection.map(item => foldFilesystemPath(dirname(item.targetPath))))
+      }
       const candidates = this.db.prepare(`SELECT p.id, p.target_path, p.status, f.abs_path
         FROM proposals p JOIN files f ON f.id = p.file_id
         WHERE p.task_id = ? AND p.status IN ('pending','confirmed','conflict') AND ${UNATTEMPTED}
@@ -1328,6 +1339,7 @@ export class TaskService {
       for (const row of candidates) {
         const root = roots.find(path => isWithin(row.abs_path, path))
         if (!root || !selectedRoots.has(root)) continue
+        if (directories && !directories.has(foldFilesystemPath(dirname(row.target_path)))) continue
         if (row.status === 'conflict') throw new DomainError('E_NAME_CONFLICT', '所选目录仍有未处理的冲突')
         if (row.status !== 'confirmed') throw new DomainError('E_TASK_STATE_INVALID', '请先确认或排除所选目录的全部文件')
         eligible.set(row.id, row.target_path)
@@ -1338,7 +1350,7 @@ export class TaskService {
         throw new DomainError('E_INVALID_ARGUMENT', '执行清单包含所选来源之外的文件')
       }
     }
-    const rows = selectExecutionRows(this.db, taskId, limit, selection)
+    const rows = checked ?? selectExecutionRows(this.db, taskId, limit, selection)
     if (rows.length === 0) throw new DomainError('E_INVALID_ARGUMENT', '没有尚未执行的已确认建议')
     this.taskState.claimExecution(taskId, ['ready'])
     return this.runExecutionRows(task, rows)

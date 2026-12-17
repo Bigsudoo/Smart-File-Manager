@@ -30,7 +30,7 @@ const TASK_LABEL = {
   draft: '草稿',
 }
 
-const TIER_LABEL = { high: '依据充分', medium: '依据一般', low: '需复核' }
+const TIER_LABEL = { high: '依据充分', medium: '依据一般', low: '需复核', reviewed: '已复核' }
 const STATUS_LABEL = { pending: '待确认', confirmed: '已确认', excluded: '已排除', conflict: '同名冲突' }
 
 /** 错误码 → 人话（结果页展示「发生了什么」）。 */
@@ -183,7 +183,7 @@ function updateStepbar() {
   const available = [true, state.scanning || state.selectionReady, state.selectionReady, state.hasResult]
   $('categories').hidden = step !== 3
   $('source-tabs').hidden = step !== 3 || state.previewScopeRoots.length < 2
-  $('continue-sources').hidden = !state.hasResult || state.taskStatus !== 'ready' || state.previewScopeRoots.length < 2
+  $('continue-sources').hidden = !state.hasResult || state.taskStatus !== 'ready'
   $('continue-sources').disabled = state.busy
   $('new-round').hidden = !$('continue-sources').hidden
   $('new-round').disabled = state.busy || state.scanning
@@ -515,17 +515,18 @@ function pendingIds() {
 }
 
 function pendingSelection(items = state.visibleItems) {
-  const tiers = { high: 0, medium: 0, low: 0 }
+  const tiers = { high: 0, medium: 0, low: 0, reviewed: 0 }
   const ids = []
   let pending = 0
   let selectedLow = 0
   for (const item of items) {
     if (item.status !== 'pending') continue
     pending += 1
-    tiers[item.confidenceTier] += 1
+    const tier = isManuallyReviewed(item) ? 'reviewed' : item.confidenceTier
+    tiers[tier] += 1
     if (state.selected.has(item.id)) {
       ids.push(item.id)
-      if (item.confidenceTier === 'low') selectedLow += 1
+      if (tier === 'low') selectedLow += 1
     }
   }
   return { pending, tiers, ids, selectedLow }
@@ -567,23 +568,23 @@ function updatePreviewToolbar() {
   $('confirm-selected').disabled ||= state.taskStatus !== 'ready'
   $('retarget-selected').disabled = !retargetItems(state.proposals).length || state.busy || state.taskStatus !== 'ready'
   if (multi) $('preview-selection-summary').append(' · 所有目录共勾选 ' + selected + ' 条待确认')
+  const plan = executionPlan()
+  const across = $('execute-sources')
   const ready = multi ? readySources() : []
-  $('execute-confirmed').textContent = multi
-    ? (ready.length ? '执行已确认目录（' + ready.length + '）' : '执行已确认目录')
-    : '执行全部已确认项（' + state.executionReadyCount + '）'
-  const confirmed = state.executionReadyCount
-  // BR-02：切换预览筛选时也要显示未决冲突的阻塞原因。
-  const unresolved = state.conflicts.filter((item) => !item.resolved).length
+  across.hidden = !ready.length || Boolean(state.category) || (ready.length === 1 && ready[0][0] === state.sourceRoot)
+  across.disabled = state.busy || state.taskStatus !== 'ready'
+  across.textContent = '执行完整来源（' + ready.length + ' 个来源）'
+  $('execute-confirmed').textContent = (plan.scope === 'all' ? '执行全部已确认项' : '执行已确认分类') + '（' + plan.items.length + ' 个文件）'
   const note = $('preview-execute-note')
   let blocked = ''
   if (state.busy) blocked = '正在处理，请等待当前操作完成。'
   else if (state.taskStatus !== 'ready') blocked = '当前任务状态不允许执行。'
-  else if (state.proposals.some(p => p.requiresRescan && p.status !== 'excluded')) {
+  else if (plan.items.some(p => p.requiresRescan)) {
     blocked = '旧任务缺少文件校验信息。请返回「授权」，核对目录与排除项后重新扫描。'
   }
-  else if (multi && !ready.length) blocked = '请在任一目录中确认或排除所有文件，并处理该目录的冲突。'
-  else if (!multi && unresolved > 0) blocked = `还有 ${unresolved} 条同名冲突。点击「同名检查」，选择改名、改目录或跳过。`
-  else if (confirmed === 0) blocked = '请勾选要整理的文件，再点击「确认所选」。'
+  else if (state.category === 'excluded') blocked = '已排除文件保留在原位置，不参与执行。'
+  else if (!plan.items.length) blocked = plan.scope === 'all' ? '请勾选要整理的文件，再点击「确认所选」。'
+    : '请先确认或排除同一目标目录中的全部文件，并处理该目录的同名冲突。'
   note.textContent = blocked
   note.hidden = blocked === ''
   $('execute-confirmed').disabled = blocked !== ''
@@ -671,7 +672,7 @@ function renderDrawerEvidence(body, proposal) {
   const evidence = proposal.confidenceEvidence
   const summary = el('section', 'drawer-summary')
   const status = proposal.attempted ? '已有执行结果' : STATUS_LABEL[proposal.status] ?? proposal.status
-  summary.append(tierBadge(proposal.confidenceTier), el('span', 'source-note', status),
+  summary.append(tierBadge(isManuallyReviewed(proposal) ? 'reviewed' : proposal.confidenceTier), el('span', 'source-note', status),
     el('strong', undefined, destination), el('div', 'source-note', '原目录　' + origin))
   body.append(summary)
 
@@ -878,7 +879,7 @@ function renderProposalRow(proposal, onSelectionChange = () => {}) {
   })
   actions.append(detail)
 
-  row.append(check, tierBadge(proposal.confidenceTier), body, status, actions)
+  row.append(check, tierBadge(isManuallyReviewed(proposal) ? 'reviewed' : proposal.confidenceTier), body, status, actions)
   row.addEventListener('click', () => openDrawer(proposal, row))
   return row
 }
@@ -1016,6 +1017,23 @@ function sourceSummary(items) {
   return lines
 }
 
+// 按来源与实际目标目录检查完整性，搜索和筛选不能缩小检查范围。
+function executionPlan() {
+  const source = state.previewScopeRoots.length === 1 ? state.previewScopeRoots[0] : state.sourceRoot
+  const items = reviewItems().filter(item => !item.attempted && item.status !== 'excluded')
+  const confirmed = items.filter(item => item.status === 'confirmed')
+  if (!state.category && state.previewScopeRoots.length === 1 && !state.conflicts.some(row => !row.resolved)) {
+    return { scope:'all', items:confirmed }
+  }
+  let folder = state.categoryTree
+  for (const key of state.folderTrail) folder = folder?.children.get(key)
+  const included = state.category ? new Set(folder ? previewFolderItems(folder, [], false) : []) : null
+  const directory = item => previewPathKey(targetDirectory(item.targetPath).replaceAll('\\', '/'))
+  const blocked = new Set(items.filter(item => item.status !== 'confirmed').map(directory))
+  return { scope:'categories', sourceRoots:[source],
+    items:confirmed.filter(item => (!included || included.has(item)) && !blocked.has(directory(item))) }
+}
+
 function readySources() {
   return [...sourceBuckets(state.proposals)].filter(([root, items]) =>
     state.previewScopeRoots.includes(root) &&
@@ -1075,24 +1093,28 @@ function renderPreview() {
   const counts = state.counts ?? { total: 0, pending: 0, confirmed: 0, excluded: 0, conflict: 0, needReview: 0 }
   $('preview-summary').textContent = `共 ${counts.total} 条 · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
   $('preview-summary').append(state.previewScopeRoots.length > 1
-    ? '。每个目录确认或排除完即可执行，其余目录保留进度。'
+    ? '。每个分类确认或排除完即可单独执行，其他分类保留进度。'
     : '。未归类项可改目标，或确认后移入「未归类」。')
   if (!counts.total) {
     $('preview-summary').textContent = '本次没有可整理的文件，可以重新选择目录。'
   }
+  const scoped = sourceItems()
+  const categories = collectPreviewGroups(scoped, state.previewScopeRoots)
+  if (!categories.has(state.category)) state.category = null
+  const unclassified = state.category === 'unclassified'
+  const excluded = state.category === 'excluded'
+  if (excluded || (state.filter === 'review' && !unclassified) || (state.filter === 'reviewed' && unclassified)) state.filter = 'all'
   const filter = state.filter ?? 'all'
   for (const chip of document.querySelectorAll('#preview-card .count-chip')) {
+    chip.hidden = excluded || (chip.dataset.filter === 'review' && !unclassified) ||
+      (chip.dataset.filter === 'reviewed' && unclassified)
     chip.classList.toggle('active', (chip.dataset.filter ?? 'all') === filter)
   }
-  const scoped = sourceItems()
   const terms = searchTerms($('folder-query').value)
   state.folderTerms = terms
   const ranked = rankedFiles(scoped, terms)
   const visible = ranked.filter(item => matchesPreviewFilter(item, filter))
-  const groups = collectPreviewGroups(visible, state.previewScopeRoots)
-  // 状态筛选后保留空分类，避免批量操作范围意外扩大到全部文件。
-  const categories = filter === 'all' && !terms.length ? groups : collectPreviewGroups(scoped, state.previewScopeRoots)
-  if (!categories.has(state.category)) state.category = null
+  const groups = filter === 'all' && !terms.length ? categories : collectPreviewGroups(visible, state.previewScopeRoots)
   renderLocation(categories)
   state.categoryTree = categories.get(state.category)
   let active = groups.get(state.category)
@@ -1103,12 +1125,12 @@ function renderPreview() {
   }
   // 在应用状态筛选前统计当前目录，保留其他筛选项的数量。
   const items = previewFolderItems(folder, ranked, terms.length > 0)
-  for (const status of ['pending', 'confirmed', 'conflict', 'review']) {
+  for (const status of ['pending', 'confirmed', 'conflict', 'review', 'reviewed']) {
     $('count-' + status).textContent = String(items.filter(item => matchesPreviewFilter(item, status)).length)
   }
   state.visibleItems = folder ? items.filter(item => matchesPreviewFilter(item, filter)) : visible
   if (filter !== 'all') {
-    const label = { pending: '待确认', confirmed: '已确认', conflict: '冲突', review: '需复核' }[filter] ?? filter
+    const label = { pending: '待确认', confirmed: '已确认', conflict: '冲突', review: '需复核', reviewed: '已复核' }[filter] ?? filter
     $('preview-summary').textContent += ` · 筛选：${label} ${state.visibleItems.length} 条`
   }
   renderCategories(categories, groups, visible.length)
@@ -1163,8 +1185,10 @@ function renderCategories(categories, groups, total) {
   all.append(el('span', '', '全部文件'), el('small', '', String(total)))
   all.onclick = () => select(null, [])
   list.append(all)
-  const sorted = [...categories.values()].sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+  const rank = group => group.key === 'excluded' ? 2 : group.key === 'unclassified' ? 0 : 1
+  const sorted = [...categories.values()].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label, 'zh-CN'))
   renderFolderTree(list, sorted, [state.category, ...state.folderTrail], (node, path) => {
+    if (node.key === 'excluded') return node.count
     let group = groups.get(path[0])
     for (const key of path.slice(1)) group = group?.children.get(key)
     return group?.count ?? 0
@@ -1248,7 +1272,7 @@ async function confirmSelected(across = false) {
   const remainingLow = tiers.low - selectedLow
   const lowNote = remainingLow === 0 ? '' : selectedLow === 0 ? '（未勾选）' : `（${remainingLow} 条未勾选）`
   const lines = [
-    `共 ${pending} 条：依据充分 ${tiers.high}、依据一般 ${tiers.medium}、需复核 ${tiers.low}${lowNote}（${across ? '全部目录' : '当前列表'}）`,
+    `共 ${pending} 条：依据充分 ${tiers.high}、依据一般 ${tiers.medium}、已复核 ${tiers.reviewed}、需复核 ${tiers.low}${lowNote}（${across ? '全部目录' : '当前列表'}）`,
     `本次确认所选 ${ids.length} 条。`,
     ...sourceSummary(items.filter((item) => chosen.has(item.id))),
   ]
@@ -1578,20 +1602,16 @@ async function retryFailed(report) {
   }
 }
 
-async function executeConfirmed() {
+async function executeConfirmed(across = false) {
   if (!state.taskId || state.busy) return
   const taskId = state.taskId
-  const unresolved = state.conflicts.filter((item) => !item.resolved).length
   const multi = state.previewScopeRoots.length > 1
-  if (!multi && unresolved > 0) {
-    return setStatus(`仍有未决冲突 ${unresolved} 条，请先在冲突清单处理后再执行`)
-  }
-  // FR-10：执行确认和结果检索需覆盖全部分页，不能只依据当前预览页。
-  const evidence = new Map(state.proposals.map((item) => [item.id, item]))
-  const ready = multi ? readySources() : []
-  const sourceRoots = ready.map(([root]) => root)
-  const eligible = multi ? ready.flatMap(([, items]) => items) : [...evidence.values()]
-  const confirmed = eligible.filter((item) => !item.attempted && item.status === 'confirmed')
+  const evidence = new Map(state.proposals.map(item => [item.id, item]))
+  const ready = across ? readySources() : []
+  const { scope, sourceRoots, items: confirmed } = across ? {
+    scope:'sources', sourceRoots:ready.map(([root]) => root),
+    items:ready.flatMap(([, group]) => group.filter(item => !item.attempted && item.status === 'confirmed')),
+  } : executionPlan()
   if (!confirmed.length || confirmed.some(item => item.requiresRescan)) return
   const targetDirs = [...new Set(confirmed.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))]
   let settings = null
@@ -1626,7 +1646,7 @@ async function executeConfirmed() {
     const selection = confirmed.map(({id, targetPath}) => ({proposalId:id, targetPath}))
     for (let offset = 0; offset < selection.length; offset += maxBatch) {
       const report = await invoke(`POST /v1/tasks/${taskId}/executions`, {
-        ...(multi ? {scope:'sources', sourceRoots} : {}), limit:maxBatch,
+        scope, sourceRoots, limit:maxBatch,
         selection:selection.slice(offset, offset + maxBatch),
       })
       reports.push(report)
@@ -2562,7 +2582,8 @@ $('confirm-across').addEventListener('click', () => confirmSelected(true))
 $('exclude-selected').addEventListener('click', excludeSelected)
 $('unconfirm-selected').addEventListener('click', unconfirmSelected)
 $('retarget-selected').addEventListener('click', retargetSelected)
-$('execute-confirmed').addEventListener('click', executeConfirmed)
+$('execute-confirmed').addEventListener('click', () => executeConfirmed())
+$('execute-sources').addEventListener('click', () => executeConfirmed(true))
 $('revert-all').addEventListener('click', () => revertExecution('all'))
 $('revert-recoverable').addEventListener('click', () => revertExecution('recoverableOnly'))
 $('save-rules').addEventListener('click', saveRules)

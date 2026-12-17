@@ -25,6 +25,39 @@ afterEach(async () => {
 })
 
 describe('执行拆批（D-03）', () => {
+  it('FR-09：按来源和目标分类执行，同类待确认阻断，其他分类冲突和排除项不阻断', async () => {
+    const a = join(workDir, 'A')
+    const b = join(workDir, 'B')
+    for (const name of ['a.txt', 'b.txt', 'keep.txt', 'other.txt']) await touch(a, name, name)
+    await touch(b, 'outside.txt', '乙')
+    const task = await service.createTask({ rangeRoots: [a, b] })
+    await scanAndWait(service, task.id)
+    const items = service.listProposals(task.id).items
+    const id = (name: string) => items.find(p => p.fileName === name)!.id
+    const targetPath = join(a, '完成')
+    service.patchProposals(task.id, [
+      { op: 'setTarget', targetPath, proposalIds: ['a.txt', 'b.txt', 'keep.txt'].map(id) },
+      { op: 'setTarget', targetPath: join(a, '其他'), proposalIds: [id('other.txt')] },
+      { op: 'exclude', proposalIds: [id('keep.txt')] },
+      { op: 'confirm', proposalIds: [id('a.txt')] },
+    ])
+    await touch(join(a, '其他'), 'other.txt', '占用')
+    await service.detectConflicts(task.id)
+    const selected = (name: string) => ({ proposalId: id(name), targetPath: join(targetPath, name) })
+    const options = { scope: 'categories' as const, sourceRoots: [a], selection: [selected('a.txt')] }
+    await assert.rejects(service.execute(task.id, options), { code: 'E_TASK_STATE_INVALID' })
+    service.patchProposals(task.id, [{ op: 'confirm', proposalIds: [id('b.txt')] }])
+    options.selection.push(selected('b.txt'))
+    await assert.rejects(service.execute(task.id, { ...options, sourceRoots: [b] }))
+    await assert.rejects(service.execute(task.id, { ...options, selection: [{ ...selected('a.txt'), targetPath: join(a, '错.txt') }] }))
+    const result = await service.execute(task.id, options)
+    assert.equal(result.counts.success, 2)
+    assert.equal(service.getTask(task.id).status, 'ready')
+    for (const file of [join(a, 'keep.txt'), join(a, 'other.txt'), join(b, 'outside.txt'), ...options.selection.map(s => s.targetPath)]) {
+      assert.ok((await stat(file)).isFile())
+    }
+  })
+
   it('FR-09：多个确认完毕的来源可一起执行，排除项留在原处', async () => {
     const roots = [join(workDir, 'A'), join(workDir, 'B')]
     await touch(roots[0]!, 'a.txt', '甲')

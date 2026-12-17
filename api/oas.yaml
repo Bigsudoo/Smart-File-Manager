@@ -1856,7 +1856,8 @@ components:
       properties:
         scope:
           type: string
-          enum: [all, group, sources]
+          enum: [all, group, sources, categories]
+          description: categories 按所选来源内的目标目录分批。清单涉及的每个目标目录中，未执行且未排除的文件须全部确认。
           default: all
         sourceRoots:
           type: array
@@ -1864,7 +1865,7 @@ components:
           uniqueItems: true
           items:
             type: string
-          description: scope=sources 时必填，必须为本任务授权的来源根目录，按原文件所属最深根匹配
+          description: sources 和 categories 必填，必须为本任务授权的来源根目录，按原文件所属最深根匹配。categories 限一个来源。
         groupPath:
           type: string
           nullable: true
