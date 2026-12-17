@@ -746,6 +746,34 @@ describe('使用小类映射确定大类（FR-06）', () => {
 })
 
 describe('本机模型归纳目录树', () => {
+  it('D-01：模型使用合同别名时先归一，沿用同一套正文证据重新定档', async () => {
+    const files = new Map([
+      ['合同协议-设备巡检服务协议.txt', '服务协议'],
+      ['合同协议-设备巡检服务协议（第一阶段）.txt', '巡检服务协议'],
+    ])
+    for (const [name] of files) await touch(scanRoot, name, '服务范围见正文。'.repeat(75) + '\n双方约定按周巡检。')
+    const calls: ModelFilePayload[] = []
+    let groupingCalls = 0
+    const service = createService(async () => {
+      groupingCalls++
+      return []
+    }, calls, name => files.get(name)!)
+    for (const mode of ['local', 'rules'] as const) {
+      if (mode === 'rules') service.patchModelConfig({ mode })
+      const task = await service.createTask({ rangeRoots: [scanRoot] })
+      assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+      for (const item of service.listProposals(task.id).items) {
+        assert.equal(item.targetPath, join(scanRoot, '文书档案', '合同', item.fileName))
+        assert.equal(item.confidenceTier, 'high')
+        assert.equal(item.confidenceEvidence?.code, 'nameAndBody')
+        assert.ok(item.confidenceEvidence?.excerpts.some(quote => quote.text === '双方约定'))
+        assert.doesNotMatch(item.reason, /模型建议的新目录/)
+      }
+    }
+    assert.deepEqual(new Set(calls.map(file => file.fileName)), new Set(files.keys()))
+    assert.equal(groupingCalls, 0, '已归一的合同小类无需模型归纳大类')
+  })
+
   it('D-01：归纳改动小类后按最终小类重新定档，正文支持最终小类时仍可给高档', async () => {
     await touch(scanRoot, '笔记.md', '本文件为笔记。')
     await touch(scanRoot, '工作总结.md', '阅读说明。'.repeat(90) + '\n本文件为工作成果。')

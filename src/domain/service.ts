@@ -2009,10 +2009,11 @@ export class TaskService {
     const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
       const category = normalizeCategoryName(classification.subdir)
       if (!category) return null
+      const canonicalCategory = canonicalLeaf(category)
       const conflict = conflicts.get(file.absPath)
       const parsed = snippets?.get(file.absPath)
-      if (conflict && canonicalLeaf(category) === canonicalLeaf(conflict.named)) {
-        const body = assessBodyConfidence({ leaf: canonicalLeaf(category), fileType: file.fileType,
+      if (conflict && canonicalCategory === canonicalLeaf(conflict.named)) {
+        const body = assessBodyConfidence({ leaf: canonicalCategory, fileType: file.fileType,
           snapshot: parsed?.evidenceText ?? parsed?.snippet ?? '' })
         if (body.tier === 'low') return null
       }
@@ -2022,20 +2023,19 @@ export class TaskService {
       const modelReviewDirectory = redirect
         ? await chooseCategoryDirectory(root, redirect.topic, redirect.leaf, false, checkDirectory)
         : undefined
-      if (redirect ? !modelReviewDirectory : !await checkDirectory(join(root, canonicalLeaf(category)))) return null
-      const categoryKey = process.platform === 'win32' ? category.toLowerCase() : category
-      const subdir = additionalCategories.get(categoryKey) ?? category
-      const leaf = canonicalLeaf(subdir)
-      const isNew = !CLASSIFICATION_SUBDIRS.has(leaf)
-      if (!redirect && !CLASSIFICATION_SUBDIRS.has(subdir)) additionalCategories.set(categoryKey, subdir)
+      if (redirect ? !modelReviewDirectory : !await checkDirectory(join(root, canonicalCategory))) return null
+      const categoryKey = process.platform === 'win32' ? canonicalCategory.toLowerCase() : canonicalCategory
+      const subdir = additionalCategories.get(categoryKey) ?? canonicalCategory
+      const isNew = !CLASSIFICATION_SUBDIRS.has(subdir)
+      if (!redirect && isNew) additionalCategories.set(categoryKey, subdir)
       const accepted: Classification = {
         ...classification,
         subdir,
-        topic: redirect?.topic ?? (isNew ? subdir : classification.topic),
+        topic: redirect?.topic ?? (isNew ? subdir : canonicalLeaf(classification.topic)),
         keywords: verifiedCategoryKeywords('', classification.snippet, classification.keywords),
         modelReviewDirectory,
         reason: redirect ? `${classification.reason}；模型把小类填成了大类名，已按大类处理`
-          : modelCategoryReason(classification.reason, isNew, leaf !== subdir),
+          : modelCategoryReason(classification.reason, isNew, category !== subdir),
       }
       if (conflict) accepted.reason = conflict.reason + '；' + accepted.reason
       result.set(file.absPath, accepted)

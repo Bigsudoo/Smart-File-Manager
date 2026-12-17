@@ -49,6 +49,17 @@ describe('文件名与模型理由的小类证据（FR-06）', () => {
 })
 
 describe('歧义判定：analyzeRuleMatches', () => {
+  it('FR-06：显式别名归一，保留不同用途及模板名称', () => {
+    for (const [alias, leaf] of [
+      ['服务协议', '合同'], ['设备巡检服务协议', '合同'], ['教学讲义', '课件'],
+      ['作业任务', '作业'], ['会议讨论记录', '会议纪要'], ['报销凭证', '票据'],
+      ['物资采购单', '采购订单'], ['订房确认单', '出行预订'], ['项目排期表', '项目任务'],
+    ]) assert.equal(canonicalLeaf(alias!), leaf)
+    for (const distinct of ['协议说明', '合同模板', '网络协议', '服务安排', '报价单', '采购订单']) {
+      assert.equal(canonicalLeaf(distinct), distinct)
+    }
+  })
+
   it('D-01：一组正文证据即可与文件名相互印证，重复标题、空表头和新小类均不能升档', () => {
     const classify = (leaf: string, snapshot: string, clue?: string) => assessBodyConfidence({
       leaf, snapshot, fileType: 'document', titleMatch: clue ? { leaf, clue } : undefined,

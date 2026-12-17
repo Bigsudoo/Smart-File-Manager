@@ -9,7 +9,6 @@ export const FOLDED_PRESET_SUBDIRS = new Set([...CLASSIFICATION_SUBDIRS].map((su
 
 const CATEGORY_LEAF_ALIASES = new Map<string, string>([
   ['申请', '申请材料'],
-  ['合同协议', '合同'],
   ['加工合同', '合同'],
   ['租赁合同', '合同'],
   ['借用协议', '合同'],
@@ -26,23 +25,32 @@ const CATEGORY_LEAF_ALIASES = new Map<string, string>([
   ['交通票据', '票据'],
   ['费用记录', '票据'],
   ['支出记录', '票据'],
+  ['报销凭证', '票据'],
   ['教学课件', '课件'],
+  ['教学讲义', '课件'],
+  ['课程课件', '课件'],
   ['教学文档', '课件'],
   ['教学材料', '课件'],
   ['会议记录', '会议纪要'],
   ['会议议程', '会议纪要'],
+  ['会议讨论记录', '会议纪要'],
+  ['会议纪要记录', '会议纪要'],
   ['实验记录', '实验报告'],
   ['课程作业', '作业'],
   ['作业提交', '作业'],
   ['课后作业', '作业'],
   ['作业上传', '作业'],
+  ['作业任务', '作业'],
+  ['作业任务书', '作业'],
 ])
 
 /** FR-06：将已校验的小类名称按固定别名归一。 */
 export function canonicalLeaf(leaf: string): string
 export function canonicalLeaf(leaf: string | null): string | null
 export function canonicalLeaf(leaf: string | null): string | null {
-  return leaf === null ? null : CATEGORY_LEAF_ALIASES.get(leaf) ?? PURPOSE_NAMES.get(leaf.normalize('NFKC').trim().toLowerCase()) ?? leaf
+  if (leaf === null) return null
+  const normalized = leaf.normalize('NFKC').trim().toLowerCase()
+  return CATEGORY_LEAF_ALIASES.get(normalized) ?? PURPOSE_NAMES.get(normalized) ?? leaf
 }
 
 export const CATEGORY_TOPICS = [
