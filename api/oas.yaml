@@ -1331,6 +1331,7 @@ components:
           description: 与正文分别支持同一小类的文件名命中词，不计作正文引文
         excerpts:
           type: array
+          description: 本地规则找到或经本地核验的模型定位引文，每段均可按偏移在快照中复现
           items:
             type: object
             required: [label, start, end, text, kindEvidence]
@@ -1344,7 +1345,7 @@ components:
         modelReason: { type: string, nullable: true }
     ConfidenceTier:
       type: string
-      description: 置信档（D-01：默认只勾选 high）
+      description: 置信档（D-01：待确认的 high 和 medium 默认勾选）
       enum: [high, medium, low]
 
     ExecutionResult:

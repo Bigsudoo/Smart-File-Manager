@@ -111,36 +111,27 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(proposalOf(service, taskId, '问题讨论.pdf').confidenceTier, 'low')
   })
 
-  it('本地向量分组只请模型判断两份代表，其余保留人工确认', async () => {
+  it('相似但不同名的文件各自返回小类，不使用代表文件的结果', async () => {
     const text = '园区周末将暂停供水，请居民在维护窗口前准备。恢复时间和咨询联系方式由社区统一公布。'
     const count = 34
     for (let index = 0; index < count; index += 1) await touch(scanRoot, `附件-${index}-通行告示.txt`, text)
-    let disagree = false
     const rec = recorder((files) => files.map((file, index) => ({
-      fileIndex: index + 1, subdir: disagree && index % 2 === 1 ? '笔记' : '通行告示', topic: null, keywords: [],
+      fileIndex: index + 1, subdir: '通行告示', topic: null, keywords: [],
       confidenceTier: 'high' as const, reason: file.fileName,
     })).reverse())
     const service = new TaskService(db, fakePolicy(), undefined, undefined, undefined, (config) => ({
       ...rec.factory(config),
-      async listModels() { return ['qwen3-embedding:0.6b'] },
-      async embedTexts(_model, inputs) { return inputs.map(() => [1, 0]) },
+      async listModels() { throw new Error('本次分类无需列表发现') },
+      async embedTexts() { throw new Error('本次分类无需嵌入') },
     }))
     service.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'fake-model' })
     const taskId = await scanNewTask(service)
     const suggestions = service.listProposals(taskId).items.filter((item) => item.fileName.startsWith('附件-'))
-    assert.equal(rec.calls.flat().filter((file) => file.fileName.startsWith('附件-')).length, 2)
+    assert.equal(rec.calls.flat().filter((file) => file.fileName.startsWith('附件-')).length, count)
     assert.equal(suggestions.length, count)
-    const seeded = suggestions.filter((item) => !item.reason.includes('语义分组'))
-    assert.equal(seeded.length, 2)
-    assert.ok(seeded.every((item) => item.reason.includes(item.fileName)), '模型乱序回传仍按编号对齐')
+    assert.ok(suggestions.every((item) => item.reason.includes(item.fileName)), '模型乱序回传仍按编号对齐')
     assert.ok(suggestions.every((item) => item.topic === '通行告示' && item.confidenceTier === 'low' && item.status === 'pending'))
 
-    disagree = true
-    rec.calls.length = 0
-    service.patchModelConfig({ model: 'disagreement-model' })
-    await scanNewTask(service)
-    assert.equal(rec.calls.flat().filter((file) => file.fileName.startsWith('附件-')).length, count,
-      '两份代表分类不一致时，其余成员均应独立处理')
   })
 
   it('模型分批尝试全部 105 个歧义文件，前两批超时也不停止', async () => {
@@ -223,7 +214,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(rec.calls.flat().find(entry => entry.fileName === name)?.bodyOnly, true)
   })
 
-  it('裸模型 low 和模型理由均不能覆盖可核验的正文定档', async () => {
+  it('规则直接采用独立的正文用途证据，包括超出预览长度的证据', async () => {
     const name = '实验样本整理.txt'
     const named = '第一轮实验报告.txt'
     const body = '阅读说明。'.repeat(90) +
@@ -237,18 +228,17 @@ describe('歧义闸门：只送歧义子集', () => {
     const service = await newService(rec.factory)
     const task = await scanNewTask(service)
     const item = proposalOf(service, task, named)
-    assert.ok(rec.calls.flat().some(file => file.fileName === name))
-    assert.ok(rec.calls.flat().some(file => file.fileName === named))
+    assert.ok(rec.calls.flat().every(file => file.fileName !== name && file.fileName !== named))
     assert.equal(item.confidenceTier, 'high')
     assert.equal(item.confidenceEvidence?.fileNameClue, '实验')
     assert.equal(proposalOf(service, task, name).confidenceTier, 'medium')
-    assert.equal(item.confidenceEvidence?.modelReason, '建议复核，没有给出原文')
+    assert.equal(item.confidenceEvidence?.modelReason, null)
     assert.equal(item.confidenceEvidence?.excerpts.length, 2)
     assert.ok(item.confidenceEvidence?.excerpts.every(excerpt =>
       item.confidenceEvidence?.snapshot.slice(excerpt.start, excerpt.end) === excerpt.text))
   })
 
-  it('文件名与正文冲突时模型、预览和缓存命中共用扫描片段，模型高档仍需复核', async context => {
+  it('规则确认名实冲突后直接留待复核，每轮只抽取一次正文', async context => {
     const sends = context.mock.method(Worker.prototype, 'postMessage')
     const name = '财务报表.md'
     const text = '演出安排：演员提前到达舞台彩排，主持人核对节目单。'
@@ -266,11 +256,36 @@ describe('歧义闸门：只送歧义子集', () => {
         return message?.kind === 'extractSnippet' && message.path === join(scanRoot, name)
       })
       assert.equal(parses.length, round + 1, '每轮扫描只向正文解析 worker 提交一次该文件')
-      assert.equal(item.targetPath, join(scanRoot, '创作与设计', '演出安排', name))
+      assert.equal(item.targetPath, join(scanRoot, '未归类', name))
       assert.equal(item.confidenceTier, 'low')
-      assert.match(item.reason, /财务报表.*演出安排.*冲突.*模型建议/)
+      assert.match(item.reason, /财务报表.*演出安排.*冲突/)
     }
-    assert.deepEqual(rec.calls.flat().filter(entry => entry.fileName === name).map(entry => entry.snippet), [text])
+    assert.ok(rec.calls.flat().every(entry => entry.fileName !== name))
+  })
+
+  it('同一条模型响应提交小类和引文，只有当前正文支持的引文可默认勾选', async () => {
+    const quote = '班组须于周五提交夜班交接表'
+    const files = ['普通材料甲.md', '普通材料乙.md', '普通材料丙.md']
+    await touch(scanRoot, files[0]!, quote + '。值班人员在周四确认。')
+    await touch(scanRoot, files[1]!, '班组在周五核对差旅发票和餐费。')
+    await touch(scanRoot, files[2]!, '实际量具登记结束后请归还仓库。')
+    const rec = recorder(inputs => inputs.map(({ fileName }) => ({
+      fileName, subdir: '夜班交接', topic: '夜班交接', keywords: [],
+      confidenceTier: 'low', reason: '',
+      purposeQuote: fileName === files[2] ? '实际量具登记结束后请归还仓库' : quote,
+    })))
+    const service = await newService(rec.factory)
+    for (let round = 0; round < 2; round++) {
+      const task = await scanNewTask(service)
+      const evidence = proposalOf(service, task, files[0]!).confidenceEvidence!
+      assert.equal(proposalOf(service, task, files[0]!).confidenceTier, 'medium')
+      assert.equal(proposalOf(service, task, files[1]!).confidenceTier, 'low')
+      assert.equal(proposalOf(service, task, files[2]!).confidenceTier, 'low')
+      assert.equal(evidence.source, 'body')
+      assert.equal(evidence.excerpts[0]?.text, quote)
+      assert.equal(evidence.snapshot.slice(evidence.excerpts[0]!.start, evidence.excerpts[0]!.end), quote)
+    }
+    assert.equal(rec.calls.flat().filter(item => files.includes(item.fileName)).length, files.length)
   })
 
   it('冲突时模型离线仍保存片段并留待复核，正文只有单个弱词不触发复核', async () => {

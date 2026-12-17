@@ -13,7 +13,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { access, lstat, realpath, stat } from 'node:fs/promises'
-import { basename, dirname, extname, join, parse, resolve } from 'node:path'
+import { basename, dirname, join, parse, resolve } from 'node:path'
 import { setImmediate as yieldToMain } from 'node:timers/promises'
 import type { Database } from './db.ts'
 import { withTransaction, readSchemaVersion } from './db.ts'
@@ -63,7 +63,6 @@ import {
   type SecretStore,
 } from './model.ts'
 import { ModelSupervisor, modelRequestFailure, type ClassificationClient } from './model-supervisor.ts'
-import { pickEmbeddingModel, planSemanticClassification, type SemanticExample, type SemanticPlan } from './semantic.ts'
 import { ScanAbortError, ScanControl, snapshotFiles, walkRoot } from './scan.ts'
 import { planTypeFallbacks, prepareScanRecords, toClassification } from './scan-proposals.ts'
 import { proposalEvidenceLog, runWithProposalEvidence } from './proposal-evidence-log.ts'
@@ -763,9 +762,12 @@ export class TaskService {
         (clue !== 'ppt' || /ppt/iu.test(parse(file.absPath).name)) ? { leaf: titleLeaf, clue } : undefined
       const evidenceInput = { leaf: evidenceLeaf, snapshot, fileType: file.fileType, titleMatch,
         fromModel,
+        modelQuote: classification.modelQuote?.leaf === evidenceLeaf
+          ? snapshot.slice(classification.modelQuote.start, classification.modelQuote.start + classification.modelQuote.length)
+          : undefined,
         modelReason: classification.modelReason, trigger: classification.modelTrigger }
       const original = titleLeaf !== evidenceLeaf && titleLeaf !== UNCLASSIFIED_GROUP
-        ? assessBodyConfidence({ ...evidenceInput, leaf: titleLeaf }) : null
+        ? assessBodyConfidence({ ...evidenceInput, leaf: titleLeaf, modelQuote: undefined }) : null
       const finalAssessment = assessBodyConfidence(evidenceInput)
       const assessment = original?.evidence.code === 'conflict' ? original : finalAssessment
       let finalTier = assessment.tier
@@ -777,6 +779,9 @@ export class TaskService {
       }
       let reason = assessment.evidence.code === 'referenceOnly' ? assessment.evidence.ruleReason
         : broadLeaf ? `${classification.reason}；用途名过于宽泛，需复核` : classification.reason
+      if (assessment.evidence.code === 'conflict' && !reason.includes('冲突')) {
+        reason = `文件名指向「${titleLeaf}」；${assessment.evidence.ruleReason}；${reason}`
+      }
       let unplaced = !classification.modelReviewDirectory && !placement && Boolean(categoryTree?.unplaced.has(placementKey))
       if (placement) {
         reason = categoryPlacementReason(reason, placement)
@@ -1780,9 +1785,14 @@ export class TaskService {
       if (lacksDocumentEvidence(file, parsed?.snippet ?? '') || file.size === 0 ||
           (parsed?.note === null && !parsed.snippet && isTextLike(file.absPath))) continue
       const analysis = analyzeRuleMatches(file, parsed?.purposeSnippet ?? parsed?.snippet ?? '', parsed?.note ?? null)
-      if (analysis.ambiguityReasons.includes('unmatched') &&
-          uniqueBodyPurpose(parsed?.evidenceText ?? parsed?.snippet ?? '')) continue
-      if (analysis.isAmbiguous) result.push({ file, analysis })
+      if (!analysis.isAmbiguous) continue
+      const snapshot = parsed?.evidenceText ?? parsed?.snippet ?? ''
+      if (uniqueBodyPurpose(snapshot)) continue
+      const { evidence } = assessBodyConfidence({
+        leaf: analysis.classification.subdir, snapshot, fileType: file.fileType,
+      })
+      if (evidence.code === 'template' || evidence.code === 'referenceOnly' || evidence.code === 'unreadable') continue
+      result.push({ file, analysis })
     }
     return result
   }
@@ -1793,9 +1803,6 @@ export class TaskService {
     }
     const snippet = parsed?.purposeSnippet ?? parsed?.snippet ?? ''
     const classification = this.adapter.classify(file, snippet, parsed?.note ?? null)
-    if (classification.subdir !== UNCLASSIFIED_GROUP) return classification
-    const analysis = analyzeRuleMatches(file, snippet, parsed?.note ?? null)
-    if (analysis.ambiguityReasons.includes('rule-conflict')) return classification
     const subdir = uniqueBodyPurpose(parsed?.evidenceText ?? parsed?.snippet ?? '')
     return subdir ? { ...classification, subdir, topic: subdir, reason: '正文用途模式匹配' } : classification
   }
@@ -1805,7 +1812,7 @@ export class TaskService {
    *
    * 不含绝对路径与密钥；不读文件、不算内容哈希（NFR-P-10）；改名或换模型会自然失效。
    */
-  private modelCacheKey(config: ModelConfig, file: ScannedFile, snippet: string): string {
+  private modelCacheKey(config: ModelConfig, file: ScannedFile, snippet: string, snapshot: string): string {
     const material = JSON.stringify([
       CLASSIFY_PROMPT_VERSION,
       config.provider,
@@ -1815,6 +1822,7 @@ export class TaskService {
       file.relPath,
       file.fileType,
       snippet.slice(0, 800),
+      snapshot,
     ])
     return createHash('sha256').update(material, 'utf8').digest('hex')
   }
@@ -1846,6 +1854,9 @@ export class TaskService {
         confidenceTier: parsed.confidenceTier as Classification['confidenceTier'],
         reason: typeof parsed.reason === 'string' ? parsed.reason : '',
         modelReason: typeof parsed.modelReason === 'string' ? parsed.modelReason : null,
+        modelQuote: parsed.modelQuote && parsed.modelQuote.leaf === parsed.subdir && Number.isSafeInteger(parsed.modelQuote.start) &&
+          parsed.modelQuote.start >= 0 && Number.isSafeInteger(parsed.modelQuote.length) &&
+          parsed.modelQuote.length >= 10 && parsed.modelQuote.length <= 52 ? parsed.modelQuote : undefined,
       }
     } catch {
       return null
@@ -1870,6 +1881,7 @@ export class TaskService {
             confidenceTier: classification.confidenceTier,
             reason: classification.reason,
             modelReason: classification.modelReason,
+            modelQuote: classification.modelQuote,
           }),
           new Date().toISOString(),
         )
@@ -1893,75 +1905,6 @@ export class TaskService {
     }
   }
 
-  /**
-   * 扫描阶段的可选模型增强：从「全部文件」改为「歧义子集」。
-   *
-   * 顺序：本地规则分析 → 歧义筛选 → 缓存命中 → 只请求缓存未命中的歧义文件
-   *（≤100 个、20/批、片段 ≤800 字）→ 合并结果。
-   * 模型失败只放弃本次新请求，缓存命中的结果继续有效（E06）。
-   */
-  private async prepareSemanticPlan(
-    task: Task,
-    supervisor: ModelSupervisor,
-    entries: Array<{ file: ScannedFile; snippet: string }>,
-    conflicts: ReadonlyMap<string, NonNullable<RuleMatchAnalysis['contentReview']>>,
-    control?: ScanControl,
-  ): Promise<SemanticPlan> {
-    const result: SemanticPlan = { matches: [], groups: [] }
-    const embedTexts = supervisor.embedTexts
-    if (!embedTexts) return result
-    const candidates = entries.flatMap(({ file, snippet }, index) => {
-      if (conflicts.has(file.absPath) || snippet.trim().length < 40) return []
-      return [{ index, kind: extname(file.absPath).toLowerCase(), text: `${basename(file.absPath)}\n${snippet}` }]
-    })
-    // 小批任务直接分类，避免额外加载向量模型。
-    if (candidates.length < 32) return result
-    try {
-      const model = pickEmbeddingModel(await supervisor.listModels(1500))
-      if (!model) return result
-      const scopes = task.rangeRoots.map((scope) => scope.path)
-      const rows = this.db.prepare(
-        `SELECT f.abs_path, p.target_path, p.snippet FROM proposals p JOIN files f ON f.id = p.file_id
-         WHERE p.status = 'confirmed' AND length(p.snippet) >= 40 AND p.task_id <> ?
-         ORDER BY p.rowid DESC LIMIT 200`,
-      ).all(task.id) as Array<{ abs_path: string; target_path: string; snippet: string }>
-      const examples: SemanticExample[] = []
-      for (const row of rows) {
-        const scope = scopes.find((path) => isWithin(row.abs_path, path))
-        if (!scope) continue
-        const targetDir = dirname(row.target_path)
-        if (foldFilesystemPath(dirname(targetDir)) !== foldFilesystemPath(scope)) continue
-        try {
-          assertWritableTarget(row.abs_path, scopes, task.exclusions, this.policy)
-        } catch {
-          continue
-        }
-        const category = normalizeCategoryName(basename(targetDir))
-        if (!category || category === UNCLASSIFIED_GROUP) continue
-        examples.push({ category, kind: extname(row.abs_path).toLowerCase(), text: `${basename(row.abs_path)}\n${row.snippet}` })
-      }
-      const embed = async (items: Array<{ text: string }>) => {
-        const vectors: number[][] = []
-        for (let offset = 0; offset < items.length; offset += 32) {
-          await control?.checkpoint()
-          vectors.push(...await embedTexts(model, items.slice(offset, offset + 32).map((item) => item.text)))
-        }
-        return vectors
-      }
-      const exampleVectors = await embed(examples)
-      for (let offset = 0; offset < candidates.length; offset += 512) {
-        const window = candidates.slice(offset, offset + 512)
-        const vectors = await embed(window)
-        const plan = await planSemanticClassification(window, examples, [...vectors, ...exampleVectors])
-        result.matches.push(...plan.matches.map(({ index, category }) => ({ index: window[index]!.index, category })))
-        result.groups.push(...plan.groups.map((group) => group.map((index) => window[index]!.index)))
-      }
-    } catch (error) {
-      if (error instanceof ScanAbortError) throw error
-    }
-    return result
-  }
-
   private async classifyWithModel(
     task: Task,
     files: ScannedFile[],
@@ -1983,7 +1926,8 @@ export class TaskService {
       const parsed = snippets?.get(file.absPath)
       const snippet = (parsed?.purposeSnippet ?? parsed?.snippet)?.trim()
       if (!snippet) return true
-      const key = JSON.stringify([pickScopeRoot(file.absPath, scopes), foldFilesystemPath(basename(file.absPath)), snippet])
+      const key = JSON.stringify([pickScopeRoot(file.absPath, scopes), foldFilesystemPath(basename(file.absPath)), snippet,
+        parsed?.evidenceText ?? parsed?.snippet])
       const first = representatives.get(key)
       if (first) copies.set(file.absPath, first)
       else representatives.set(key, file.absPath)
@@ -2055,7 +1999,7 @@ export class TaskService {
       await control?.checkpoint()
       const parsed = snippets?.get(file.absPath)
       const snippet = parsed?.purposeSnippet ?? parsed?.snippet ?? ''
-      const key = this.modelCacheKey(config, file, snippet)
+      const key = this.modelCacheKey(config, file, snippet, parsed?.evidenceText ?? parsed?.snippet ?? '')
       const cached = this.readModelCache(key)
       if (cached !== null && await accept(file, { ...cached, snippet })) {
         continue
@@ -2075,19 +2019,6 @@ export class TaskService {
     if (pending.length === 0) return includeCopies()
 
     const supervisor = this.modelSupervisor({ baseUrl: config.baseUrl, model: config.model, apiKey })
-    // 名实冲突必须单独判断，不能套用历史相似项或分组代表的结论。
-    const semantic = await this.prepareSemanticPlan(task, supervisor, pending, conflicts, control)
-    const resolved = new Set<number>()
-    for (const { index, category } of semantic.matches) {
-      const entry = pending[index]!
-      const accepted = await accept(entry.file, {
-        subdir: category, topic: category, keywords: [], snippet: entry.snippet, confidenceTier: 'medium',
-        reason: '本地语义匹配到已确认的同类型文件，请复核',
-      })
-      if (accepted) resolved.add(index)
-    }
-    const held = new Set(semantic.groups.flatMap((group) => group.slice(2)))
-
     // ADR-004 §1.4：每批最多 20 项。
     const BATCH = 20
     // 保持短文本批量吞吐，避免长片段挤占模型用于理解任务和输出编号的上下文。
@@ -2142,8 +2073,13 @@ export class TaskService {
           const classification = toClassification(suggestion, entry.snippet)
           const accepted = await accept(entry.file, classification)
           if (accepted) {
+            const parsed = snippets?.get(entry.file.absPath)
+            const snapshot = parsed?.evidenceText ?? parsed?.snippet ?? ''
+            const quote = suggestion.purposeQuote
+            const start = quote && entry.snippet.slice(0, 800).includes(quote) ? snapshot.indexOf(quote) : -1
+            if (quote && start >= 0) accepted.modelQuote = { leaf: accepted.subdir, start, length: quote.length }
             proposalEvidenceLog()?.modelReasons.set(accepted, suggestion.reason)
-            this.writeModelCache(entry.key, { ...classification, subdir: accepted.subdir })
+            this.writeModelCache(entry.key, { ...classification, subdir: accepted.subdir, modelQuote: accepted.modelQuote })
           } else failures.set(entry.file.absPath, conflicts.has(entry.file.absPath)
             ? '模型建议未通过正文或目录校验' : '本地模型建议的目录未通过校验')
         }))
@@ -2196,27 +2132,7 @@ export class TaskService {
       }
     }
     onProgress?.(cacheHits, ambiguous.length)
-    await runBatches(pending.filter((_, index) => !held.has(index) && !resolved.has(index)))
-
-    const remaining: typeof pending = []
-    for (const [first, second, ...members] of semantic.groups) {
-      await control?.checkpoint()
-      const one = result.get(pending[first!]!.file.absPath)
-      const two = result.get(pending[second!]!.file.absPath)
-      const agreement = one && two && one.subdir === two.subdir && one.subdir !== UNCLASSIFIED_GROUP &&
-        one.confidenceTier !== 'low' && two.confidenceTier !== 'low'
-      for (const index of members) {
-        const entry = pending[index]!
-        const accepted = agreement && await accept(entry.file, {
-          subdir: one.subdir, topic: one.subdir, keywords: [], snippet: entry.snippet, confidenceTier: 'medium',
-          reason: '本地语义分组，两份代表文件分类一致，请复核',
-        })
-        if (accepted) processed += 1
-        else remaining.push(entry)
-      }
-    }
-    if (held.size > 0) onProgress?.(Math.min(cacheHits + processed, ambiguous.length), ambiguous.length)
-    await runBatches(remaining)
+    await runBatches(pending)
 
     this.pruneModelCache()
     return includeCopies()

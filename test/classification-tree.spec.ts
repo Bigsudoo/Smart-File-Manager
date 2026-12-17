@@ -698,7 +698,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
   })
 
   it('年度工作报告由模型归纳大类，泛词归入其他资料', async () => {
-    const name = '年度工作报告.docx'
+    const name = '年度工作报告.txt'
     await touch(scanRoot, name, '本年度已提交所有数据。')
     const requests: Parameters<GroupCategories>[0][] = []
     const service = createService(async (categories) => {

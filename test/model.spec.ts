@@ -151,7 +151,7 @@ describe('本地模型（Ollama / LM Studio，localhost）', () => {
   it('扫描时无需 Key 即可参与分类', async () => {
     const root = await makeTempDir('folio-model-local-')
     try {
-      await touch(root, '随便.pdf', 'x')
+      await touch(root, '随便.txt', '桌面上的三份资料需要分别核查。')
       const fake = fakeProvider()
       const withModel = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets, fake.create)
       withModel.patchModelConfig({ mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' })
@@ -229,8 +229,8 @@ describe('扫描时的模型增强与降级（E06）', () => {
   it('启用本机模型后建议来自模型；模型失败时回退规则分类', async () => {
     const root = await makeTempDir('folio-model-root-')
     try {
-      await touch(root, '随便一个文件.pdf', 'pdf')
-      await touch(root, '另一个.pdf', 'pdf')
+      await touch(root, '随便一个文件.txt', '先核对资料，再交接。')
+      await touch(root, '另一个.txt', '先清点资料，再登记。')
 
       const fake = fakeProvider()
       const withModel = new TaskService(db, fakePolicy(), undefined, undefined, fakeSecrets, fake.create)
@@ -248,8 +248,8 @@ describe('扫描时的模型增强与降级（E06）', () => {
       fake.state.throwOnClassify = true
       const failRoot = await makeTempDir('folio-model-fail-')
       try {
-        await touch(failRoot, '失败样本一.pdf', 'pdf')
-        await touch(failRoot, '失败样本二.pdf', 'pdf')
+        await touch(failRoot, '失败样本一.txt', '等待下一次核对。')
+        await touch(failRoot, '失败样本二.txt', '可以先登记数量。')
         const task2 = await withModel.createTask({ rangeRoots: [failRoot] })
         await scanAndWait(withModel, task2.id)
         const fallback = withModel.listProposals(task2.id).items
@@ -337,7 +337,8 @@ describe('本机模型归纳上级主题', () => {
       const schema = body.response_format.json_schema
       let reply: object
       if (schema.name === 'classification') {
-        assert.deepEqual(schema.schema.properties.items.items.properties.c, { type: 'string', minLength: 2, maxLength: 8 })
+        assert.deepEqual(schema.schema.properties.items.items,
+          { type: 'array', minItems: 3, maxItems: 3, items: { type: 'string', maxLength: 42 } })
         const prompt: string = body.messages[1].content
         assert.match(prompt, /2–8 字的名词性用途/)
         assert.match(prompt, /禁止时间短语、动词短语和泛词/)
@@ -348,7 +349,7 @@ describe('本机模型归纳上级主题', () => {
         assert.match(reusable, /钥匙签收/)
         assert.match(reusable, /工作记录/)
         assert.doesNotMatch(reusable, /XX相关/)
-        reply = { items: [{ i: 1, c: '影像相册', t: 'medium', r: '生活照片', k: [] }] }
+        reply = { items: [['1', '影像相册', '按拍摄日期收藏生活照片']] }
       } else {
         const prompt: string = body.messages[0].content
         for (const category of CATEGORY_TOPICS.filter(isConcreteTopic)) assert.ok(prompt.includes(`${category}：用于`))
@@ -362,6 +363,9 @@ describe('本机模型归纳上级主题', () => {
       fileName: '周末.txt', relPath: '错误目录/周末.txt', bodyOnly: true, fileType: 'document', snippet: '按拍摄日期收藏生活照片。',
     }], undefined, ['钥匙签收', '工作记录', 'XX相关'])
     assert.equal(suggestion?.subdir, '影像相册')
+    assert.equal(suggestion?.purposeQuote, '按拍摄日期收藏生活照片')
+    assert.throws(() => parseSuggestions('{"items":[["0","影像相册","按拍摄日期收藏生活照片"]]}'), ModelRequestError)
+    assert.throws(() => parseSuggestions('{"items":[["1","影像相册",123]]}'), ModelRequestError)
     assert.deepEqual(await client.groupCategories([{ subdir: '影像相册', count: 1 }], []), [
       { categoryIndex: 1, topic: '其他资料', subdir: '影像相册' },
     ])

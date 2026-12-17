@@ -48,6 +48,30 @@ const patterns: Record<string, readonly Pattern[]> = {
     ['文献出版信息', /(?:发表于|刊登于)《[^》\r\n]{2,24}》/u, true],
     ['文献引用标识', /\bDOI\s*[：:]?\s*10\.\d{4,9}\/[\w./-]+/iu, true],
   ],
+  报销说明: [
+    ['明确申请返还垫付款', /(?:申请|请予|请财务)[^。；\r\n]{0,28}(?:返还|退还|结算|报销)[^。；\r\n]{0,12}(?:垫付|代付|实付|费用|款项)/u, true],
+    ['已发生的支出金额', /(?:合计|共计|实付|支付)[：:\s]*(?:[¥￥]|人民币)?[零〇一二两三四五六七八九十百千万\d,.．]{1,18}\s*元(?:[一二三四五六七八九十\d]角)?/u],
+  ],
+  合同协议: [
+    ['当事人约定履约事项', /(?:甲方|乙方|双方)(?:应当|应在|应于|同意|约定|负责)[^。；\r\n]{5,45}/u, true],
+    ['合同效力或违约约定', /(?:本(?:合同|协议)自[^。；\r\n]{2,35}生效|违约方(?:应|须)[^。；\r\n]{4,40})/u, true],
+  ],
+  作业: [
+    ['课程任务', /(?:本次|本周|本节|本门)[^。；\r\n]{0,10}(?:课程作业|课后作业|课堂作业|习题)/u],
+    ['向课程渠道提交', /(?:提交|上传|交至)[^。；\r\n]{0,20}(?:课程平台|教学平台|作业区|助教)/u, true],
+  ],
+  申请材料: [
+    ['向审批方提出申请', /(?:现|特此|拟向[^。；\r\n]{1,15})申请[^。；\r\n]{4,35}/u, true],
+    ['请求批准或列出申请附件', /(?:请予(?:审核|审批|批准|核准)|随申请附[^。；\r\n]{3,25})/u],
+  ],
+  会议纪要: [
+    ['会议信息与人员', /(?:出席人员|参会人员)[：: \t]+[^。；\r\n]{2,35}/u],
+    ['已经作出的会议决议', /(?:会议(?:议定|决定|形成决议)|经会议讨论决定)[：:，、 \t]*[^。；\r\n]{4,45}/u, true],
+  ],
+  物流单据: [
+    ['物流承运编号', /(?:运单号|快递单号)[：: \t]+[A-Z0-9-]{5,25}/iu, true],
+    ['收派件信息', /(?:收件地址|签收人|寄件地址)[：: \t]+[^。；\r\n]{2,35}/u],
+  ],
 }
 
 const specificPatterns: Record<string, Pattern> = {
@@ -63,9 +87,11 @@ const specificPatterns: Record<string, Pattern> = {
 const experimentTemplate = /(?:请填写|此处填写|待填写|填写示例|\[\s*待填\s*\]|实验结果[：: \t]*[_＿]{2,}|实验结果[：:][ \t]*(?=\r?\n|$)|代入数据.{0,10}计算结果|数据处理与计算部分)/u
 
 function matchExcerpt(snapshot: string, [label, expression, kindEvidence = false]: Pattern): ConfidenceExcerpt | undefined {
-  const match = [...snapshot.matchAll(new RegExp(expression.source, expression.flags + 'g'))].find(m => !m[0].includes('\0'))
-  if (!match) return
-  return { label, start: match.index, end: match.index + match[0].length, text: match[0], kindEvidence }
+  for (const match of snapshot.matchAll(new RegExp(expression.source, expression.flags + 'g'))) {
+    if (!match[0].includes('\0')) {
+      return { label, start: match.index, end: match.index + match[0].length, text: match[0], kindEvidence }
+    }
+  }
 }
 
 function usefulMatches(snapshot: string, leaf: string): ConfidenceExcerpt[] {
@@ -100,12 +126,31 @@ function filledScore(snapshot: string): ConfidenceExcerpt | undefined {
 }
 
 export function uniqueBodyPurpose(snapshot: string): string | undefined {
-  const { text } = protectDocumentReferences(snapshot)
+  const { text, referenceOnly } = protectDocumentReferences(snapshot)
+  if (!snapshot || referenceOnly) return
   const matches = Object.keys(patterns).filter(leaf => {
     const groups = usefulMatches(text, leaf)
     return groups.length >= 2 && groups.some(group => group.kindEvidence)
   })
   return matches.length === 1 ? matches[0] : undefined
+}
+
+const usageAction = /(?:申请|采购|报销|退还|提交|上传|调整|停止|生效|完成|交付|确认|测得|开展|安排|约定|验收|记录了|列明|核对|请于|须于|应于|开放|接待|前往|抵达|签到|签收|取样|步骤[一二三四五六七八九十\d]|点击|选择|输入|配置|重启|支付|预计|评审|更新|会后|截至|合计|负责|公示)/u
+const genericPurpose = /(?:文件|文档|说明|记录|材料|资料|报告|数据|模板|工作|项目|计划|要求|成果|清单|汇总|表格|通知|安排|处理|内容|事项)/gu
+const statementExclusion = /(?:参见|详见|参考文件|附件清单|填写示例|示范文本|仅为示例|禁止填写|并非|并不是)/u
+
+function modelPurposeExcerpt(text: string, leaf: string, quote: string): ConfidenceExcerpt | undefined {
+  if (leaf === UNCLASSIFIED_GROUP || quote.length < 10 || !usageAction.test(quote) ||
+      experimentTemplate.test(quote) || statementExclusion.test(quote)) return
+  const start = text.indexOf(quote)
+  if (start < 0 || quote.includes('\0')) return
+  const anchors = leaf.replace(genericPurpose, ' ').split(/\s+/u)
+    .flatMap(term => Array.from(term, (_, index) => term.slice(index, index + 2)))
+  const label = titlePurposes(quote).get(leaf)
+  const terms = label ? [label, ...anchors] : anchors
+  if (!terms.some(term => term.length >= 2 && quote.includes(term) &&
+      usageAction.test(quote.replaceAll(term, '')))) return
+  return { label: '模型定位的正文用途', start, end: start + quote.length, text: quote, kindEvidence: false }
 }
 
 /** 统一定档。候选来自分类器，此处只用保存的正文及可核验状态。 */
@@ -114,6 +159,7 @@ export function assessBodyConfidence(input: {
   snapshot: string
   fileType: string
   modelReason?: string | null
+  modelQuote?: string
   trigger?: { kind: 'conflict' | 'template'; quote: string }
   fromModel?: boolean
   titleMatch?: { leaf: string; clue: string }
@@ -140,9 +186,8 @@ export function assessBodyConfidence(input: {
   const matches = observed.get(leaf) ?? []
   const score = leaf === '成绩单' ? filledScore(text) : undefined
   if (score) matches.push(score)
-  const experimental = leaf === '实验报告' ||
-    (leaf === '未归类' && /实验(?:过程|步骤|数据|结果)|测量不确定度/u.test(text))
-  if (experimental && !matches.some(match => match.kindEvidence)) {
+  const experimental = leaf === '实验报告' || /实验(?:过程|步骤|数据|结果)|测量不确定度/u.test(text)
+  if (experimental && !observed.get('实验报告')?.some(match => match.kindEvidence)) {
     const placeholder = matchExcerpt(text, ['模板占位或填写要求', experimentTemplate])
     if (placeholder) return result('low', 'template', 'body', '正文有模板填写要求，未核验到实填结果', [placeholder])
   }
@@ -189,6 +234,10 @@ export function assessBodyConfidence(input: {
     return result('medium', 'limitedBody', 'body', '正文标题明确标明用途，缺少额外文种证据', [
       { label: '正文用途标题', start, end: start + title.length, text: title, kindEvidence: false },
     ])
+  }
+  const modelExcerpt = input.modelQuote && modelPurposeExcerpt(text, leaf, input.modelQuote)
+  if (modelExcerpt && (!input.titleMatch || input.titleMatch.leaf === leaf)) {
+    return fromBody([modelExcerpt], '模型定位的引文可在正文复核，并支持当前小类', false)
   }
   return result('low', 'unsupported', candidateSource, '正文没有可定位的用途线索，保留候选供复核')
 }
