@@ -25,8 +25,6 @@ function updateExplorer() {
   $('explorer').hidden = !active
   $('result-explorer').hidden = !organize || state.step !== 4
   $('result-categories').hidden = !organize || state.step !== 4
-  $('global-search').parentElement.hidden = !$('conflict-list').closest('.page').hidden ||
-    !$('search-result').closest('.page').hidden
 }
 
 function resetFolderSearch() {
@@ -450,7 +448,6 @@ function renderCollisions(rows) {
   conflictsTab.onclick = () => { if (!rows.length) renderCollisions(pendingCollisions()) }
   optionalTab.onclick = () => { if (rows.length) renderCollisions([]) }
   $('collision-title').textContent = state.sourceRoot || state.previewScopeRoots[0] || '同名检查'
-  $('page-sub').textContent = rows.length ? '多个文件指向同一位置。可改名、改目录或跳过。' : '原名或建议名相同，但目标位置不同。无需处理即可继续整理。'
   const header = movementHeader(false)
   header.className = 'name-check-row movement-header'
   header.children[1].remove()

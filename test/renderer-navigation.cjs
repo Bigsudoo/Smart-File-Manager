@@ -22,6 +22,8 @@ async function exercise() {
   showPage('rules')
   await loadRules()
   check(!document.querySelector('#bulk-auto-rename,#reload-rules') && $('set-suggestNamesFromContent'), '规则页操作不正确')
+  check(!$('topbar') && !$('set-undoWindowHours') && !$('set-logRetentionDays') &&
+    !$('add-exclusion-rule') && !$('save-exclusion-rules'), '应删除的页眉或规则控件仍在')
   await document.querySelector('.brand-mark').decode()
   check(!$('scan-options').open && selectedTypes().join() === 'document,archive,image,video', '高级选项初始状态错误')
   state.dirs = ['D:/示例']
@@ -36,8 +38,30 @@ async function exercise() {
   check(state.conflictPolicy === 'ask', '未保留现有的冲突策略')
   await saveRules()
   const settingsPatch = calls.find(call => call.action === 'PATCH /v1/settings')
-  check(settingsPatch?.body.undoWindowHours === 24, '移除下拉框后无法保存其他规则')
+  check(settingsPatch?.body.maxBatch === 1000 && !Object.hasOwn(settingsPatch.body, 'undoWindowHours') &&
+    !Object.hasOwn(settingsPatch.body, 'logRetentionDays'), '保存规则仍提交已删除字段')
   check(!Object.hasOwn(settingsPatch.body, 'conflictPolicy'), '保存其他规则时覆盖了现有策略')
+  check($('rules-status').textContent === '已保存', '规则保存提示仍带多余信息')
+  const rulesInvoke = window.folio.invoke
+  const rulePatches = []
+  window.folio.invoke = async (action, body) => {
+    if (action === 'POST /v1/system/pick-directory') return { status: 200, body: { canceled: false, path: 'D:/示例/草稿' } }
+    if (action === 'PATCH /v1/settings') {
+      rulePatches.push(body)
+      return { status: 200, body: { conflictPolicy: 'ask', undoWindowHours: 24, maxBatch: 1000,
+        renameTemplate: '{name}_{n}{ext}', logRetentionDays: 30, exclusionRules: body.exclusionRules } }
+    }
+    return { status: 200, body: {} }
+  }
+  await pickRuleDirectory()
+  check(rulePatches.at(-1)?.exclusionRules?.length === 1 && rulePatches.at(-1).exclusionRules[0].value === 'D:/示例/草稿',
+    '选择长期排除目录未自动添加保存')
+  $('exclusion-rule-type').value = 'keyword'
+  $('exclusion-rule-value').value = '机密'
+  await addExclusionRule()
+  check(rulePatches.at(-1)?.exclusionRules?.length === 2 && state.exclusionRules[1].type === 'keyword',
+    '长期排除项添加未自动保存')
+  window.folio.invoke = rulesInvoke
   showPage('search')
   $('search-input').value = '帮我找演出安排'
   await runSearch()
@@ -63,6 +87,10 @@ async function exercise() {
   check(!/(?:BR|FR)-[0-9]+|云端模型|API Key/.test(document.body.textContent), '页面含内部编号或云端配置')
   let picks = 0
   window.folio.invoke = async (action, body) => {
+    if (action === 'POST /v1/system/list-directories') {
+      check(body?.path === 'D:/示例/A', '目录树展开请求路径错误')
+      return { status: 200, body: { path: body.path, children: ['D:/示例/A/一', 'D:/示例/A/二'] } }
+    }
     check(action === 'POST /v1/system/pick-directory' && body.listChildren && body.multi, '未请求子目录')
     picks++
     return { status: 200, body: picks === 1 ? {
@@ -83,6 +111,12 @@ async function exercise() {
   $('batch-all').click()
   $('batch-apply').click()
   check($('status').textContent.includes('新增 1') && $('status').textContent.includes('已添加 4'), '累计排除数量错误')
+  $('pick-exclude-dir').click()
+  $('batch-options').querySelector('.exclude-toggle').click()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  check($('batch-options').textContent.includes('一') && $('batch-options').textContent.includes('二'),
+    '排除目录未按层展开子目录')
+  $('batch-exclusions').close()
   newRound()
   await addDirectory()
   $('pick-exclude-dir').click()
@@ -99,9 +133,7 @@ async function exercise() {
   check(picks === 2 && state.exclusions.dirs.join('|') === 'D:/abc/A|D:/bcd/A', '跨目录同名勾选丢失')
   newRound()
   window.folio.invoke = originalInvoke
-  $('global-search').value = '演出'
-  $('global-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
-  check(calls.at(-1).body.strategy === 'keyword', '整理页搜索策略改变')
+  check(!$('topbar') && !$('global-search'), '全局旧页眉仍在')
 
   const conflict = { id: 'a', status: 'pending', confidenceTier: 'high', fileName: file.name, fromPath: file.path, targetPath: 'D:/示例/教学/课件/演出安排.pdf' }
   state.relatedNames = [{ labels: [file.name], members: [conflict, { ...conflict, id: 'b' }] }]
@@ -140,7 +172,7 @@ async function exercise() {
   showStep(3)
   const preview = $('preview-groups')
   const rows = preview.querySelectorAll('.proposal')
-  check($('topbar').hidden && !$('stepbar'), '整理页仍显示顶部标题或步骤条')
+  check(!$('topbar') && !$('stepbar'), '整理页仍显示顶部标题或步骤条')
   check(!$('refresh-preview') && !$('preview-selection-summary') && !$('preview-execute-note'), '已删除的预览信息仍存在')
   check(getComputedStyle($('preview-toolbar')).position === 'sticky' &&
     $('execute-confirmed').parentElement.parentElement === $('preview-toolbar'), '预览操作区未吸顶或布局错误')
@@ -435,6 +467,17 @@ async function exercise() {
   $('confirm-cancel').click()
   await executing
   window.folio.invoke = settingsInvoke
+  state.recordDetail = {
+    task: { id: 'rec-1', status: 'completed', rangeRoots: [{ path: 'D:/示例' }] },
+    page: { items: [{ executionId: 'batch-1', status: 'completed', finishedAt: new Date().toISOString(),
+      counts: { success: 1, failed: 0 }, revert: null,
+      items: [{ id: 'exec-1', proposalId: 'p-1', fromPath: 'D:/示例/a.txt', toPath: 'D:/示例/分类/a.txt',
+        result: 'success', errorCode: null, message: null }] }] },
+  }
+  renderRecordDetail()
+  check($('record-items').querySelector('.movement-header.result-columns') &&
+    $('record-items').querySelector('.proposal.result-columns .movement') &&
+    $('record-items').querySelector('.proposal.result-columns .tag-success'), '记录变更清单未沿用整理列表样式')
   state.category = null
   state.previewScopeRoots = ['D:/示例']
   state.sourceRoot = null

@@ -323,3 +323,58 @@ describe('智能查找（FR-13、BR-07、BR-08）', () => {
     assert.equal(requests.length, 0)
   })
 })
+
+describe('本地规则查找：追问、筛选与精度', () => {
+  it('模型不可用时沿用上一条主题，并支持按扩展名继续筛选', async () => {
+    await touch(root, '演出安排.pdf')
+    await touch(root, '演出安排.md')
+    await touch(root, '其他.pdf')
+    await service.buildIndex({ roots: [root] })
+    const scope = { type: 'index' as const, roots: [root] }
+    const first = await service.search({ scope, query: '帮我找一份和演出安排有关的文件', strategy: 'localModel' })
+    assert.deepEqual(first.items.map(({ name }) => name).sort(), ['演出安排.md', '演出安排.pdf'].sort())
+    const second = await service.search({
+      scope, query: '只看 PDF', strategy: 'localModel',
+      history: ['帮我找一份和演出安排有关的文件'],
+    })
+    assert.deepEqual(second.items.map(({ name }) => name), ['演出安排.pdf'])
+    assert.match(second.note, /结合上一条|本地规则/)
+  })
+
+  it('自然语言可提取修改时间与格式条件', async () => {
+    await touch(root, '编译原理2026.pdf')
+    await touch(root, '编译原理旧版.pdf')
+    await touch(root, '编译原理.md')
+    await utimes(join(root, '编译原理2026.pdf'), new Date(2026, 10, 5), new Date(2026, 10, 5))
+    await utimes(join(root, '编译原理旧版.pdf'), new Date(2026, 9, 5), new Date(2026, 9, 5))
+    await utimes(join(root, '编译原理.md'), new Date(2026, 10, 5), new Date(2026, 10, 5))
+    await service.buildIndex({ roots: [root] })
+    const result = await service.search({
+      scope: { type: 'index', roots: [root] },
+      query: '2026年11月修改的编译原理 PDF', strategy: 'localModel',
+    })
+    assert.deepEqual(result.items.map(({ name }) => name), ['编译原理2026.pdf'])
+  })
+
+  it('询问当前范围有什么文件时可列出文件，而不是返回空结果', async () => {
+    await service.buildIndex({ roots: [root] })
+    const result = await service.search({
+      scope: { type: 'index', roots: [root] },
+      query: '这里面有什么文件', strategy: 'localModel',
+    })
+    assert.ok(result.items.length >= 3)
+    assert.ok(result.items.some(({ name }) => name === '实验报告.pdf'))
+    assert.match(result.note, /本地规则|结合/)
+  })
+
+  it('关键词检索要求较高词项覆盖，完整词组命中排在部分命中之前', async () => {
+    await touch(root, '演出安排.pdf')
+    await touch(root, '演出计划.md', '这里写了一份活动安排')
+    await service.buildIndex({ roots: [root] })
+    const scope = { type: 'index' as const, roots: [root] }
+    const result = await service.search({ scope, query: '帮我找演出安排', strategy: 'localModel' })
+    assert.deepEqual(result.items.map(({ name }) => name), ['演出安排.pdf'])
+    const keyword = await service.search({ scope, query: '演出安排' })
+    assert.deepEqual(keyword.items.map(({ name }) => name), ['演出安排.pdf'])
+  })
+})

@@ -48,6 +48,7 @@ export const OAS_PATHS = {
   deleteIndex: '/v1/indexes/{indexId}',
   getHealth: '/v1/health',
   pickDirectory: '/v1/system/pick-directory',
+  listDirectories: '/v1/system/list-directories',
   revealPath: '/v1/system/reveal',
   notifyUser: '/v1/system/notify',
 } as const

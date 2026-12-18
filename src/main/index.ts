@@ -13,9 +13,10 @@
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell, Tray, type OpenDialogOptions } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
-import { readdir, writeFile } from 'node:fs/promises'
+import { lstat, readdir, realpath, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DomainError } from '../domain/errors.ts'
+import { isWithin } from '../domain/paths.ts'
 import { resolveProposalOpenPath } from '../domain/open-proposal.ts'
 import { createDispatcher } from './dispatch.ts'
 import { formatDirectoryPick } from './directory-picker.ts'
@@ -71,6 +72,7 @@ async function bootstrap(): Promise<void> {
   }
 
   // 系统能力：目录选择器只通过系统对话框返回路径（FR-01、IF-02），用户取消不算错误。
+  const pickedDirectories = new Set<string>()
   const systemHooks: SystemHooks = {
     // 真实版本号（来自 package.json），health 展示用；不在领域层读 Electron。
     appVersion: app.getVersion(),
@@ -84,6 +86,7 @@ async function bootstrap(): Promise<void> {
         ? await dialog.showOpenDialog(mainWindow, dialogOptions)
         : await dialog.showOpenDialog(dialogOptions)
       const selected = formatDirectoryPick(result.canceled, result.filePaths, multi)
+      for (const path of selected.paths) pickedDirectories.add(path)
       if (!options.listChildren || selected.canceled) return selected
       const children: string[] = []
       for (const parent of selected.paths) {
@@ -97,6 +100,40 @@ async function bootstrap(): Promise<void> {
         }
       }
       return { ...selected, children }
+    },
+    async listDirectoryChildren(path) {
+      const authorized = [...pickedDirectories]
+      try {
+        const rows = context.db.prepare('SELECT range_roots FROM tasks').all() as Array<{ range_roots: string }>
+        for (const row of rows) {
+          for (const scope of JSON.parse(row.range_roots) as Array<{ path?: unknown }>) {
+            if (typeof scope?.path === 'string') authorized.push(scope.path)
+          }
+        }
+      } catch {
+        // 读取历史授权范围失败时仍只使用本次会话选过的目录。
+      }
+      if (!authorized.some((root) => isWithin(path, root))) {
+        throw new DomainError('E_PATH_OUT_OF_SCOPE', '只能查看已选择目录下的子目录')
+      }
+      const info = await lstat(path).catch(() => null)
+      if (!info || info.isSymbolicLink() || !info.isDirectory()) {
+        throw new DomainError('E_PATH_OUT_OF_SCOPE', '只能查看已选择目录下的子目录')
+      }
+      const real = await realpath(path).catch(() => null)
+      if (!real || !authorized.some((root) => isWithin(real, root))) {
+        throw new DomainError('E_PATH_OUT_OF_SCOPE', '只能查看已选择目录下的子目录')
+      }
+      try {
+        const entries = await readdir(path, { withFileTypes: true })
+        const children = entries
+          .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+          .map((entry) => join(path, entry.name))
+          .sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+        return { path, children }
+      } catch {
+        throw new DomainError('E_PERMISSION_DENIED', '无法读取目录，请检查访问权限：' + path)
+      }
     },
     async saveTextFile(options) {
       const extension = options.fileName.split('.').pop() ?? 'csv'

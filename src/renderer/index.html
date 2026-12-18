@@ -100,17 +100,6 @@
       .soon { margin-left: auto; font-size: 10px; border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; color: var(--faint); }
 
       .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-      .topbar {
-        position: sticky; top: 64px; z-index: 5;
-        display: flex; align-items: center; justify-content: space-between; gap: 16px;
-        padding: 14px 28px;
-        background: color-mix(in srgb, var(--bg) 82%, transparent);
-        backdrop-filter: blur(6px);
-        border-bottom: 1px solid var(--border);
-      }
-      .topbar h1 { font-size: 17px; margin: 0 0 2px; }
-      .topbar p { margin: 0; color: var(--muted); font-size: 12px; }
-      .topbar-right { display: flex; align-items: center; gap: 14px; }
       .searchbox { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--faint); }
       .searchbox input { border: 0; background: transparent; outline: none; width: 190px; font-size: 12px; color: var(--muted); }
 
@@ -372,8 +361,8 @@
       #analysis-card .row { margin-top: 22px; }
       #status:not(:empty) { display: block; margin: 10px 0; overflow-wrap: anywhere; }
       @media (max-width: 1040px) {
-        .topbar p, .brand-text small { display: none; }
-        .topbar, .app-header { padding-inline: 14px; gap: 10px; }
+        .brand-text small { display: none; }
+        .app-header { padding-inline: 14px; gap: 10px; }
         .nav-item { padding-inline: 10px; }
         .searchbox input { width: 120px; }
       }
@@ -389,7 +378,7 @@
       #result-explorer .searchbox { border-radius:7px; }
       #result-query { width:clamp(180px,25vw,400px); color:var(--text); }
       #search-result { height:clamp(240px, 48vh, 640px); overflow:auto; padding:8px 12px 12px 0; margin:16px 0; border-block:1px solid var(--border); overflow-wrap:anywhere; container-type:inline-size; }
-      #search-result:empty::before { display:block; padding:24px 0; color:var(--muted); content:'想找哪份文件？试试「帮我找一份和演出安排有关的文件」，再追问「只看 PDF」。'; }
+      #search-result:empty::before { display:block; padding:24px 0; color:var(--muted); content:'想找哪份文件？输入文件名、正文内容或描述，也可以继续追问「只看 PDF」。'; }
       .search-question { margin:14px 0 14px auto; width:fit-content; max-width:80%; background:var(--accent-weak); padding:10px 14px; border-radius:14px 14px 3px 14px; }
       .search-answer { max-width:100%; line-height:1.7; }
       .search-answer summary { cursor:pointer; color:var(--accent); margin-top:10px; }
@@ -421,6 +410,13 @@
       .result-directory:focus { outline:1px solid var(--accent); outline-offset:-1px; }
       #result-back { white-space:nowrap; }
       #result-categories small { display:block; margin-top:3px; font-weight:400; }
+      #record-items .result-columns { display:grid; grid-template-columns:minmax(0,1fr) 58px 72px; gap:8px; align-items:center; padding:6px 10px; border-radius:4px; }
+      #record-items .movement-header { margin-top:6px; }
+      #record-items .proposal { cursor:default; }
+      #record-items .proposal > .reason-line { grid-column:1 / -1; margin-top:-2px; }
+      #record-items .result-columns .row-actions { justify-content:flex-end; }
+      #record-items .group-title { flex-wrap:wrap; font-family:var(--font); font-size:12px; }
+      #record-items .group-title .tag, #record-items .group-title .hint { align-self:center; }
       #result-card .card-head { flex-wrap: wrap; }
       #result-card .result-row { overflow-wrap: anywhere; }
       #result-pages { margin-top: 14px; justify-content: center; }
@@ -486,7 +482,7 @@
       .compare-text table { border-collapse:collapse; white-space:nowrap; }
       .compare-text td { border:1px solid var(--border); padding:4px 8px; }
       .compare-text tr:nth-child(odd) { background:var(--surface-2); }
-      #collision-tools { position:sticky; top:134px; z-index:3; background:var(--surface); padding:12px 0; border-bottom:1px solid var(--border); }
+      #collision-tools { position:sticky; top:64px; z-index:3; background:var(--surface); padding:12px 0; border-bottom:1px solid var(--border); }
       .name-check-row { display:grid; grid-template-columns:20px minmax(0,1fr) 70px; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--border); }
       .name-check-row.with-policy { grid-template-columns:20px minmax(0,1fr) minmax(390px,35%); }
       .name-check-row .row { gap:6px; justify-content:flex-end; }
@@ -532,6 +528,13 @@
       #batch-options label { display:flex; gap:10px; padding:8px; cursor:pointer; overflow-wrap:anywhere; }
       #batch-options label:hover, .name-check-row:hover { background:var(--accent-weak); }
       #batch-options label:has(:disabled) { color:var(--muted); cursor:default; }
+      .exclude-node { min-width:0; }
+      .exclude-row { display:flex; align-items:center; gap:4px; padding-left:calc(var(--depth, 0) * 18px); }
+      .exclude-row > label { flex:1; min-width:0; }
+      .exclude-toggle { flex:none; width:22px; height:22px; padding:0; border:0; background:transparent; color:var(--muted); }
+      .exclude-toggle:disabled { opacity:1; }
+      .exclude-children { margin-left:18px; }
+      .exclude-children > .hint { margin:2px 0 6px 28px; }
       mark { background:#ffec9c; color:#492e00; border-radius:3px; }
       .folder-link { margin-right:8px; }
     </style>
@@ -568,18 +571,6 @@
       </header>
 
       <main class="main">
-        <header class="topbar" id="topbar">
-          <div>
-            <h1 id="page-title">整理</h1>
-            <p id="page-sub">选择目录，核对建议后执行整理</p>
-          </div>
-          <div class="topbar-right">
-            <div class="searchbox" title="回车进入查找页">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
-              <input id="global-search" placeholder="搜索文件（回车进入查找）" />
-            </div>
-          </div>
-        </header>
         <div id="result-explorer" hidden>
           <button type="button" id="result-back" class="btn btn-sm" hidden>← 上一级</button>
           <nav id="result-crumbs" aria-label="执行结果路径"></nav>
@@ -784,7 +775,6 @@
                 <button id="retry-failed" class="btn btn-sm" type="button" hidden>重试失败项</button>
                 <button id="revert-all" class="btn btn-danger" type="button" disabled>撤销当前批次</button>
                 <button id="revert-recoverable" class="btn" type="button" disabled>仅撤销本批可恢复项</button>
-                <span class="hint">撤销前会确认范围；被修改或被占用的项标「不可恢复」，绝不覆盖</span>
               </div>
               <div id="revert-summary" class="hint" style="margin-top: 12px"></div>
               <details id="revert-details" hidden><summary>查看撤销明细</summary><div id="revert-items"></div></details>
@@ -818,7 +808,7 @@
                 <input id="search-input" type="text" maxlength="200" aria-label="描述要查找的文件" placeholder="描述文件内容，或继续追问…" />
                 <button id="search-btn" class="btn btn-primary" type="button">发送</button>
               </div>
-              <p class="hint">本机模型可结合最近 6 条提问理解追问。模型不可用时，仅按本次输入的关键词查找。</p>
+              <p class="hint">支持根据上一条提问继续筛选，例如「只看 PDF」；模型不可用时会使用本地规则理解查询。</p>
             </div>
           </section>
 
@@ -874,20 +864,13 @@
             <div class="card">
               <div class="card-head">
                 <h2>规则与偏好</h2>
-                <span class="hint">保存后适用于后续整理</span>
               </div>
               <div class="form-grid">
-                <label><span>可撤销时长（小时，1–168）</span>
-                  <input id="set-undoWindowHours" type="number" min="1" max="168" />
-                </label>
                 <label><span>单批上限（100–10000）</span>
                   <input id="set-maxBatch" type="number" min="100" max="10000" />
                 </label>
                 <label><span>重命名模板（含 {name}{n}{ext}）</span>
                   <input id="set-renameTemplate" type="text" />
-                </label>
-                <label><span>日志保留（天，7–365）</span>
-                  <input id="set-logRetentionDays" type="number" min="7" max="365" />
                 </label>
               </div>
               <div class="row" style="margin-top: 18px">
@@ -908,13 +891,11 @@
                   <option value="keyword">关键词</option>
                   <option value="extension">后缀</option>
                 </select>
-                <input id="exclusion-rule-value" placeholder="目录路径 / 关键词 / .tmp" style="flex: 1; min-width: 220px" />
+                <input id="exclusion-rule-value" placeholder="输入关键词或后缀后按回车，或选择目录" style="flex: 1; min-width: 220px" />
                 <button id="pick-rule-dir" class="btn btn-sm" type="button">选择目录…</button>
-                <button id="add-exclusion-rule" class="btn btn-sm btn-primary" type="button">添加</button>
               </div>
               <div id="exclusion-rule-list"></div>
               <div class="row" style="margin-top: 10px">
-                <button id="save-exclusion-rules" class="btn" type="button">保存排除名单</button>
                 <span id="exclusion-status" class="hint"></span>
               </div>
             </div>

@@ -6,6 +6,7 @@ import { canOpenDocument, resolveOpenDocument } from './open-proposal.ts'
 import { emptyExclusions } from './paths.ts'
 import type { ProtectedPolicy } from './policy.ts'
 import type { SearchIntent } from './search-intent.ts'
+import { isNaturalSearchQuery, localSearchIntent } from './search-query.ts'
 import { authorizedRoots, availableLocation, searchLocations, searchRows, type SearchRow } from './search-location.ts'
 import type { Exclusions, SearchInput, SearchItem, SearchResponse, SearchScope } from './types.ts'
 
@@ -41,9 +42,23 @@ export async function searchFiles(
     try {
       intent = await analyzeSearch(query)
     } catch {
-      // E06：模型故障时按关键词查找。
+      // E06：模型故障时按本地规则与关键词查找。
     }
-    note += intent ? ' · 智能查找' : ' · 本地模型不可用或未能解析查询，已切回关键词查找'
+    if (intent) {
+      note += ' · 智能查找'
+      if (input.history?.length) note += ' · 已结合上一条提问'
+    } else {
+      const local = isNaturalSearchQuery(query, input.history ?? [])
+        ? localSearchIntent(query, input.history ?? [])
+        : undefined
+      if (local) {
+        intent = local
+        note += ' · 本地模型不可用，已切回关键词与本地规则查找'
+        if (input.history?.length) note += ' · 已结合上一条提问'
+      } else {
+        note += ' · 本地模型不可用或未能解析查询，已切回关键词查找'
+      }
+    }
   }
 
   const locate = searchLocations(db)
@@ -56,10 +71,9 @@ export async function searchFiles(
     if (!availableLocation(snapshot, path, exclusions)) continue
     const row = path === snapshot.path ? snapshot : { ...snapshot, path, name: null, rel_path: basename(snapshot.path) }
     const name = row.name ?? basename(row.path)
-    const result = intent ? scoreIntent(row, name, intent) : {
-      score: scoreText(row, name, query.toLowerCase(), tokens),
-      evidence: row.snippet || row.reason || '',
-    }
+    const result = intent
+      ? scoreIntent(row, name, intent)
+      : scoreKeyword(row, name, query.toLowerCase(), tokens)
     if (result.score > 0) candidates.push({ row, snapshot, name, ...result })
     if (candidates.length >= limit + 512) {
       candidates.sort(order)
@@ -106,22 +120,55 @@ export async function resolveSearchResultPath(
   return canonical
 }
 
+interface SearchField {
+  text: string
+  kind: 'name' | 'basename' | 'keywords' | 'snippet' | 'path' | 'rel' | 'reason'
+  weight: number
+  lower: string
+}
+
+function searchFields(row: SearchRow, name: string): SearchField[] {
+  const fields: Array<Omit<SearchField, 'lower'>> = [
+    { text: name, kind: 'name', weight: 8 },
+    { text: basename(row.rel_path || ''), kind: 'basename', weight: 8 },
+    { text: row.root ? '' : row.tokens ?? '', kind: 'keywords', weight: 6 },
+    { text: row.snippet ?? '', kind: 'snippet', weight: 5 },
+    { text: row.path, kind: 'path', weight: 2 },
+    { text: row.rel_path ?? (row.root ? relative(row.root, row.path) : ''), kind: 'rel', weight: 3 },
+    { text: row.reason ?? '', kind: 'reason', weight: 1 },
+  ]
+  return fields.map((field) => ({ ...field, lower: field.text.toLowerCase() }))
+}
+
+function excerptAround(text: string, term: string): string {
+  if (!text || text.length <= 120) return text
+  const index = text.toLowerCase().indexOf(term.toLowerCase())
+  if (index < 0) return text.slice(0, 120)
+  const start = Math.max(0, index - 40)
+  const end = Math.min(text.length, index + term.length + 80)
+  return (start > 0 ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '')
+}
+
+function fieldEvidence(field: SearchField, row: SearchRow, name: string, term: string): string {
+  if (field.kind === 'name' || field.kind === 'basename') return field.text
+  if (field.kind === 'snippet') return excerptAround(row.snippet ?? field.text, term) || name
+  if (field.kind === 'keywords') return excerptAround(row.snippet || name, term) || name
+  if (field.kind === 'reason') return row.snippet || row.reason || name
+  return excerptAround(field.text, term) || name
+}
+
 function scoreIntent(row: SearchRow, name: string, intent: SearchIntent): { score: number; evidence: string } {
   if ((intent.fileType && row.file_type !== intent.fileType) ||
       (intent.extension && extname(name).toLowerCase() !== '.' + intent.extension) ||
       (intent.modified && (row.mtime_ms < intent.modified.from || row.mtime_ms >= intent.modified.until))) {
     return { score: 0, evidence: '' }
   }
+  if (!intent.keywords.length) {
+    return { score: intent.listAll || intent.fileType || intent.extension || intent.modified ? 1 : 0,
+      evidence: row.snippet || name }
+  }
   // 只匹配用户范围内已保存的数据。主主题命中优先，名称、正文的权重高于目录和旧分类理由。
-  const fields = [
-    { text: name, weight: 8 },
-    { text: basename(row.rel_path || ''), weight: 8 },
-    { text: row.root ? '' : row.tokens ?? '', weight: 6 },
-    { text: row.snippet ?? '', weight: 5 },
-    { text: row.path, weight: 2 },
-    { text: row.rel_path ?? (row.root ? relative(row.root, row.path) : ''), weight: 3 },
-    { text: row.reason ?? '', weight: 1 },
-  ].map((field) => ({ ...field, lower: field.text.toLowerCase() }))
+  const fields = searchFields(row, name)
   let score = 0
   let strongest = 0
   let evidence = ''
@@ -133,13 +180,12 @@ function scoreIntent(row: SearchRow, name: string, intent: SearchIntent): { scor
       score += points
       if (points > strongest) {
         strongest = points
-        evidence = field.text
+        evidence = fieldEvidence(field, row, name, word)
       }
     }
   }
   countTerms(intent.keywords, 100)
   countTerms(intent.relatedTerms, 0)
-  if (!intent.keywords.length) return { score: 1, evidence: row.snippet || name }
   return { score, evidence }
 }
 
@@ -160,11 +206,32 @@ function tokenizeQuery(text: string): string[] {
   return [...tokens].slice(0, 20)
 }
 
-function scoreText(row: SearchRow, name: string, query: string, tokens: string[]): number {
+function scoreKeyword(row: SearchRow, name: string, query: string, tokens: string[]): { score: number; evidence: string } {
   // 索引的 tokens 是名称和正文拼接，不能当作独立关键词。
-  const fields = [name, basename(row.rel_path || ''), row.root ? '' : row.tokens,
-    row.snippet, row.path, row.rel_path, row.reason].map(value => value?.toLowerCase() ?? '')
-  const weights = [4, 4, 3, 2, 1, 1, 1]
-  const weight = (term: string) => weights[fields.findIndex(field => field.includes(term))] ?? 0
-  return weight(query) * (4 * tokens.length + 1) + tokens.reduce((score, token) => score + weight(token), 0)
+  const fields = searchFields(row, name).map((field) => ({
+    ...field, weight: field.kind === 'name' || field.kind === 'basename' ? 10 : field.kind === 'snippet' ? 5 : field.kind === 'keywords' ? 4 : field.weight,
+  }))
+  const phrase = query.trim()
+  if (phrase) {
+    const field = fields.find(({ lower }) => lower.includes(phrase))
+    if (field) {
+      const score = field.weight * 20 + tokens.reduce((total, token) =>
+        total + (fields.find(({ lower }) => lower.includes(token))?.weight ?? 0), 0)
+      return { score, evidence: fieldEvidence(field, row, name, phrase) }
+    }
+  }
+  let hits = 0
+  let score = 0
+  let evidence = ''
+  for (const token of tokens) {
+    const field = fields.find(({ lower }) => lower.includes(token))
+    if (!field) continue
+    hits += 1
+    score += field.weight
+    if (!evidence) evidence = fieldEvidence(field, row, name, token)
+  }
+  if (hits === 0 || (tokens.length > 1 && hits < tokens.length)) {
+    return { score: 0, evidence: '' }
+  }
+  return { score, evidence: evidence || row.snippet || row.reason || name }
 }

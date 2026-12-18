@@ -42,6 +42,8 @@ export interface SystemHooks {
   appVersion?: string
   /** 系统目录选择器（IF-02）：取消返回 canceled=true，不抛异常（FR-01）。 */
   pickDirectory(options: { title?: string; multi?: boolean; listChildren?: boolean }): Promise<{ canceled: boolean; path: string | null; paths?: string[]; children?: string[] }>
+  /** 列出已选择目录下的直接子目录，供批量排除按层展开目录树。 */
+  listDirectoryChildren?(path: string): Promise<{ path: string; children: string[] }>
   /** 系统另存为对话框：把导出内容写到用户选择的位置；取消返回 canceled=true（FR-15）。 */
   saveTextFile(options: {
     fileName: string
@@ -166,6 +168,22 @@ export const ROUTES: Route[] = [
     operationId: 'pickDirectory',
     status: 200,
     handle: (_service, ctx) => ctx.system.pickDirectory(body<{ title?: string; multi?: boolean; listChildren?: boolean }>(ctx)),
+  },
+  {
+    method: 'POST',
+    path: '/v1/system/list-directories',
+    operationId: 'listDirectories',
+    status: 200,
+    handle: (_service, ctx) => {
+      if (!ctx.system.listDirectoryChildren) {
+        throw new DomainError('E_FEATURE_DISABLED', '当前环境无法读取目录列表')
+      }
+      const { path } = body<{ path?: unknown }>(ctx)
+      if (typeof path !== 'string' || !path.trim()) {
+        throw new DomainError('E_INVALID_ARGUMENT', '目录路径无效')
+      }
+      return ctx.system.listDirectoryChildren(path)
+    },
   },
   {
     method: 'POST',

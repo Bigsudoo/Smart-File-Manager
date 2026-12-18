@@ -18,6 +18,8 @@ export interface SearchIntent {
   fileType: string | null
   extension: string | null
   modified: { from: number; until: number } | null
+  /** 本地规则理解到“列出该范围内的文件”类请求时使用；模型意图不返回此字段。 */
+  listAll?: boolean
 }
 
 const GENERIC = new Set(['一份', '一个', '有一份', '关于', '有关', '的文档', '文档', '文件', '资料', '相关', '查找', '搜索', '帮我'])

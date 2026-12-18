@@ -290,6 +290,42 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /v1/system/list-directories:
+    post:
+      tags: [system]
+      operationId: listDirectories
+      summary: 列出已选择目录下的直接子目录（按层展开目录树）
+      description: |
+        只列出用户通过系统目录选择器选过的目录及其子目录，用于批量排除时按层展开目录树。
+        跳过符号链接与目录联接；不读取文件内容。路径不在已选目录范围内时返回 422 E_PATH_OUT_OF_SCOPE。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path:
+                  type: string
+      responses:
+        '200':
+          description: 当前目录的直接子目录
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, children]
+                properties:
+                  path:
+                    type: string
+                  children:
+                    type: array
+                    items:
+                      type: string
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
   /v1/system/reveal:
     post:
       tags: [system]

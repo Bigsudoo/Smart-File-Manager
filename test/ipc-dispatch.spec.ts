@@ -147,6 +147,21 @@ describe('系统目录选择器（IF-02）', () => {
     assert.equal(result.status, 422)
     assert.equal((result.body as { code: string }).code, 'E_FEATURE_DISABLED')
   })
+
+  it('按已选目录返回直接子目录，供排除目录树逐层展开（FR-03）', async () => {
+    const withHooks = createDispatcher(new TaskService(db, fakePolicy()), {
+      pickDirectory: async () => ({ canceled: false, path: 'D:\\demo' }),
+      listDirectoryChildren: async (path) => ({ path, children: [path + '\\A', path + '\\B'] }),
+      saveTextFile: async () => ({ canceled: true, path: null }),
+      revealPath: async () => ({ revealed: true }),
+      notify: async () => ({ shown: false }),
+    })
+    const result = await withHooks('POST /v1/system/list-directories', { path: 'D:\\demo' })
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.body, { path: 'D:\\demo', children: ['D:\\demo\\A', 'D:\\demo\\B'] })
+    const invalid = await withHooks('POST /v1/system/list-directories', { path: ' ' })
+    assert.equal(invalid.status, 400)
+  })
 })
 
 describe('端到端链路（经 IPC 表面）', () => {

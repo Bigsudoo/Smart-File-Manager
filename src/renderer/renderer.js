@@ -13,7 +13,7 @@ const PAGE_META = {
   organize: { title: '整理', sub: '授权目录 → 扫描 → 预览 → 执行 → 撤销' },
   search: { title: '查找', sub: '已整理记录 / 已授权索引目录 · 本地检索' },
   records: { title: '记录', sub: '任务历史 · 变更清单 · 就地撤销' },
-  rules: { title: '规则', sub: '命名模板 · 撤销期限 · 日志保留 · 长期排除' },
+  rules: { title: '规则', sub: '命名模板 · 正文改名 · 长期排除' },
   settings: { title: '设置', sub: '模型与通知 · 运行状态' },
 }
 
@@ -157,12 +157,7 @@ function showPage(name) {
   for (const page of document.querySelectorAll('.page')) {
     page.hidden = page.dataset.page !== name
   }
-  const meta = PAGE_META[name]
-  if (meta) {
-    $('page-title').textContent = meta.title
-    $('page-sub').textContent = meta.sub
-  }
-  $('topbar').hidden = name === 'organize'
+  $('content').dataset.page = name
   updateExplorer()
   if (name === 'records') {
     void loadRecords()
@@ -1679,7 +1674,6 @@ async function executeConfirmed(across = false) {
     items:ready.flatMap(([, group]) => group.filter(item => !item.attempted && item.status === 'confirmed')),
   } : executionPlan()
   if (!confirmed.length || confirmed.some(item => item.requiresRescan)) return
-  const targetDirs = [...new Set(confirmed.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))]
   let settings = null
   try {
     settings = await invoke('GET /v1/settings')
@@ -1687,16 +1681,19 @@ async function executeConfirmed(across = false) {
     settings = null
   }
   const maxBatch = settings?.maxBatch ?? 2000
-  const batches = Math.max(1, Math.ceil(confirmed.length / maxBatch))
+  const batch = confirmed.slice(0, maxBatch)
+  const remaining = confirmed.length - batch.length
+  const targetDirs = [...new Set(batch.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))]
   const lines = [
-    `将移动 ${confirmed.length} 个文件到 ${targetDirs.length} 个目标目录${batches > 1 ? `（分 ${batches} 批，每批最多 ${maxBatch}）` : ''}：`,
+    `将移动 ${batch.length} 个文件到 ${targetDirs.length} 个目标目录：`,
     ...targetDirs,
+    remaining > 0 ? `已确认 ${confirmed.length} 项，受单批上限 ${maxBatch} 限制，其余 ${remaining} 项保留在预览中等待下一次执行。` : '',
     `每条都会先写事务日志，再移动并校验哈希；撤销窗口 ${settings?.undoWindowHours ?? 24} 小时。`,
     '被修改或被占用的文件将被标记为「不可恢复」，绝不覆盖。',
   ].filter(Boolean)
   if (taskId !== state.taskId || state.busy) return
   if (multi) {
-    lines.unshift(...sourceSummary(confirmed))
+    lines.unshift(...sourceSummary(batch))
     if (state.proposals.some((item) => ['pending', 'conflict'].includes(item.status))) {
       lines.push('其他目录的进度会保留。执行后可返回预览继续确认。')
     }
@@ -1708,17 +1705,13 @@ async function executeConfirmed(across = false) {
   updatePreviewToolbar()
   const reports = []
   try {
-    const selection = confirmed.map(({id, targetPath}) => ({proposalId:id, targetPath}))
-    for (let offset = 0; offset < selection.length; offset += maxBatch) {
-      const report = await invoke(`POST /v1/tasks/${taskId}/executions`, {
-        scope, sourceRoots, limit:maxBatch,
-        selection:selection.slice(offset, offset + maxBatch),
-      })
-      reports.push(report)
-      setStatus(`已执行 ${reports.length} / ${batches} 批`)
-    }
-    setStatus('执行结束，请核对结果。')
-    void notifyUser('执行结束', '请核对本次整理结果')
+    const report = await invoke(`POST /v1/tasks/${taskId}/executions`, {
+      scope, sourceRoots, limit:maxBatch,
+      selection:batch.map(({id, targetPath}) => ({proposalId:id, targetPath})),
+    })
+    reports.push(report)
+    setStatus(remaining > 0 ? `本批执行结束，剩余 ${remaining} 项可在预览中继续整理。` : '执行结束，请核对结果。')
+    void notifyUser('执行结束', remaining > 0 ? `本批已执行，剩余 ${remaining} 项待整理` : '请核对本次整理结果')
   } catch (error) {
     const progress = reports.length ? `已执行 ${reports.length} 批，后续批次停止。` : ''
     setStatus(`${progress}执行失败：${error.message}`)
@@ -1818,10 +1811,8 @@ async function loadRules() {
       if (state.selectionReady) renderPreview()
     }
     state.conflictPolicy = settings.conflictPolicy
-    $('set-undoWindowHours').value = String(settings.undoWindowHours)
     $('set-maxBatch').value = String(settings.maxBatch)
     $('set-renameTemplate').value = settings.renameTemplate
-    $('set-logRetentionDays').value = String(settings.logRetentionDays)
     state.exclusionRules = Array.isArray(settings.exclusionRules)
       ? settings.exclusionRules.map((rule) => ({ ...rule, enabled: rule.enabled !== false }))
       : []
@@ -1857,12 +1848,14 @@ function renderExclusionRules() {
     enabled.title = '启用/禁用'
     enabled.addEventListener('change', () => {
       state.exclusionRules[index] = { ...rule, enabled: enabled.checked }
+      void persistExclusionRules()
     })
     const remove = el('button', 'btn btn-sm btn-danger', '删除')
     remove.type = 'button'
     remove.addEventListener('click', () => {
       state.exclusionRules.splice(index, 1)
       renderExclusionRules()
+      void persistExclusionRules()
     })
     right.append(enabled)
     right.append(remove)
@@ -1886,44 +1879,45 @@ async function addExclusionRule() {
   state.exclusionRules.push({ type, value, enabled: true })
   input.value = ''
   renderExclusionRules()
-  setExclusionStatus('已添加（尚未保存）')
+  await persistExclusionRules()
+}
+
+async function persistExclusionRules() {
+  try {
+    await invoke('PATCH /v1/settings', { exclusionRules: state.exclusionRules })
+    setExclusionStatus(`已自动保存 ${state.exclusionRules.length} 条排除项`)
+  } catch (error) {
+    setExclusionStatus(`保存失败：${error.message}`)
+  }
 }
 
 async function pickRuleDirectory() {
   try {
     const path = await pickDirectory('选择要长期排除的目录')
     if (!path) return
-    $('exclusion-rule-value').value = path
-    setExclusionStatus('已填入目录，点「添加」后保存')
+    if (state.exclusionRules.some((rule) => rule.type === 'dir' && rule.value === path)) {
+      setExclusionStatus('该目录已在长期排除名单中')
+      return
+    }
+    state.exclusionRules.push({ type: 'dir', value: path, enabled: true })
+    renderExclusionRules()
+    await persistExclusionRules()
   } catch (error) {
     setExclusionStatus(`选择目录失败：${error.message}`)
   }
 }
 
-async function saveExclusionRules() {
-  try {
-    await invoke('PATCH /v1/settings', { exclusionRules: state.exclusionRules })
-    await loadRules()
-    setExclusionStatus(`已保存 ${state.exclusionRules.length} 条排除项`)
-  } catch (error) {
-    setExclusionStatus(`保存失败：${error.message}`)
-  }
-}
-
 async function saveRules() {
   const patch = {
-    undoWindowHours: Number($('set-undoWindowHours').value),
     maxBatch: Number($('set-maxBatch').value),
     renameTemplate: $('set-renameTemplate').value,
     suggestNamesFromContent: $('set-suggestNamesFromContent').checked,
-    logRetentionDays: Number($('set-logRetentionDays').value),
-    exclusionRules: state.exclusionRules,
   }
   try {
     const saved = await invoke('PATCH /v1/settings', patch)
     await loadRules()
     state.conflictPolicy = saved.conflictPolicy
-    setRulesStatus(`已保存（撤销窗口 ${saved.undoWindowHours} 小时，单批 ${saved.maxBatch} 项）`)
+    setRulesStatus('已保存')
   } catch (error) {
     setRulesStatus(`保存失败：${error.message}`)
   }
@@ -2280,46 +2274,42 @@ function renderRecordDetail() {
   }
 
   const filter = state.recordItemFilter
+  const roots = task.rangeRoots.map((scope) => scope.path)
+  host.append(movementHeader(false))
   for (const batch of detailPage.items) {
-    const card = el('div', 'list-card')
-    const head = el('div', 'file-name')
-    head.append(el('span', undefined, `批次 ${String(batch.executionId).slice(0, 8)}…`))
+    const group = el('div', 'preview-group')
+    const head = el('div', 'group-title')
+    head.append(el('strong', undefined, `批次 ${String(batch.executionId).slice(0, 8)}…`))
     head.append(el('span', 'tag tag-success', `成功 ${batch.counts.success}`))
     if (batch.counts.failed > 0) head.append(el('span', 'tag tag-failed', `失败 ${batch.counts.failed}`))
     if (batch.revert) head.append(el('span', 'tag tag-excluded', REVERT_LABEL[batch.revert.result]))
-    card.append(head)
-    if (batch.finishedAt) card.append(el('div', 'path-line', new Date(batch.finishedAt).toLocaleString()))
-
-    const items = batch.items.filter((item) => filter === 'all' || item.result === filter)
-    if (items.length === 0) card.append(el('div', 'empty', '该批次没有符合条件的变更项。'))
-    for (const item of items.slice(0, 200)) {
-      const row = el('div', 'result-row')
-      const info = el('div')
-      const nameLine = el('div', 'file-name')
-      nameLine.append(el('span', undefined, item.fromPath.replace(/^.*[\\/]/, '')))
-      nameLine.append(el('span', item.result === 'success' ? 'tag tag-success' : 'tag tag-failed', item.result === 'success' ? '成功' : '失败'))
-      info.append(nameLine)
-      const paths = el('div', 'path-line')
-      paths.textContent = `${item.fromPath} → ${item.toPath}`
-      info.append(paths)
-      if (item.errorCode) info.append(el('div', 'reason-line', `${item.errorCode} ${item.message ?? ''}`))
-      const actions = el('div', 'row')
-      const reveal = el('button', 'btn btn-sm', '定位')
-      reveal.type = 'button'
-      reveal.addEventListener('click', () => void revealPath(item.result === 'success' ? item.toPath : item.fromPath))
-      actions.append(reveal)
-      row.append(info, actions)
-      card.append(row)
-    }
-
+    if (batch.finishedAt) head.append(el('span', 'hint', new Date(batch.finishedAt).toLocaleString()))
+    head.append(el('span', 'spacer'))
     if (batch.counts.success > 0 && batch.revert?.result !== 'completed' && canUndoTask(task.status)) {
       const revert = el('button', 'btn btn-sm btn-danger', batch.revert ? '重试撤销' : '撤销这批')
       revert.type = 'button'
       revert.addEventListener('click', () => void revertFromHistory(task, batch))
-      const actions = el('div', 'row')
-      actions.style.marginTop = '8px'
-      actions.append(revert)
-      card.append(actions)
+      head.append(revert)
+    }
+    group.append(head)
+
+    const items = batch.items.filter((item) => filter === 'all' || item.result === filter)
+    if (items.length === 0) group.append(el('div', 'empty', '该批次没有符合条件的变更项。'))
+    const undone = batch.revert?.result === 'completed'
+    for (const item of items.slice(0, 200)) {
+      const row = el('div', 'proposal result-columns')
+      const result = undone && item.result === 'success' ? 'reverted' : item.result
+      row.append(movementLine(item.fromPath, item.toPath, roots, result))
+      const status = el('span', 'tag ' + (item.result === 'success' ? 'tag-success' : 'tag-failed'),
+        item.result === 'success' ? '成功' : '失败')
+      const actions = el('div', 'row-actions')
+      const reveal = el('button', 'btn btn-sm', '定位')
+      reveal.type = 'button'
+      reveal.addEventListener('click', () => void revealPath(item.result === 'success' ? item.toPath : item.fromPath))
+      actions.append(reveal)
+      row.append(status, actions)
+      if (item.errorCode) row.append(el('div', 'reason-line', `${item.errorCode} ${item.message ?? ''}`))
+      group.append(row)
     }
     if (batch.revert) {
       const details = el('details')
@@ -2334,9 +2324,9 @@ function renderRecordDetail() {
           setRecordStatus(`读取撤销结果失败：${error.message}`)
         }
       })
-      card.append(details)
+      group.append(details)
     }
-    host.append(card)
+    host.append(group)
   }
 }
 
@@ -2652,11 +2642,17 @@ $('execute-sources').addEventListener('click', () => executeConfirmed(true))
 $('revert-all').addEventListener('click', () => revertExecution('all'))
 $('revert-recoverable').addEventListener('click', () => revertExecution('recoverableOnly'))
 $('save-rules').addEventListener('click', saveRules)
-$('add-exclusion-rule').addEventListener('click', addExclusionRule)
 $('pick-rule-dir').addEventListener('click', pickRuleDirectory)
-$('save-exclusion-rules').addEventListener('click', saveExclusionRules)
+$('exclusion-rule-value').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing) return
+  event.preventDefault()
+  void addExclusionRule()
+})
 $('exclusion-rule-type').addEventListener('change', () => {
   $('pick-rule-dir').hidden = currentRuleType() !== 'dir'
+  $('exclusion-rule-value').placeholder = currentRuleType() === 'dir'
+    ? '输入目录路径后按回车，或选择目录' : currentRuleType() === 'keyword'
+      ? '输入关键词后按回车' : '输入后缀后按回车，例如 .tmp'
 })
 $('save-settings').addEventListener('click', saveAppSettings)
 $('reload-settings').addEventListener('click', () => void loadAppSettings())
@@ -2766,15 +2762,6 @@ document.querySelectorAll('input[name="search-scope"]').forEach((radio) => {
     $('index-panel').hidden = currentScope() !== 'index'
     if (currentScope() === 'index') void loadIndexes()
   })
-})
-
-$('global-search').addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter') return
-  const query = event.target.value.trim()
-  showPage('search')
-  resetSearchChat()
-  $('search-input').value = query
-  if (query) void runSearch('keyword')
 })
 
 document.querySelectorAll('#nav .nav-item[data-page]').forEach((item) => {
