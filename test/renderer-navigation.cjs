@@ -8,7 +8,7 @@ async function exercise() {
   function check(value, message) {
     if (!value) throw new Error(message)
   }
-  if ($('guide').open) $('guide-skip').click()
+  if (!$('virtual-tour').hidden) $('vt-exit').click()
   const calls = []
   const file = { name: '演出安排.pdf', path: 'D:/示例/演出安排.pdf', fileId: 'one', actions: ['revealInFolder'] }
   window.folio = { invoke: async (action, body) => {
@@ -502,30 +502,39 @@ async function exercise() {
     $('record-items').querySelector('.proposal.result-columns .tag-success'), '记录变更清单未沿用整理列表样式')
   showPage('settings')
   $('guide-replay').click()
-  check($('guide').open && $('guide-title').textContent.includes('第 1 站') &&
-    $('guide-text').textContent.includes('检测本机模型'), '新手引导未先引导模型设置')
-  $('guide-next').click()
-  $('guide-next').click()
-  check($('guide-demo').textContent.includes('选择要整理的目录'), '引导未展示选择目录窗口')
-  $('guide-next').click()
-  check($('guide-demo').textContent.includes('开始扫描') && $('guide-demo').textContent.includes('本次排除项'),
-    '引导未展示选好目录后的页面')
-  $('guide-next').click()
-  check($('guide-demo').textContent.includes('暂停') && $('guide-demo').textContent.includes('取消扫描'),
-    '引导未展示扫描等待页面')
-  $('guide-next').click()
-  const previewGuide = $('guide-demo').textContent
-  check($('guide-title').textContent.includes('整理预览') && previewGuide.includes('重新选目录') &&
+  check(!$('virtual-tour').hidden && $('virtual-tour').textContent.includes('选择范围与隐私'),
+    '新手引导未打开全屏虚拟整理页面')
+  $('vt-pick-dir').click()
+  check($('virtual-tour').textContent.includes('选择要整理的目录'), '虚拟引导未打开选择目录窗口')
+  $('vt-pick-confirm').click()
+  check($('vt-scan') && !$('vt-scan').disabled, '虚拟引导选择目录后未进入选好目录的页面')
+  $('vt-scan').click()
+  check($('virtual-tour').textContent.includes('分析文件'), '虚拟引导未进入扫描等待页面')
+  $('vt-skip-scan').click()
+  const previewGuide = $('virtual-tour').textContent
+  check(previewGuide.includes('整理预览') && previewGuide.includes('重新选目录') &&
     previewGuide.includes('确认所选') && previewGuide.includes('批量改目录') &&
     previewGuide.includes('同名检查') && previewGuide.includes('执行已确认文件') &&
-    previewGuide.includes('删除本次整理'), '引导未介绍整理预览工具栏按钮')
-  $('guide-next').click()
-  check($('guide-demo').textContent.includes('改目标…') && $('guide-demo').textContent.includes('依据'),
-    '引导未介绍文件行操作')
-  $('guide-next').click()
-  check($('guide-title').textContent.includes('执行结果') && $('guide-demo').textContent.includes('撤销所选批次') &&
-    $('guide-demo').textContent.includes('继续整理'), '引导未展示确认执行与结果页')
-  $('guide-skip').click()
+    previewGuide.includes('删除本次整理') && previewGuide.includes('改目标…') &&
+    previewGuide.includes('依据'), '虚拟整理预览未介绍全部按钮')
+  $('vt-confirm').click()
+  check(!$('vt-execute').disabled, '虚拟确认所选后执行按钮仍禁用')
+  $('vt-execute').click()
+  check($('vt-confirm-exec') && $('virtual-tour').textContent.includes('确认执行移动'),
+    '虚拟执行未打开确认弹窗')
+  $('vt-confirm-exec').click()
+  check($('virtual-tour').textContent.includes('执行结果') && $('vt-revert') && $('vt-continue'),
+    '虚拟引导未进入执行结果页')
+  $('vt-revert').click()
+  check($('virtual-tour').textContent.includes('已撤销'), '虚拟撤销未展示结果')
+  $('vt-nav-settings').click()
+  check($('virtual-tour').textContent.includes('检测本机模型'), '虚拟引导未串讲设置页')
+  $('vt-nav-rules').click()
+  check($('virtual-tour').textContent.includes('长期排除名单'), '虚拟引导未串讲规则页')
+  $('vt-nav-records').click()
+  check($('virtual-tour').textContent.includes('变更清单'), '虚拟引导未串讲记录页')
+  $('vt-exit').click()
+  check($('virtual-tour').hidden, '退出后虚拟引导仍显示')
   state.category = null
   state.previewScopeRoots = ['D:/示例']
   state.sourceRoot = null
