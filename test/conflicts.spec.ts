@@ -65,6 +65,26 @@ async function makeExistingTarget(taskId: string): Promise<{ proposalId: string;
 }
 
 describe('DC-06：批次内抢占同一 targetPath', () => {
+  for (const moveIncoming of [true, false]) {
+    it('FR-08：原占位文件留在原地，冲突文件' + (moveIncoming ? '等待移动' : '也留在原地'), async () => {
+      await touch(scanRoot, 'a/同名.pdf', 'first')
+      await touch(scanRoot, 'b/同名.pdf', 'second')
+      const taskId = await scannedTask()
+      const conflict = service.listConflicts(taskId).items[0]!
+      const items = service.listProposals(taskId).items
+      const peer = items.find(p => p.targetPath === conflict.targetPath && p.id !== conflict.proposalId)!
+      const other = items.find(p => p.targetPath !== conflict.targetPath)!
+      await assert.rejects(service.resolveConflict(taskId, conflict.id, {strategy:'skipFile', stayPeerId:other.id, moveIncoming}))
+      const before = await snapshotTree(scanRoot)
+      await service.resolveConflict(taskId, conflict.id, {strategy:'skipFile', stayPeerId:peer.id, moveIncoming})
+      await service.detectConflicts(taskId)
+      const status = (id:string) => service.listProposals(taskId).items.find(p => p.id === id)?.status
+      assert.equal(status(peer.id), 'excluded')
+      assert.equal(status(conflict.proposalId), moveIncoming ? 'pending' : 'excluded')
+      assert.deepEqual(await snapshotTree(scanRoot), before)
+    })
+  }
+
   it('扫描后自动把后一条建议标为冲突，另一条保持 pending', async () => {
     await touch(scanRoot, 'a/同名.pdf', 'first')
     await touch(scanRoot, 'b/同名.pdf', 'second')

@@ -183,8 +183,10 @@ function updateStepbar() {
   const available = [true, state.scanning || state.selectionReady, state.selectionReady, state.hasResult]
   $('categories').hidden = step !== 3
   $('source-tabs').hidden = step !== 3 || state.previewScopeRoots.length < 2
-  $('continue-sources').hidden = !state.hasResult || state.taskStatus !== 'ready'
-  $('continue-sources').disabled = state.busy
+  const remaining = state.proposals.filter(item => !item.attempted && ['pending','confirmed','conflict'].includes(item.status))
+  $('continue-sources').hidden = !state.hasResult || state.taskStatus !== 'ready' || !remaining.length
+  $('continue-sources').textContent = '继续整理（剩余 ' + remaining.length + ' 份）'
+  $('continue-sources').disabled = state.busy || $('continue-sources').hidden
   $('new-round').hidden = !$('continue-sources').hidden
   $('new-round').disabled = state.busy || state.scanning
   $('restart-preview').disabled = state.busy || state.scanning
@@ -576,7 +578,7 @@ function updatePreviewToolbar() {
   across.hidden = !ready.length || Boolean(state.category) || (ready.length === 1 && ready[0][0] === state.sourceRoot)
   across.disabled = state.busy || state.taskStatus !== 'ready'
   across.textContent = '执行完整来源（' + ready.length + ' 个来源）'
-  $('execute-confirmed').textContent = (plan.scope === 'all' ? '执行全部已确认项' : '执行已确认分类') + '（' + plan.items.length + ' 个文件）'
+  $('execute-confirmed').textContent = (plan.scope === 'all' ? '执行全部已确认项' : '执行已确认文件') + '（' + plan.items.length + ' 个文件）'
   const note = $('preview-execute-note')
   let blocked = ''
   if (state.busy) blocked = '正在处理，请等待当前操作完成。'
@@ -586,7 +588,7 @@ function updatePreviewToolbar() {
   }
   else if (state.category === 'excluded') blocked = '已排除文件保留在原位置，不参与执行。'
   else if (!plan.items.length) blocked = plan.scope === 'all' ? '请勾选要整理的文件，再点击「确认所选」。'
-    : '请先确认或排除同一目标目录中的全部文件，并处理该目录的同名冲突。'
+    : '请确认要移动的文件，并处理目标目录中的同名冲突。'
   note.textContent = blocked
   note.hidden = blocked === ''
   $('execute-confirmed').disabled = blocked !== ''
@@ -1042,7 +1044,7 @@ function sourceSummary(items) {
   return lines
 }
 
-// 按来源与实际目标目录检查完整性，搜索和筛选不能缩小检查范围。
+// 按来源与实际目标目录检查冲突，搜索和筛选不能缩小检查范围。
 function executionPlan() {
   const source = state.previewScopeRoots.length === 1 ? state.previewScopeRoots[0] : state.sourceRoot
   const items = reviewItems().filter(item => !item.attempted && item.status !== 'excluded')
@@ -1054,7 +1056,7 @@ function executionPlan() {
   for (const key of state.folderTrail) folder = folder?.children.get(key)
   const included = state.category ? new Set(folder ? previewFolderItems(folder, [], false) : []) : null
   const directory = item => previewPathKey(targetDirectory(item.targetPath).replaceAll('\\', '/'))
-  const blocked = new Set(items.filter(item => item.status !== 'confirmed').map(directory))
+  const blocked = new Set(items.filter(item => item.status === 'conflict').map(directory))
   return { scope:'categories', sourceRoots:[source],
     items:confirmed.filter(item => (!included || included.has(item)) && !blocked.has(directory(item))) }
 }
@@ -1067,12 +1069,21 @@ function readySources() {
 }
 
 function continueSources() {
-  resetFolderSearch()
-  const next = [...sourceBuckets(state.proposals)].find(([, items]) =>
-    items.some((item) => !item.attempted && item.status !== 'excluded'))
-  if (next) state.sourceRoot = next[0]
-  state.category = null
-  state.filter = 'all'
+  if ($('continue-sources').disabled) return
+  const remaining = item => !item.attempted && item.status !== 'excluded'
+  let folder = state.categoryTree
+  for (const key of state.folderTrail) folder = folder?.children.get(key)
+  let current = previewFolderItems(folder, reviewItems(), false)
+  if (!current.some(remaining)) {
+    resetFolderSearch()
+    state.category = null
+    if (!reviewItems().some(remaining)) {
+      state.sourceRoot = [...sourceBuckets(state.proposals)].find(([, items]) => items.some(remaining))?.[0]
+    }
+    current = reviewItems()
+  }
+  $('folder-query').value = ''
+  state.filter = current.some(item => remaining(item) && item.status === 'pending') ? 'pending' : 'all'
   renderPreview()
   showStep(3)
 }
@@ -1118,7 +1129,7 @@ function renderPreview() {
   const counts = state.counts ?? { total: 0, pending: 0, confirmed: 0, excluded: 0, conflict: 0, needReview: 0 }
   $('preview-summary').textContent = `共 ${counts.total} 条 · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
   $('preview-summary').append(state.previewScopeRoots.length > 1
-    ? '。每个分类确认或排除完即可单独执行，其他分类保留进度。'
+    ? '。可先执行已确认的文件，其余文件保留进度。'
     : '。未归类项可改目标，或确认后移入「未归类」。')
   if (!counts.total) {
     $('preview-summary').textContent = '本次没有可整理的文件，可以重新选择目录。'

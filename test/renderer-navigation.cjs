@@ -235,6 +235,13 @@ async function exercise() {
   const policySelect = $('conflict-list').querySelector('select')
   check(policySelect.value === 'skipFile' && policySelect.options.length === 2 &&
     $('collision-policy').options.length === 3, '旧询问策略未回到安全的跳过选项')
+  $('conflict-list').querySelector('button').click()
+  const staySelect = $('compare-stay').querySelector('select')
+  check(staySelect?.options.length === 3, '跳过策略未在对比页提供三种去向')
+  staySelect.value = 'neither'
+  staySelect.onchange()
+  check($('conflict-list').querySelector('.stay-choice select').value === 'neither', '两处去向未同步')
+  $('compare-dialog').close()
   policySelect.value = 'keepBoth'
   policySelect.onchange()
   $('conflict-list').querySelector('.rename-group').click()
@@ -251,6 +258,7 @@ async function exercise() {
     picker.onchange()
   }
   $('conflict-list').querySelector('button').click()
+  check(!$('compare-stay').children.length, '改名策略不应显示去向选择')
   check(compareHost.querySelectorAll('.compare-target').length === 2 &&
     compareHost.querySelector('.compare-target').textContent.includes('共同'), '冲突对比缺少目标目录')
   choose(0, 2)
@@ -318,7 +326,18 @@ async function exercise() {
   state.proposals.push({ ...make(roots[0], 'five', 'xyz.md', '教学'), topic:'教学', status:'pending' })
   state.filter = 'reviewed'
   renderPreview()
-  check(state.visibleItems.length === 1 && $('execute-confirmed').disabled, '筛选不应绕过分类完整性检查')
+  check(state.visibleItems.length === 1 && !$('execute-confirmed').disabled, '同类待确认不应阻塞已确认文件')
+  state.proposals[0].attempted = true
+  state.hasResult = true
+  showStep(4)
+  check(!$('continue-sources').hidden && !$('continue-sources').disabled, '未完成时缺少继续整理')
+  $('continue-sources').click()
+  check(state.step === 3 && state.visibleItems[0]?.id === 'five', '继续整理未回到原分类')
+  state.taskStatus = 'completed'
+  updateStepbar()
+  check($('continue-sources').disabled, '完成后仍可继续整理')
+  state.taskStatus = 'ready'
+  state.hasResult = false
   state.category = 'excluded'
   renderPreview()
   check(state.visibleItems.length === 1 && state.visibleItems[0].id === 'three' &&

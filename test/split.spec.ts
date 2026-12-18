@@ -55,7 +55,24 @@ describe('执行拆批（D-03）', () => {
     assert.deepEqual(await snapshotTree(root), before)
   })
 
-  it('FR-09：按来源和目标分类执行，同类待确认阻断，其他分类冲突和排除项不阻断', async () => {
+  it('FR-09：同一分类八份先移动五份，再返回确认余下三份', async () => {
+    const root = join(workDir, '分批')
+    for (let i = 0; i < 8; i++) await touch(root, i + '.txt', '正文')
+    const task = await service.createTask({rangeRoots:[root]})
+    await scanAndWait(service, task.id)
+    const items = service.listProposals(task.id).items
+    const dir = join(root, '学习')
+    service.patchProposals(task.id, [{op:'setTarget', targetPath:dir, proposalIds:items.map(p => p.id)}])
+    for (const batch of [items.slice(0,5), items.slice(5)]) {
+      service.patchProposals(task.id, [{op:'confirm', proposalIds:batch.map(p => p.id)}])
+      const result = await service.execute(task.id, {scope:'categories', sourceRoots:[root],
+        selection:batch.map(p => ({proposalId:p.id, targetPath:join(dir,p.fileName)}))})
+      assert.equal(result.counts.success, batch.length)
+      assert.equal(service.getTask(task.id).status, batch.length === 5 ? 'ready' : 'completed')
+    }
+  })
+
+  it('FR-09：按来源和目标分类执行，同类待确认不阻断，其他分类冲突和排除项不阻断', async () => {
     const a = join(workDir, 'A')
     const b = join(workDir, 'B')
     for (const name of ['a.txt', 'b.txt', 'keep.txt', 'other.txt']) await touch(a, name, name)
@@ -75,14 +92,13 @@ describe('执行拆批（D-03）', () => {
     await service.detectConflicts(task.id)
     const selected = (name: string) => ({ proposalId: id(name), targetPath: join(targetPath, name) })
     const options = { scope: 'categories' as const, sourceRoots: [a], selection: [selected('a.txt')] }
-    await assert.rejects(service.execute(task.id, options), { code: 'E_TASK_STATE_INVALID' })
-    service.patchProposals(task.id, [{ op: 'confirm', proposalIds: [id('b.txt')] }])
-    options.selection.push(selected('b.txt'))
+    await assert.rejects(service.execute(task.id, { ...options, selection:[selected('b.txt')] }), { code: 'E_TASK_STATE_INVALID' })
     await assert.rejects(service.execute(task.id, { ...options, sourceRoots: [b] }))
     await assert.rejects(service.execute(task.id, { ...options, selection: [{ ...selected('a.txt'), targetPath: join(a, '错.txt') }] }))
     const result = await service.execute(task.id, options)
-    assert.equal(result.counts.success, 2)
+    assert.equal(result.counts.success, 1)
     assert.equal(service.getTask(task.id).status, 'ready')
+    assert.ok((await stat(join(a, 'b.txt'))).isFile())
     for (const file of [join(a, 'keep.txt'), join(a, 'other.txt'), join(b, 'outside.txt'), ...options.selection.map(s => s.targetPath)]) {
       assert.ok((await stat(file)).isFile())
     }

@@ -73,6 +73,13 @@ function compareConflict(row, rows, related = [], indices = [0, 1]) {
   const peers = conflictPeers(row, rows, related)
   const taskId = state.taskId
   dialog.onclose?.()
+  const stay = $('compare-stay')
+  stay.replaceChildren()
+  const draft = collisionDrafts.get(row.id)
+  if (draft?.strategy === 'skipFile') {
+    stay.append(stayChoice(row, draft, draft.peer, draft.syncStay),
+      el('div','hint','选择会同步到处理列表，返回后点击「应用勾选项」。移动前仍需确认。'))
+  }
   const cleanups = new Map()
   function panel(label, path, item, info, existing = false) {
     const box = el('article', 'compare-file')

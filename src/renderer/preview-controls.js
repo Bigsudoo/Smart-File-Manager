@@ -312,6 +312,27 @@ function renderReviews(items = reviewItems()) {
 
 const collisionDrafts = new Map()
 
+// 每行只与占用原目标的文件配对。对比面板切换左右顺序不会改变选择。
+function stayChoice(row, draft, peer, changed) {
+  const box = el('div', 'stay-choice')
+  if (!peer) {
+    box.textContent = '当前文件留在原地，目标位置的文件不变。'
+    return box
+  }
+  const select = el('select')
+  select.setAttribute('aria-label', '选择移动哪一份，同组另一份留在原地')
+  select.add(new Option('移动 B，A 留在原地', 'peer'))
+  select.add(new Option('移动 A，B 留在原地', 'incoming'))
+  select.add(new Option('两份都留在原地', 'neither'))
+  select.value = draft.mover
+  select.onchange = () => {
+    draft.mover = select.value
+    changed?.()
+  }
+  box.append(el('div','','A · ' + row.fromPath), el('div','','B · ' + peer.fromPath), select)
+  return box
+}
+
 function openNameReview() {
   if (state.busy || state.taskStatus !== 'ready') return
   showPage('collisions')
@@ -449,6 +470,9 @@ function renderCollisions(rows) {
     return
   }
   const choices = []
+  const pathKey = path => previewPathKey(path.replaceAll('\\','/'))
+  const occupants = new Map(reviewItems().filter(item => !item.attempted && ['pending','confirmed'].includes(item.status))
+    .map(item => [pathKey(item.targetPath), item]))
   function update() {
     const count = choices.filter(c => c.draft.checked).length
     all.checked = count === choices.length
@@ -462,6 +486,11 @@ function renderCollisions(rows) {
       checked:true,
       strategy:row.resolved || state.conflictPolicy === 'rename' ? 'keepBoth' : 'skipFile',
     }
+    const original = row.originalTargetPath || row.targetPath
+    const occupant = !row.existing && occupants.get(pathKey(original))
+    const peer = occupant && occupant.id !== row.proposalId ? occupant : null
+    if (!draft.mover || draft.peer?.id !== peer?.id) draft.mover = 'peer'
+    draft.peer = peer
     collisionDrafts.set(row.id, draft)
     const card = el('div', 'name-check-row with-policy')
     const check = el('input')
@@ -475,12 +504,21 @@ function renderCollisions(rows) {
     const controls = el('div','row')
     const select = el('select')
     select.setAttribute('aria-label',row.fileName + ' 的处理方式')
-    select.add(new Option('跳过，留在原处','skipFile'))
+    select.add(new Option('保留并留在原地','skipFile'))
     select.add(new Option('保留两份并改名','keepBoth'))
     select.value = draft.strategy
     const edit = el('button','btn btn-sm rename-group','自定义重命名')
     const hint = el('span','hint',row.resolved ? '建议名 ' + row.targetPath.split(/[\\/]/).pop() : '默认保留一份原名，其余自动编号')
+    const stay = stayChoice(row, draft, peer)
+    draft.syncStay = () => {
+      const picker = stay.querySelector('select')
+      if (picker) picker.value = draft.mover
+      draft.checked = check.checked = true
+      update()
+    }
+    stay.addEventListener('change', draft.syncStay)
     function refresh() {
+      stay.hidden = select.value !== 'skipFile'
       draft.strategy = select.value
       edit.hidden = hint.hidden = draft.strategy !== 'keepBoth'
     }
@@ -490,7 +528,7 @@ function renderCollisions(rows) {
       reviewNames(members, true, true)
     }
     select.onchange = () => { refresh(); update() }
-    controls.append(compare,select,edit,hint)
+    controls.append(compare,select,edit,hint,stay)
     card.append(check,route,controls)
     choices.push({row,draft,check,select,refresh})
     refresh()
@@ -508,6 +546,10 @@ function renderCollisions(rows) {
     for (const c of choices) if (c.draft.checked) {
       if (!policy.value) return
       c.select.value = policy.value
+      if (policy.value === 'skipFile') {
+        c.draft.mover = 'peer'
+        c.draft.syncStay()
+      }
       c.refresh()
     }
     policy.value = ''
@@ -518,6 +560,13 @@ function renderCollisions(rows) {
   apply.onclick = async () => {
     if (state.busy) return
     const selected = choices.filter(c => c.draft.checked && c.draft.strategy)
+    const changesPeer = c => c.draft.strategy === 'skipFile' && c.draft.peer && c.draft.mover !== 'peer'
+    const changes = selected.filter(changesPeer)
+    if (new Set(changes.map(c => c.draft.peer.id)).size !== changes.length) {
+      status.textContent = '同一份原文件被多次选择留在原地，请先单独应用一项。'
+      return
+    }
+    selected.sort((a,b) => Number(Boolean(changesPeer(a))) - Number(Boolean(changesPeer(b))))
     const taskId = state.taskId
     const page = host.closest('.page')
     state.busy = true
@@ -528,12 +577,18 @@ function renderCollisions(rows) {
       for (const { row,draft } of selected) {
         status.textContent = '正在应用 ' + (++done) + ' / ' + selected.length
         if (row.resolved && draft.strategy === 'skipFile') {
-          const operation = {op:'exclude'}
+          const proposalIds = draft.mover === 'peer' ? [row.proposalId] :
+            draft.mover === 'incoming' ? [draft.peer.id] : [row.proposalId, draft.peer.id]
           const result = await invoke('PATCH /v1/tasks/' + taskId + '/proposals',
-            {operations:[{...operation,proposalIds:[row.proposalId]}]})
+            {operations:[{op:'exclude', proposalIds}]})
           if (result.rejected?.length) throw new Error(result.rejected[0].message)
         } else if (!row.resolved) {
-          await invoke('POST /v1/tasks/' + taskId + '/conflicts/' + row.id, {strategy:draft.strategy})
+          const request = {strategy:draft.strategy}
+          if (draft.strategy === 'skipFile' && draft.peer && draft.mover !== 'peer') {
+            request.stayPeerId = draft.peer.id
+            request.moveIncoming = draft.mover === 'incoming'
+          }
+          await invoke('POST /v1/tasks/' + taskId + '/conflicts/' + row.id, request)
         }
         state.reviewedConflicts.add(row.id)
         collisionDrafts.delete(row.id)

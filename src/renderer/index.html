@@ -474,12 +474,16 @@
       .compare-target { color:var(--accent-strong); font-weight:600; overflow-wrap:anywhere; }
       .compare-picker { width:100%; display:flex; gap:8px; align-items:center; }
       .compare-picker select { flex:1; min-width:0; width:0; }
+      #continue-sources { padding:10px 22px; font-size:15px; font-weight:700; box-shadow:0 3px 10px #2563eb38; }
+      .stay-choice { width:100%; min-width:0; overflow-wrap:anywhere; font-size:13px; }
+      .stay-choice select { width:100%; max-width:100%; margin-top:4px; }
       #compare-dialog { width:96vw; max-width:96vw; max-height:96vh; padding:16px; }
       #compare-files { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:12px; }
       .compare-file { display:flex; flex-direction:column; align-items:flex-start; gap:6px; padding:12px;
         background:var(--surface-2); border:1px solid var(--border); border-radius:12px; overflow-wrap:anywhere; }
       .compare-text { width:100%; white-space:pre-wrap; height:56vh; overflow:auto; line-height:1.8;
         background:var(--surface); border-radius:8px; padding:12px; user-select:text; }
+      #compare-dialog:has(#compare-stay:not(:empty)) .compare-text { height:38vh; }
       .compare-text img,.compare-text canvas { width:100%; height:auto; }
       .compare-text table { border-collapse:collapse; white-space:nowrap; }
       .compare-text td { border:1px solid var(--border); padding:4px 8px; }
@@ -615,7 +619,7 @@
                 <select id="collision-policy" aria-label="批量处理策略">
                   <option value="">批量选择策略</option>
                   <option value="keepBoth">保留两份并改名</option>
-                  <option value="skipFile">跳过，留在原处</option>
+                  <option value="skipFile">保留并留在原地</option>
                 </select>
                 <button class="btn btn-primary" id="apply-conflicts">应用勾选项</button>
                 <div id="related-tools" class="row" hidden>
@@ -761,7 +765,7 @@
               <div class="card-head">
                 <h2><span class="step-chip">STEP 4</span> 执行结果</h2>
                 <span id="result-summary" class="hint"></span>
-                <button class="btn btn-primary" type="button" id="continue-sources" hidden>继续整理其他目录</button>
+                <button class="btn btn-primary" type="button" id="continue-sources" hidden>继续整理</button>
                 <button class="btn" type="button" id="new-round">开始下一轮整理</button>
               </div>
               <div class="summary-tiles" id="result-tiles"></div>
@@ -1062,6 +1066,7 @@
         <h2 id="compare-title">同名文件对比</h2>
         <button class="btn btn-primary" style="margin-left:auto" data-close>返回处理</button>
       </div>
+      <div id="compare-stay"></div>
       <div id="compare-files"></div>
     </dialog>
     <dialog id="guide" aria-labelledby="guide-title" aria-describedby="guide-route guide-text">

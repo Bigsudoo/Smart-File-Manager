@@ -189,6 +189,8 @@ export interface ConflictPage {
 }
 
 export interface ResolveConflictInput {
+  stayPeerId?: string
+  moveIncoming?: boolean
   strategy: ConflictStrategy
   /** OAS 保留字段：replace 需要它；当前版本 replace 一律返回 E_FEATURE_DISABLED（BR-03）。 */
   confirmReplace?: boolean

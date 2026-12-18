@@ -1097,6 +1097,23 @@ export class TaskService {
     }
 
     const existing = await this.ops.statFile(row.target_path)
+    const peer = input.stayPeerId
+    if (peer !== undefined || input.moveIncoming !== undefined) {
+      if (strategy !== 'skipFile' || typeof peer !== 'string' || peer === row.proposal_id ||
+          (input.moveIncoming !== undefined && typeof input.moveIncoming !== 'boolean')) {
+        throw new DomainError('E_INVALID_ARGUMENT', '请选择有效的同名文件')
+      }
+      const roots = task.rangeRoots.map(scope => scope.path).sort((a,b) => b.length - a.length)
+      const source = (path: string) => roots.find(root => isWithin(path, root))
+      const other = this.db.prepare(`SELECT p.target_path, f.abs_path FROM proposals p JOIN files f ON f.id=p.file_id
+        WHERE p.task_id=? AND p.id=? AND p.status IN ('pending','confirmed') AND ${UNATTEMPTED}`)
+        .get(taskId, peer) as {target_path:string; abs_path:string} | undefined
+      if (existing || row.existing_size !== null || !other || foldPath(other.target_path) !== foldPath(row.target_path) ||
+          !source(row.abs_path) || source(other.abs_path) !== source(row.abs_path) ||
+          this.findConflictOrThrow(taskId, conflictId).resolved || this.requireTask(taskId).status !== 'ready') {
+        throw new DomainError('E_TASK_STATE_INVALID', '同名文件状态已变化，请刷新后重新选择')
+      }
+    }
     if (existing === null && !hasTargetReservation(this.db, taskId, row.proposal_id, row.target_path)) {
       withTransaction(this.db, () => {
         this.db.prepare('UPDATE conflicts SET resolved = 1 WHERE id = ?').run(conflictId)
@@ -1109,10 +1126,10 @@ export class TaskService {
 
     if (strategy === 'skipFile') {
       withTransaction(this.db, () => {
+        if (peer !== undefined) this.applyOperation(task, [], {op:'exclude', proposalIds:[peer]}, peer)
         this.db.prepare("UPDATE conflicts SET resolved = 1, strategy = 'skipFile' WHERE id = ?").run(conflictId)
-        this.db
-          .prepare("UPDATE proposals SET status = 'excluded', conflict_id = NULL WHERE id = ?")
-          .run(row.proposal_id)
+        this.db.prepare('UPDATE proposals SET status = ?, conflict_id = NULL WHERE id = ?')
+          .run(input.moveIncoming ? 'pending' : 'excluded', row.proposal_id)
       })
       this.finishIfSettled(task)
       return mapConflictRow(this.findConflictOrThrow(taskId, conflictId))
@@ -1351,6 +1368,7 @@ export class TaskService {
         if (!root || !selectedRoots.has(root)) continue
         if (directories && !directories.has(foldFilesystemPath(dirname(row.target_path)))) continue
         if (row.status === 'conflict') throw new DomainError('E_NAME_CONFLICT', '所选目录仍有未处理的冲突')
+        if (categories && row.status === 'pending') continue
         if (row.status !== 'confirmed') throw new DomainError('E_TASK_STATE_INVALID', '请先确认或排除所选目录的全部文件')
         eligible.set(row.id, row.target_path)
       }

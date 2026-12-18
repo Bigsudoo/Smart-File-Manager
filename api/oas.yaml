@@ -559,7 +559,7 @@ paths:
       summary: 处理单个冲突（FR-08、BR-02）
       description: |
         默认策略为 skipFile。keepBoth 按 BR-21 生成“原名 (n).扩展名”，建议回到 pending 等待确认；
-        skipFile 把建议标记为 excluded，不再参与执行。
+        skipFile 将选择留在原地的建议标记为 excluded，选择移动的冲突文件需重新确认。
         replace 会覆盖既有文件，违反 BR-03（不删文件、不合并），当前版本一律返回 422 E_FEATURE_DISABLED，
         待执行器支持“备份改名”后再开放（confirmReplace 为保留字段，暂不生效）。
         处理只改建议层，不写物理层（BR-01）；目标文件已消失且同批没有其他建议占用目标时，标记冲突为已解决。
@@ -1835,6 +1835,13 @@ components:
         strategy:
           type: string
           enum: [keepBoth, skipFile, replace]
+        stayPeerId:
+          type: string
+          description: skipFile 时额外留在原地的同来源、同目标建议 ID。省略时仅跳过当前文件。
+        moveIncoming:
+          type: boolean
+          default: false
+          description: 仅与 stayPeerId 同用。将当前文件放回待确认，另一份留在原地。
         confirmReplace:
           type: boolean
           default: false
@@ -1858,7 +1865,7 @@ components:
         scope:
           type: string
           enum: [all, group, sources, categories]
-          description: categories 按所选来源内的目标目录分批。清单涉及的每个目标目录中，未执行且未排除的文件须全部确认。
+          description: categories 按所选来源内的目标目录分批。只执行清单内已确认文件，同目录待确认文件保留，未决冲突仍阻断该目录。
           default: all
         sourceRoots:
           type: array
