@@ -13,6 +13,34 @@ function setupGuide() {
 
   const TARGETS = ['教学相关 › 实验报告', '财务与税务 › 财务报表', '规章制度 › 通知公告', '未归类']
   const STATUS = { pending: '待确认', confirmed: '已确认', conflict: '同名冲突', excluded: '已排除' }
+  const PREVIEW_STEPS = [
+    { target: '#vt-filter-row', icon: '🗂', title: '整理预览 · 缩小列表范围',
+      text: '👈 左侧「文件分类」、顶部「筛选」和搜索框都能点：点分类只看某一类，点待确认/已确认/冲突/已复核只看对应状态；搜索框可以按文件名、路径或分类查找。' },
+    { target: '#vt-confirm', icon: '☑', title: '整理预览 · 勾选并确认所选',
+      text: '👈 先勾选要整理的文件（示例已勾选 2 份），再点「确认所选」。「☑ 全选」勾选当前列表，「☐ 取消勾选」清空选择。确认后文件才进入待执行。' },
+    { target: '#vt-retarget-selected', icon: '✏️', title: '整理预览 · 调整或排除',
+      text: '👈「取消确认」把已确认项撤回待确认；「排除所选」让文件留在原地不参与执行；「批量改目录…」给勾选文件统一更换目标目录。' },
+    { target: '#vt-conflicts', icon: '🔎', title: '整理预览 · 同名检查与文件行',
+      text: '👈 点「同名检查」处理重名冲突，可对比预览后选择保留两份并改名或留在原地。\n每行的「改目标…」改这一条的目标目录；「依据」打开右侧抽屉看分类理由，抽屉里还能重命名、排除或打开文件。' },
+    { target: '#vt-execute', icon: '🚀', title: '整理预览 · 执行已确认文件',
+      text: '👈 确认好文件后点「执行已确认文件（N 个文件）」：确认弹窗会列出全部目标目录，点「确认执行」才会真正移动文件。\n「删除本次整理」只删除记录，不会删除文件。', action: 'execute' },
+  ]
+  const SETTINGS_STEPS = [
+    { target: '#vt-model-source', icon: '🧠', title: '设置 · 选择分析方式',
+      text: '👈 第一次使用一般没有本地模型：不装模型也能用，默认「本地规则」就可以开始整理。\n电脑装有 Ollama / LM Studio 时，可以切换为本地模型。' },
+    { target: '#vt-detect-model', icon: '🔍', title: '设置 · 检测本机模型',
+      text: '👈 点「检测本机模型」，发现可用服务后会自动保存并切换为本地模型，不需要再点「保存模型配置」。' },
+    { target: '#vt-model-actions', icon: '🧪', title: '设置 · 其他配置操作',
+      text: '👈「保存模型配置」用于手动保存；「测试连接」检查服务是否可达；「查看发送预览」查看会发给模型的文件名、路径、类型和有限正文片段。', nextPage: 'rules' },
+  ]
+  const RULES_STEPS = [
+    { target: '#vt-rule-batch', icon: '⚙️', title: '规则 · 单批上限',
+      text: '👈 单批上限限制每次点击「执行已确认文件」最多处理多少个文件；超过上限的文件会留在预览里继续整理。' },
+    { target: '#vt-rule-template', icon: '🏷', title: '规则 · 重命名模板与正文改名',
+      text: '👈 同名冲突自动改名会使用这里的模板（必须保留 {name}{n}{ext}）。\n下方开关可以按正文关键词自动生成文件名。' },
+    { target: '#vt-rule-exclusions', icon: '🚫', title: '规则 · 长期排除名单',
+      text: '👈 点「选择目录…」选中的目录会立即加入并自动保存，不需要再点保存；关键词或后缀输入后按回车也会自动保存。被排除的内容在扫描时会跳过。', nextPage: 'organize' },
+  ]
 
   function sampleRows() {
     return [
@@ -50,6 +78,7 @@ function setupGuide() {
       rulesNotice: '',
       recordsNotice: '',
       result: { items: [], reverted: false },
+      guideStep: { settings: 0, rules: 0, preview: 0 },
     }
   }
 
@@ -125,6 +154,81 @@ function setupGuide() {
     return box
   }
 
+  function stepKey() {
+    if (page === 'organize') return v.stage === 'preview' ? 'preview' : null
+    if (page === 'settings' || page === 'rules') return page
+    return null
+  }
+
+  function currentSteps() {
+    const key = stepKey()
+    return key === 'preview' ? PREVIEW_STEPS : key === 'settings' ? SETTINGS_STEPS : key === 'rules' ? RULES_STEPS : []
+  }
+
+  function positionPointer() {
+    const pointer = document.getElementById('vt-pointer')
+    const target = host.querySelector('.vt-focus')
+    if (!pointer || !target || !open) return
+    const rect = target.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) {
+      pointer.style.display = 'none'
+      return
+    }
+    pointer.style.display = 'block'
+    const width = pointer.offsetWidth || 64
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left + rect.width / 2 - width / 2))
+    pointer.style.left = left + 'px'
+    if (rect.top > 110) {
+      pointer.style.top = Math.max(70, rect.top - 36) + 'px'
+      pointer.classList.remove('below')
+    } else {
+      pointer.style.top = Math.min(window.innerHeight - 60, rect.bottom + 10) + 'px'
+      pointer.classList.add('below')
+    }
+  }
+
+  function applyFocus() {
+    const steps = currentSteps()
+    if (!steps.length || v.modal || v.drawer) return
+    const key = stepKey()
+    const step = steps[Math.min(v.guideStep[key] ?? 0, steps.length - 1)]
+    if (!step?.target) return
+    const target = host.querySelector(step.target)
+    if (!target) return
+    target.classList.add('vt-pulse', 'vt-focus')
+    const rect = target.getBoundingClientRect()
+    if (rect.top < 74 || rect.bottom > window.innerHeight - 190) {
+      target.scrollIntoView({ block: 'center' })
+    }
+    const pointer = el('div', 'vt-pointer', '点这里')
+    pointer.id = 'vt-pointer'
+    host.append(pointer)
+    positionPointer()
+    requestAnimationFrame(positionPointer)
+  }
+
+  function renderStepCoach(main, key) {
+    const steps = key === 'preview' ? PREVIEW_STEPS : key === 'settings' ? SETTINGS_STEPS : RULES_STEPS
+    const idx = Math.min(v.guideStep[key] ?? 0, steps.length - 1)
+    v.guideStep[key] = idx
+    const step = steps[idx]
+    const actions = []
+    if (idx > 0) {
+      actions.push({ label: '← 上一步', onclick: () => { v.guideStep[key] -= 1; render() }, id: 'vt-step-back-' + key })
+    }
+    if (idx < steps.length - 1) {
+      actions.push({ label: '下一步 →', primary: true, onclick: () => { v.guideStep[key] += 1; render() }, id: 'vt-step-next-' + key })
+    } else if (step.nextPage) {
+      actions.push({
+        label: step.nextPage === 'rules' ? '去规则页 →' : '回到整理模拟 →', primary: true,
+        onclick: () => { page = step.nextPage; render() }, id: 'vt-step-next-' + key,
+      })
+    } else if (step.action === 'execute') {
+      actions.push({ label: '打开确认执行', primary: true, onclick: () => openExecuteModal(), id: 'vt-step-next-' + key })
+    }
+    main.append(coach(step.icon, `${step.title}（${idx + 1}/${steps.length}）`, step.text, actions))
+  }
+
   function renderHeader() {
     const header = el('header', 'vt-header')
     const brand = el('div', 'vt-brand')
@@ -188,6 +292,7 @@ function setupGuide() {
             v.stage = 'preview'
             v.filter = 'all'
             v.category = 'all'
+            v.guideStep.preview = 0
             render()
           }
         }, 350)
@@ -210,6 +315,7 @@ function setupGuide() {
     v.stage = 'preview'
     v.filter = 'all'
     v.category = 'all'
+    v.guideStep.preview = 0
     render()
   }
 
@@ -288,8 +394,10 @@ function setupGuide() {
       ? coach('⚙️', '第 1 步 · 选好目录后开始扫描', '已选目录显示在顶部。可以展开「高级选项」选择文件类型，也可以在「本次排除项」里排除目录、关键词或后缀。\n确认后点击「开始扫描」。', [
         { label: '开始扫描', primary: true, onclick: startScan, id: 'vt-coach-scan' },
       ])
-      : coach('📁', '第 1 步 · 先选择要整理的目录', '点击「选择目录…」，会在虚拟的系统窗口里选择文件夹。这里只是模拟，不会读取或改动你电脑上的真实文件。', [
-        { label: '直接选择示例目录', onclick: () => { v.picked = true; render() }, id: 'vt-pick-example' },
+      : coach('📁', '第 1 步 · 先选择要整理的目录', '点击「选择目录…」，会在虚拟的系统窗口里选择文件夹。这里只是模拟，不会读取或改动你电脑上的真实文件。\n也可以先点右上角「🧠 设置」「📝 规则」看看新手引导。', [
+        { label: '直接选择示例目录', primary: true, onclick: () => { v.picked = true; render() }, id: 'vt-pick-example' },
+        { label: '先看设置页 →', onclick: () => { page = 'settings'; render() }, id: 'vt-auth-settings' },
+        { label: '先看规则页 →', onclick: () => { page = 'rules'; render() }, id: 'vt-auth-rules' },
       ]))
   }
 
@@ -403,6 +511,7 @@ function setupGuide() {
     searchRow.append(search, el('span', 'hint', '可以按文件名、路径或分类搜索'))
     card.append(searchRow)
     const filterRow = el('div', 'vt-toolbar')
+    filterRow.id = 'vt-filter-row'
     filterRow.append(el('strong', undefined, '筛选'))
     for (const [key, label] of [['all', '全部'], ['pending', '待确认'], ['confirmed', '已确认'], ['conflict', '冲突'], ['reviewed', '已复核']]) {
       const count = key === 'all' ? v.rows.length : key === 'reviewed' ? 0 : v.rows.filter((row) => row.status === key).length
@@ -444,7 +553,7 @@ function setupGuide() {
     card.append(checkRow)
     const runRow = el('div', 'vt-toolbar')
     runRow.append(el('strong', undefined, '整理'))
-    const execute = button(`执行已确认文件（${confirmed.length} 个文件）`, 'btn btn-sm btn-primary' + (confirmed.length ? ' vt-pulse' : ''), openExecuteModal, 'vt-execute')
+    const execute = button(`执行已确认文件（${confirmed.length} 个文件）`, 'btn btn-sm btn-primary', openExecuteModal, 'vt-execute')
     execute.disabled = confirmed.length === 0
     runRow.append(execute, button('删除本次整理', 'btn btn-sm btn-danger', () => setNotice('只删除本次整理的扫描建议与记录，不会删除任何用户文件。'), 'vt-delete'))
     card.append(runRow)
@@ -486,15 +595,7 @@ function setupGuide() {
     }
     wrap.append(aside, card)
     main.append(wrap)
-    const pendingSelected = v.rows.filter((row) => v.selected.has(row.id) && row.status === 'pending').length
-    const actions = []
-    if (!confirmed.length && pendingSelected === 0) actions.push({ label: '帮我勾选示例文件', onclick: () => { v.selected = new Set(['f1', 'f2']); v.filter = 'all'; render() }, id: 'vt-select-example' })
-    if (pendingSelected) actions.push({ label: `确认所选（${pendingSelected}）`, primary: true, onclick: doConfirm, id: 'vt-coach-confirm' })
-    if (confirmed.length) actions.push({ label: `下一步：执行已确认文件（${confirmed.length}）`, primary: true, onclick: openExecuteModal, id: 'vt-coach-execute' })
-    if (!confirmed.length && !pendingSelected && v.selected.size === 0) actions.push({ label: '重新开始模拟', onclick: resetOrganize })
-    main.append(coach('👀', '第 3 步 · 整理预览：逐个按钮都可以点',
-      '• 左侧文件分类 / 顶部筛选 / 搜索框：缩小列表范围。\n• 全选 / 取消勾选：批量勾选；确认所选：列入待执行；取消确认：撤回；排除所选：不移动；批量改目录：统一改目标。\n• 同名检查：处理重名冲突；每行的 改目标…：改这一条的目标；依据：查看分类理由和抽屉操作。\n• 执行已确认文件（N 个文件）：确认弹窗列出全部目标目录，确认后才真正移动；删除本次整理：只删记录，不删文件。',
-      actions))
+    renderStepCoach(main, 'preview')
     if (v.drawer) renderDrawer(main)
   }
 
@@ -509,6 +610,7 @@ function setupGuide() {
     if (!count) return setNotice('请先勾选要确认的待确认文件。')
     v.selected.clear()
     v.notice = `已确认 ${count} 份文件，可以点「执行已确认文件」进入确认执行。`
+    if (page === 'organize' && v.stage === 'preview' && v.guideStep.preview === 1) v.guideStep.preview = 2
     render()
   }
 
@@ -582,6 +684,7 @@ function setupGuide() {
         if (!remaining) return setNotice('全部文件已整理完成，可以开始下一轮整理。')
         v.stage = 'preview'
         v.filter = 'all'
+        v.guideStep.preview = 0
         v.notice = '已回到整理预览，可以继续核对剩余文件。'
         render()
       }, 'vt-continue'),
@@ -706,6 +809,7 @@ function setupGuide() {
     const form = el('div', 'vt-form')
     const field = (label, control) => { const wrap = el('label'); wrap.append(el('span', undefined, label), control); return wrap }
     const provider = document.createElement('select')
+    provider.id = 'vt-model-source'
     provider.append(new Option('本地规则（不联网，默认）', 'rules'), new Option('本地模型（Ollama / LM Studio，本机）', 'local'))
     provider.value = 'local'
     const baseUrl = document.createElement('input')
@@ -715,19 +819,22 @@ function setupGuide() {
     form.append(field('模型来源', provider), field('本机服务地址', baseUrl), field('模型名', modelName))
     card.append(form)
     const row = el('div', 'row')
+    row.id = 'vt-model-actions'
     row.style.marginTop = '14px'
     row.append(
       button('保存模型配置', 'btn btn-primary', () => { v.settingsNotice = '模型配置已保存（虚拟演示）。'; render() }),
-      button('检测本机模型', 'btn', () => { v.settingsNotice = '已发现本机服务：http://127.0.0.1:11434/v1 → qwen2.5:7b（已自动保存，无需再点保存）。'; render() }, 'vt-detect-model'),
+      button('检测本机模型', 'btn', () => {
+        v.settingsNotice = '已发现本机服务：http://127.0.0.1:11434/v1 → qwen2.5:7b（已自动保存，无需再点保存）。'
+        if (v.guideStep.settings === 1) v.guideStep.settings = 2
+        render()
+      }, 'vt-detect-model'),
       button('测试连接', 'btn', () => { v.settingsNotice = '连接正常（42 ms）。'; render() }),
       button('查看发送预览', 'btn', () => { v.settingsNotice = '发送前只会展示文件名、相对路径、文件类型和有限正文片段。'; render() }),
     )
     card.append(row)
     if (v.settingsNotice) card.append(el('div', 'vt-message', v.settingsNotice))
     main.append(card)
-    main.append(coach('🧠', '设置页 · 先选择分析方式', '第一次使用一般没有本地模型：不装模型也能用，默认「本地规则」就能整理。\n电脑装有 Ollama / LM Studio 时，点「检测本机模型」，发现后会自动保存并切换为本地模型；也可以手动填写后点「保存模型配置」。', [
-      { label: '回到整理模拟 →', primary: true, onclick: () => { page = 'organize'; render() }, id: 'vt-back-organize' },
-    ]))
+    renderStepCoach(main, 'settings')
   }
 
   function renderRules(main) {
@@ -738,12 +845,15 @@ function setupGuide() {
     const form = el('div', 'vt-form')
     const field = (label, control) => { const wrap = el('label'); wrap.append(el('span', undefined, label), control); return wrap }
     const batch = document.createElement('input')
+    batch.id = 'vt-rule-batch'
     batch.value = '100'
     const template = document.createElement('input')
+    template.id = 'vt-rule-template'
     template.value = '{name}_{n}{ext}'
     form.append(field('单批上限（100–10000）', batch), field('重命名模板（含 {name}{n}{ext}）', template))
     card.append(form)
     const checkLabel = el('label', 'vt-checkline')
+    checkLabel.id = 'vt-rule-rename'
     const check = document.createElement('input')
     check.type = 'checkbox'
     checkLabel.append(check, '根据正文关键词自动生成文件名')
@@ -757,14 +867,17 @@ function setupGuide() {
     ex.append(el('span', 'vt-chip', '目录：D:\\课程资料\\旧资料'), el('span', 'vt-chip', '关键词：草稿'), el('span', 'vt-chip', '后缀：.tmp'))
     card.append(ex)
     const addRow = el('div', 'row')
-    addRow.append(button('选择目录…', 'btn btn-sm', () => { v.rulesNotice = '选择目录后会立刻加入长期排除名单并自动保存，不需要再点保存。'; render() }),
+    addRow.id = 'vt-rule-exclusions'
+    addRow.append(button('选择目录…', 'btn btn-sm', () => {
+      v.rulesNotice = '选择目录后会立刻加入长期排除名单并自动保存，不需要再点保存。'
+      if (v.guideStep.rules === 2) v.guideStep.rules = 2
+      render()
+    }),
       el('span', 'hint', '选择目录即添加；关键词/后缀按回车即保存'))
     card.append(addRow)
     if (v.rulesNotice) card.append(el('div', 'vt-message', v.rulesNotice))
     main.append(card)
-    main.append(coach('📝', '规则页 · 让整理更符合习惯', '长期排除名单会自动生效并保存：点「选择目录…」选中的目录会立刻加入，关键词或后缀输入后按回车即加入。\n单批上限会限制每次执行的文件数；命名模板用于同名文件自动改名。', [
-      { label: '回到整理模拟 →', primary: true, onclick: () => { page = 'organize'; render() }, id: 'vt-back-organize' },
-    ]))
+    renderStepCoach(main, 'rules')
   }
 
   function renderRecords(main) {
@@ -841,8 +954,11 @@ function setupGuide() {
     if (modal) host.append(modal)
     host.scrollTop = key === lastRenderKey ? previousScroll : 0
     lastRenderKey = key
+    applyFocus()
   }
 
+  host.addEventListener('scroll', () => { if (open) positionPointer() }, { passive: true })
+  window.addEventListener('resize', () => { if (open) positionPointer() })
   $('guide-replay').onclick = openTour
   let seen = false
   try { seen = localStorage.getItem(KEY) === '1' } catch { /* 使用首次启动流程 */ }

@@ -517,8 +517,19 @@ async function exercise() {
     previewGuide.includes('同名检查') && previewGuide.includes('执行已确认文件') &&
     previewGuide.includes('删除本次整理') && previewGuide.includes('改目标…') &&
     previewGuide.includes('依据'), '虚拟整理预览未介绍全部按钮')
+  check($('vt-pointer') && document.querySelector('.vt-focus')?.id === 'vt-filter-row' &&
+    $('virtual-tour').textContent.includes('缩小列表范围'), '预览引导第一步缺少箭头提示')
+  $('vt-step-next-preview').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-confirm' &&
+    $('virtual-tour').textContent.includes('勾选并确认所选'), '预览引导未分步指向确认所选')
   $('vt-confirm').click()
   check(!$('vt-execute').disabled, '虚拟确认所选后执行按钮仍禁用')
+  check(document.querySelector('.vt-focus')?.id === 'vt-retarget-selected',
+    '确认所选后引导未进入调整或排除步骤')
+  $('vt-step-next-preview').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-conflicts', '预览引导未指向同名检查')
+  $('vt-step-next-preview').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-execute', '预览引导未指向执行按钮')
   $('vt-execute').click()
   check($('vt-confirm-exec') && $('virtual-tour').textContent.includes('确认执行移动'),
     '虚拟执行未打开确认弹窗')
@@ -528,9 +539,25 @@ async function exercise() {
   $('vt-revert').click()
   check($('virtual-tour').textContent.includes('已撤销'), '虚拟撤销未展示结果')
   $('vt-nav-settings').click()
-  check($('virtual-tour').textContent.includes('检测本机模型'), '虚拟引导未串讲设置页')
-  $('vt-nav-rules').click()
-  check($('virtual-tour').textContent.includes('长期排除名单'), '虚拟引导未串讲规则页')
+  check($('vt-pointer') && document.querySelector('.vt-focus')?.id === 'vt-model-source' &&
+    $('virtual-tour').textContent.includes('选择分析方式'), '虚拟引导未分步串讲设置页')
+  $('vt-step-next-settings').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-detect-model' &&
+    $('virtual-tour').textContent.includes('检测本机模型'), '设置页引导未指向检测本机模型')
+  $('vt-detect-model').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-model-actions',
+    '设置页引导未进入其他配置操作')
+  $('vt-step-next-settings').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-rule-batch' &&
+    $('virtual-tour').textContent.includes('单批上限'), '设置页引导未跳转规则页')
+  $('vt-step-next-rules').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-rule-template' &&
+    $('virtual-tour').textContent.includes('重命名模板'), '规则页引导未指向重命名模板')
+  $('vt-step-next-rules').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-rule-exclusions' &&
+    $('virtual-tour').textContent.includes('长期排除名单'), '规则页引导未指向长期排除名单')
+  $('vt-step-next-rules').click()
+  check($('vt-revert') && $('virtual-tour').textContent.includes('执行结果'), '规则页引导未回到整理流程')
   $('vt-nav-records').click()
   check($('virtual-tour').textContent.includes('变更清单'), '虚拟引导未串讲记录页')
   $('vt-exit').click()
