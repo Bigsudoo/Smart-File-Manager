@@ -148,6 +148,9 @@ export function uniqueBodyPurpose(snapshot: string, spreadsheet = false): string
     const declared = match[1]!.trim()
     if (declared && declared !== UNCLASSIFIED_GROUP) matches.add(canonicalLeaf(declared))
   }
+  // 课程/要求/提交等作业泛化字段常出现在实验报告、课件等材料中；
+  // 它们只在没有其他明确正文用途时作为候选，不能把已能独立定类的文件拖入复核。
+  if (matches.size > 1) matches.delete('作业')
   return matches.size === 1 ? [...matches][0] : undefined
 }
 

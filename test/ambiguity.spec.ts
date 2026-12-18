@@ -214,6 +214,22 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(rec.calls.flat().some(entry => entry.fileName === name), false)
   })
 
+  it('正文明确实验报告线索时按实验报告归入中档，不因课程作业泛化字段落入未归类', async () => {
+    const name = '实验3 软件2413苏伟发202421332090.md'
+    await touch(scanRoot, name,
+      '实验过程：使用天平称量样品。实验结果：测得 3.2 kg。要求：独立完成并提交报告。课程：软件工程。')
+    const rec = recorder(files => files.map(({ fileName }) => ({
+      fileName, subdir: '实验任务', topic: '实验任务', keywords: [], confidenceTier: 'high' as const, reason: '按实验任务归档',
+    })))
+    const service = await newService(rec.factory)
+    const taskId = await scanNewTask(service)
+    const item = proposalOf(service, taskId, name)
+    assert.equal(item.confidenceTier, 'medium')
+    assert.equal(item.targetPath, join(scanRoot, '学术科研', '实验报告', name))
+    assert.equal(item.confidenceEvidence?.code, 'limitedBody')
+    assert.ok(!rec.calls.flat().some(entry => entry.fileName === name), '正文已明确实验报告用途时不应再请求模型')
+  })
+
   it('正文能够独立确定用途时直接给中档，不重复请求模型', async () => {
     const name = '附件-采购清单.txt'
     await touch(scanRoot, name, '供应商：华南公司\n交货日期：2026-12-01')

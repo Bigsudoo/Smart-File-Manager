@@ -35,7 +35,7 @@ function setupGuide() {
   ]
   const RULES_STEPS = [
     { target: '#vt-rule-batch', icon: '⚙️', title: '规则 · 单批上限',
-      text: '👈 单批上限限制每次点击「执行已确认文件」最多处理多少个文件；超过上限的文件会留在预览里继续整理。' },
+      text: '👈 单批上限 = 每次点击「执行已确认文件」最多移动多少个文件（不是文件大小，范围 100–10000）。超过上限的文件会留在预览里，下一次继续整理。' },
     { target: '#vt-rule-template', icon: '🏷', title: '规则 · 重命名模板与正文改名',
       text: '👈 同名冲突自动改名会使用这里的模板（必须保留 {name}{n}{ext}）。\n下方开关可以按正文关键词自动生成文件名。' },
     { target: '#vt-rule-exclusions', icon: '🚫', title: '规则 · 长期排除名单',
@@ -434,7 +434,7 @@ function setupGuide() {
       ? coach('⚙️', '第 1 步 · 选好目录后开始扫描', '已选目录显示在顶部。可以展开「高级选项」选择文件类型，也可以在「本次排除项」里排除目录、关键词或后缀。\n确认后点击「开始扫描」。', [
         { label: '开始扫描', primary: true, onclick: startScan, id: 'vt-coach-scan' },
       ])
-      : coach('📁', '第 1 步 · 先选择要整理的目录', '点击「选择目录…」，会在虚拟的系统窗口里选择文件夹。这里只是模拟，不会读取或改动你电脑上的真实文件。\n也可以先点右上角「🧠 设置」「📝 规则」看看新手引导。', [
+      : coach('📁', '第 1 步 · 先选择要整理的目录', '点击「选择目录…」，会在虚拟的系统窗口里选择文件夹。这里只是模拟，不会读取或改动你电脑上的真实文件。\n也可以先点上方「🧠 设置」「📝 规则」看看新手引导。', [
         { label: '直接选择示例目录', primary: true, onclick: () => { v.picked = true; render() }, id: 'vt-pick-example' },
         { label: '先看设置页 →', onclick: () => { page = 'settings'; render() }, id: 'vt-auth-settings' },
         { label: '先看规则页 →', onclick: () => { page = 'rules'; render() }, id: 'vt-auth-rules' },
@@ -1042,8 +1042,9 @@ function setupGuide() {
     const template = document.createElement('input')
     template.id = 'vt-rule-template'
     template.value = '{name}_{n}{ext}'
-    form.append(field('单批上限（100–10000）', batch), field('重命名模板（含 {name}{n}{ext}）', template))
+    form.append(field('单批上限（每次执行最多移动文件数，100–10000）', batch), field('重命名模板（含 {name}{n}{ext}）', template))
     card.append(form)
+    card.append(el('p', 'hint', '单批上限表示一次点击「执行已确认文件」最多处理多少个文件，不是文件大小；超过上限的文件会留在预览中，下一次继续处理。'))
     const checkLabel = el('label', 'vt-checkline')
     checkLabel.id = 'vt-rule-rename'
     const check = document.createElement('input')
