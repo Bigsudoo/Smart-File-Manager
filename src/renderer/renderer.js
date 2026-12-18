@@ -1628,7 +1628,7 @@ function renderResultConflicts() {
     card.append(el('div', 'hint', `${existing} · ${incoming}`))
     const actions = el('div', 'row')
     actions.style.marginTop = '8px'
-    const skip = el('button', 'btn btn-sm', '跳过该文件')
+    const skip = el('button', 'btn btn-sm', '保留并留在原地')
     skip.type = 'button'
     skip.addEventListener('click', async () => {
       await resolveConflict(conflict.id, 'skipFile')

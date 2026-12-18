@@ -290,6 +290,57 @@ async function exercise() {
   check(actionOn(1, '重命名').disabled && actionOn(1, '改目录').disabled && !actionOn(0, '重命名').disabled,
     '仅查看的目标文件不能被修改')
   $('compare-dialog').close()
+  const existingCurrent = { ...make(roots[1], 'stay-incoming', '已有重名.txt', '根目录'),
+    status:'conflict', snippet:'当前文件' }
+  const existingConflict = { ...existingCurrent, id:'existing-conflict', proposalId:existingCurrent.id,
+    originalTargetPath:roots[1] + '/未归类/已有重名.txt', targetPath:roots[1] + '/未归类/已有重名.txt',
+    existing:{size:10, modifiedAt:'2026-01-01'}, resolved:false, strategy:null,
+    incoming:{size:20, modifiedAt:'2026-01-01'} }
+  state.proposals = [existingCurrent]
+  state.conflicts = [existingConflict]
+  state.previewScopeRoots = [roots[1]]
+  state.sourceRoot = roots[1]
+  state.taskStatus = 'ready'
+  showPage('collisions')
+  renderCollisions(pendingCollisions())
+  const existingRow = $('conflict-list').querySelector('.stay-choice')
+  check(existingRow.textContent.includes(existingCurrent.fromPath) &&
+    existingRow.textContent.includes(existingConflict.originalTargetPath), '目标已有同名文件时未列出双方文件')
+  const existingPick = existingRow.querySelector('select')
+  check(existingPick?.options.length === 2 && existingPick.value === 'stay', '目标已有同名文件时缺少留在原地或重命名移入选项')
+  existingPick.value = 'rename'
+  existingPick.onchange()
+  check(!existingRow.parentElement.querySelector('.rename-group').hidden, '重命名选项未显示自定义重命名入口')
+  $('conflict-list').querySelector('button').click()
+  const existingCompare = $('compare-stay').querySelector('select')
+  check(existingCompare?.options.length === 2 && existingCompare.value === 'rename', '对比预览未同步重命名选项')
+  existingCompare.value = 'stay'
+  existingCompare.onchange()
+  check($('conflict-list').querySelector('.stay-choice select').value === 'stay', '对比预览未同步留在原地选择')
+  $('compare-dialog').close()
+  const existingStrategy = $('conflict-list').querySelector('select')
+  existingStrategy.value = 'keepBoth'
+  existingStrategy.onchange()
+  $('conflict-list').querySelector('button').click()
+  check(!$('compare-stay').children.length, '改名策略不应显示留在原地选择')
+  $('compare-dialog').close()
+  existingStrategy.value = 'skipFile'
+  existingStrategy.onchange()
+  const existingStay = $('conflict-list').querySelector('.stay-choice select')
+  existingStay.value = 'rename'
+  existingStay.onchange()
+  const conflictRequests = []
+  const previousInvoke = window.folio.invoke
+  window.folio.invoke = async (action, body) => {
+    if (action === 'POST /v1/tasks/demo/conflicts/existing-conflict') {
+      conflictRequests.push(body)
+      return { status: 200, body: { ...existingConflict, resolved: true, strategy: body.strategy } }
+    }
+    return previousInvoke(action, body)
+  }
+  await $('apply-conflicts').onclick()
+  check(conflictRequests.at(-1)?.strategy === 'keepBoth', '重命名移入应改为保留两份并改名处理')
+  window.folio.invoke = previousInvoke
   showPage('organize')
   const original = make(roots[1], 'original', '记录.txt', '归档')
   const numbered = { ...make(roots[1], 'numbered', '记录.txt', '归档'), targetPath:roots[1] + '/归档/记录_1.txt', status:'pending' }

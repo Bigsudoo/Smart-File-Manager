@@ -315,14 +315,31 @@ const collisionDrafts = new Map()
 // 每行只与占用原目标的文件配对。对比面板切换左右顺序不会改变选择。
 function stayChoice(row, draft, peer, changed) {
   const box = el('div', 'stay-choice')
-  if (!peer) {
-    box.textContent = '当前文件留在原地，目标位置的文件不变。'
+  const select = el('select')
+  if (row.existing) {
+    const target = row.originalTargetPath || row.targetPath
+    if (!['stay', 'rename'].includes(draft.mover)) draft.mover = 'stay'
+    select.setAttribute('aria-label', '选择哪份文件留在原地，当前文件是否移入')
+    select.add(new Option('两份都留在原地（当前文件不移入该目录）', 'stay'))
+    select.add(new Option('目标已有文件留在原地，当前文件自动重命名后移入', 'rename'))
+    select.value = draft.mover
+    select.onchange = () => {
+      draft.mover = select.value
+      changed?.()
+    }
+    box.append(el('div', '', '当前文件 A · ' + row.fromPath),
+      el('div', '', '目标已有文件 B · ' + target), select,
+      el('div', 'hint', '目标位置已有同名文件，且不在本次整理清单中，当前任务不能移动它。可以让当前文件重命名后移入，或者两份都留在原地。'))
     return box
   }
-  const select = el('select')
-  select.setAttribute('aria-label', '选择移动哪一份，同组另一份留在原地')
-  select.add(new Option('移动 B，A 留在原地', 'peer'))
-  select.add(new Option('移动 A，B 留在原地', 'incoming'))
+  if (!peer) {
+    box.textContent = '未找到同组的另一份文件，当前文件将留在原地。'
+    return box
+  }
+  if (!['peer', 'incoming', 'neither'].includes(draft.mover)) draft.mover = 'peer'
+  select.setAttribute('aria-label', '选择哪份文件放入目标目录，另一份留在原地')
+  select.add(new Option('B 放入目标目录，A 留在原地', 'peer'))
+  select.add(new Option('A 放入目标目录，B 留在原地', 'incoming'))
   select.add(new Option('两份都留在原地', 'neither'))
   select.value = draft.mover
   select.onchange = () => {
@@ -489,8 +506,13 @@ function renderCollisions(rows) {
     const original = row.originalTargetPath || row.targetPath
     const occupant = !row.existing && occupants.get(pathKey(original))
     const peer = occupant && occupant.id !== row.proposalId ? occupant : null
-    if (!draft.mover || draft.peer?.id !== peer?.id) draft.mover = 'peer'
-    draft.peer = peer
+    if (row.existing) {
+      if (!['stay', 'rename'].includes(draft.mover)) draft.mover = 'stay'
+      draft.peer = null
+    } else {
+      if (!['peer', 'incoming', 'neither'].includes(draft.mover) || draft.peer?.id !== peer?.id) draft.mover = 'peer'
+      draft.peer = peer
+    }
     collisionDrafts.set(row.id, draft)
     const card = el('div', 'name-check-row with-policy')
     const check = el('input')
@@ -509,20 +531,35 @@ function renderCollisions(rows) {
     select.value = draft.strategy
     const edit = el('button','btn btn-sm rename-group','自定义重命名')
     const hint = el('span','hint',row.resolved ? '建议名 ' + row.targetPath.split(/[\\/]/).pop() : '默认保留一份原名，其余自动编号')
-    const stay = stayChoice(row, draft, peer)
+    const stay = stayChoice(row, draft, peer, () => draft.syncStay?.())
+    function refreshEdit() {
+      edit.hidden = draft.strategy !== 'keepBoth' &&
+        !(draft.strategy === 'skipFile' && row.existing && draft.mover === 'rename')
+    }
     draft.syncStay = () => {
       const picker = stay.querySelector('select')
       if (picker) picker.value = draft.mover
       draft.checked = check.checked = true
+      refreshEdit()
       update()
     }
     stay.addEventListener('change', draft.syncStay)
     function refresh() {
       stay.hidden = select.value !== 'skipFile'
       draft.strategy = select.value
-      edit.hidden = hint.hidden = draft.strategy !== 'keepBoth'
+      hint.hidden = draft.strategy !== 'keepBoth'
+      refreshEdit()
     }
     edit.onclick = () => {
+      if (draft.strategy === 'skipFile') {
+        const current = reviewItems().find(item => item.id === row.proposalId)
+        if (!current) return
+        $('name-dialog').addEventListener('close', () => {
+          if (!state.busy && !$('collision-tools').closest('.page').hidden) refreshRelatedReview()
+        }, { once: true })
+        reviewNames([current], true, true)
+        return
+      }
       const members = conflictPeers(row, rows).map(peer => peer.item)
         .filter(item => item && !item.attempted && item.status !== 'excluded')
       reviewNames(members, true, true)
@@ -547,7 +584,7 @@ function renderCollisions(rows) {
       if (!policy.value) return
       c.select.value = policy.value
       if (policy.value === 'skipFile') {
-        c.draft.mover = 'peer'
+        c.draft.mover = c.row.existing ? 'stay' : 'peer'
         c.draft.syncStay()
       }
       c.refresh()
@@ -577,16 +614,28 @@ function renderCollisions(rows) {
       for (const { row,draft } of selected) {
         status.textContent = '正在应用 ' + (++done) + ' / ' + selected.length
         if (row.resolved && draft.strategy === 'skipFile') {
-          const proposalIds = draft.mover === 'peer' ? [row.proposalId] :
-            draft.mover === 'incoming' ? [draft.peer.id] : [row.proposalId, draft.peer.id]
-          const result = await invoke('PATCH /v1/tasks/' + taskId + '/proposals',
-            {operations:[{op:'exclude', proposalIds}]})
-          if (result.rejected?.length) throw new Error(result.rejected[0].message)
+          if (row.existing) {
+            if (draft.mover !== 'rename') {
+              const result = await invoke('PATCH /v1/tasks/' + taskId + '/proposals',
+                {operations:[{op:'exclude', proposalIds:[row.proposalId]}]})
+              if (result.rejected?.length) throw new Error(result.rejected[0].message)
+            }
+          } else {
+            const proposalIds = draft.mover === 'peer' ? [row.proposalId] :
+              draft.mover === 'incoming' ? [draft.peer.id] : [row.proposalId, draft.peer.id]
+            const result = await invoke('PATCH /v1/tasks/' + taskId + '/proposals',
+              {operations:[{op:'exclude', proposalIds}]})
+            if (result.rejected?.length) throw new Error(result.rejected[0].message)
+          }
         } else if (!row.resolved) {
           const request = {strategy:draft.strategy}
-          if (draft.strategy === 'skipFile' && draft.peer && draft.mover !== 'peer') {
-            request.stayPeerId = draft.peer.id
-            request.moveIncoming = draft.mover === 'incoming'
+          if (draft.strategy === 'skipFile') {
+            if (row.existing) {
+              if (draft.mover === 'rename') request.strategy = 'keepBoth'
+            } else if (draft.peer && draft.mover !== 'peer') {
+              request.stayPeerId = draft.peer.id
+              request.moveIncoming = draft.mover === 'incoming'
+            }
           }
           await invoke('POST /v1/tasks/' + taskId + '/conflicts/' + row.id, request)
         }
