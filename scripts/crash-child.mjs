@@ -25,6 +25,6 @@ for (;;) {
 const proposals = service.listProposals(task.id, { limit: 10000 }).items
 service.patchProposals(task.id, [{ op: 'confirm', proposalIds: proposals.map((item) => item.id) }])
 process.stdout.write('EXEC_START\n')
-await service.execute(task.id, { limit: 10000 })
+await service.execute(task.id)
 process.stdout.write('EXEC_DONE\n')
 db.close()

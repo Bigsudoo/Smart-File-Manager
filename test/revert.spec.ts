@@ -154,9 +154,10 @@ describe('分类目录随撤销清理', () => {
     await scanAndWait(service, task.id)
     const items = service.listProposals(task.id).items
     const targetDir = join(scanRoot, '未归类')
-    service.patchProposals(task.id, [{ op: 'confirm', proposalIds: items.map((item) => item.id) }])
-    const first = await service.execute(task.id, { limit: 1 })
-    const second = await service.execute(task.id, { limit: 1 })
+    service.patchProposals(task.id, [{ op: 'confirm', proposalIds: [items[0]!.id] }])
+    const first = await service.execute(task.id)
+    service.patchProposals(task.id, [{ op: 'confirm', proposalIds: [items[1]!.id] }])
+    const second = await service.execute(task.id)
     assert.ok(existsSync(targetDir))
 
     const firstRevert = await service.revert(task.id, { executionId: first.executionId })

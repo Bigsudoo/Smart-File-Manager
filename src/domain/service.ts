@@ -214,8 +214,6 @@ export interface ExecuteOptions {
   scope?: 'all' | 'group' | 'sources' | 'categories'
   sourceRoots?: string[]
   groupPath?: string | null
-  /** 单批上限（D-03），默认 2000。 */
-  limit?: number
   selection?: ExecutionSelectionItem[]
 }
 
@@ -1335,9 +1333,6 @@ export class TaskService {
       })
     }
 
-    // BR-23 / D-03：单批上限来自设置项 maxBatch（100~10000，默认 2000），超限拆批由调用方分批。
-    const maxBatch = this.getSettings().maxBatch
-    const limit = Math.min(Math.max(options.limit ?? maxBatch, 1), maxBatch)
     if (this.activeReverts.has(taskId)) throw new DomainError('E_TASK_BUSY', '该任务正在撤销')
     const roots = task.rangeRoots.map(({ path }) => path).sort((a, b) => b.length - a.length)
     const requested = options.sourceRoots
@@ -1355,7 +1350,7 @@ export class TaskService {
         if (requested?.length !== 1 || !Array.isArray(selection)) {
           throw new DomainError('E_INVALID_ARGUMENT', '按分类执行需要指定一个来源及已确认文件清单')
         }
-        checked = selectExecutionRows(this.db, taskId, limit, selection)
+        checked = selectExecutionRows(this.db, taskId, selection)
         directories = new Set(selection.map(item => foldFilesystemPath(dirname(item.targetPath))))
       }
       const candidates = this.db.prepare(`SELECT p.id, p.target_path, p.status, f.abs_path
@@ -1373,19 +1368,19 @@ export class TaskService {
         eligible.set(row.id, row.target_path)
       }
       if (selection === undefined) {
-        selection = [...eligible].slice(0,limit).map(([proposalId,targetPath]) => ({ proposalId, targetPath }))
+        selection = [...eligible].map(([proposalId,targetPath]) => ({ proposalId, targetPath }))
       } else if (!Array.isArray(selection) || selection.some(item => !eligible.has(item?.proposalId))) {
         throw new DomainError('E_INVALID_ARGUMENT', '执行清单包含所选来源之外的文件')
       }
     }
-    const rows = checked ?? selectExecutionRows(this.db, taskId, limit, selection)
+    const rows = checked ?? selectExecutionRows(this.db, taskId, selection)
     if (rows.length === 0) throw new DomainError('E_INVALID_ARGUMENT', '没有尚未执行的已确认建议')
     this.taskState.claimExecution(taskId, ['ready'])
     return this.runExecutionRows(task, rows)
   }
 
   /** FR-10：失败项重试单独建批，已成功或待人工核对的文件不自动重试。 */
-  async retryExecution(taskId: string, executionId: string, options: ExecuteOptions = {}): Promise<ExecutionReportDto> {
+  async retryExecution(taskId: string, executionId: string): Promise<ExecutionReportDto> {
     this.assertAvailable()
     if (this.indexing) throw new DomainError('E_TASK_BUSY', '正在建立索引，请稍后重试')
     const task = this.requireTask(taskId)
@@ -1396,9 +1391,7 @@ export class TaskService {
     if (!allowed.some((status) => status === task.status)) {
       throw new DomainError('E_TASK_STATE_INVALID', `任务状态 ${task.status} 不允许重试`, { status: task.status })
     }
-    const maxBatch = this.getSettings().maxBatch
-    const limit = Math.min(Math.max(options.limit ?? maxBatch, 1), maxBatch)
-    const rows = selectRetryRows(this.db, taskId, executionId, limit)
+    const rows = selectRetryRows(this.db, taskId, executionId)
     if (rows.length === 0) throw new DomainError('E_INVALID_ARGUMENT', '该批次没有可重试的失败项')
     this.taskState.claimExecution(taskId, allowed)
     return this.runExecutionRows(task, rows)
@@ -2562,14 +2555,16 @@ export class TaskService {
     const row = this.db.prepare("SELECT value FROM settings WHERE key = 'settings'").get() as
       | { value: string }
       | undefined
-    let stored: Partial<Settings> = {}
+    let stored: Partial<Settings> & { maxBatch?: unknown } = {}
     if (row) {
       try {
-        stored = JSON.parse(row.value) as Partial<Settings>
+        stored = JSON.parse(row.value) as Partial<Settings> & { maxBatch?: unknown }
       } catch {
         stored = {}
       }
     }
+    // 历史设置中的 maxBatch 已随单批上限取消而失效，读取时忽略。
+    delete stored.maxBatch
     return {
       ...DEFAULT_SETTINGS,
       ...stored,
@@ -2626,9 +2621,6 @@ export class TaskService {
 
     if (patch.undoWindowHours !== undefined) {
       next.undoWindowHours = this.assertIntegerInRange('undoWindowHours', patch.undoWindowHours, 1, 168)
-    }
-    if (patch.maxBatch !== undefined) {
-      next.maxBatch = this.assertIntegerInRange('maxBatch', patch.maxBatch, 100, 10_000)
     }
     if (patch.logRetentionDays !== undefined) {
       next.logRetentionDays = this.assertIntegerInRange('logRetentionDays', patch.logRetentionDays, 7, 365)

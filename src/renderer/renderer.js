@@ -1676,20 +1676,16 @@ async function executeConfirmed(across = false) {
   } catch {
     settings = null
   }
-  const maxBatch = settings?.maxBatch ?? 2000
-  const batch = confirmed.slice(0, maxBatch)
-  const remaining = confirmed.length - batch.length
-  const targetDirs = [...new Set(batch.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))]
+  const targetDirs = [...new Set(confirmed.map((item) => item.targetPath.replace(/[\\/][^\\/]*$/, '')))]
   const lines = [
-    `将移动 ${batch.length} 个文件到 ${targetDirs.length} 个目标目录：`,
+    `将移动 ${confirmed.length} 个文件到 ${targetDirs.length} 个目标目录：`,
     ...targetDirs,
-    remaining > 0 ? `已确认 ${confirmed.length} 项，受单批上限 ${maxBatch} 限制，其余 ${remaining} 项保留在预览中等待下一次执行。` : '',
     `每条都会先写事务日志，再移动并校验哈希；撤销窗口 ${settings?.undoWindowHours ?? 24} 小时。`,
     '被修改或被占用的文件将被标记为「不可恢复」，绝不覆盖。',
-  ].filter(Boolean)
+  ]
   if (taskId !== state.taskId || state.busy) return
   if (multi) {
-    lines.unshift(...sourceSummary(batch))
+    lines.unshift(...sourceSummary(confirmed))
     if (state.proposals.some((item) => ['pending', 'conflict'].includes(item.status))) {
       lines.push('其他目录的进度会保留。执行后可返回预览继续确认。')
     }
@@ -1702,15 +1698,14 @@ async function executeConfirmed(across = false) {
   const reports = []
   try {
     const report = await invoke(`POST /v1/tasks/${taskId}/executions`, {
-      scope, sourceRoots, limit:maxBatch,
-      selection:batch.map(({id, targetPath}) => ({proposalId:id, targetPath})),
+      scope, sourceRoots,
+      selection:confirmed.map(({id, targetPath}) => ({proposalId:id, targetPath})),
     })
     reports.push(report)
-    setStatus(remaining > 0 ? `本批执行结束，剩余 ${remaining} 项可在预览中继续整理。` : '执行结束，请核对结果。')
-    void notifyUser('执行结束', remaining > 0 ? `本批已执行，剩余 ${remaining} 项待整理` : '请核对本次整理结果')
+    setStatus('执行结束，请核对结果。')
+    void notifyUser('执行结束', '请核对本次整理结果')
   } catch (error) {
-    const progress = reports.length ? `已执行 ${reports.length} 批，后续批次停止。` : ''
-    setStatus(`${progress}执行失败：${error.message}`)
+    setStatus(`执行失败：${error.message}`)
   } finally {
     if (reports.length && state.taskId === taskId) {
       try {
@@ -1807,7 +1802,6 @@ async function loadRules() {
       if (state.selectionReady) renderPreview()
     }
     state.conflictPolicy = settings.conflictPolicy
-    $('set-maxBatch').value = String(settings.maxBatch)
     $('set-renameTemplate').value = settings.renameTemplate
     state.exclusionRules = Array.isArray(settings.exclusionRules)
       ? settings.exclusionRules.map((rule) => ({ ...rule, enabled: rule.enabled !== false }))
@@ -1905,7 +1899,6 @@ async function pickRuleDirectory() {
 
 async function saveRules() {
   const patch = {
-    maxBatch: Number($('set-maxBatch').value),
     renameTemplate: $('set-renameTemplate').value,
     suggestNamesFromContent: $('set-suggestNamesFromContent').checked,
   }

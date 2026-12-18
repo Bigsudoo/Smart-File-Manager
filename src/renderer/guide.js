@@ -34,8 +34,6 @@ function setupGuide() {
       text: '👈「保存模型配置」用于手动保存；「测试连接」检查服务是否可达；「查看发送预览」查看会发给模型的文件名、路径、类型和有限正文片段。', nextPage: 'rules' },
   ]
   const RULES_STEPS = [
-    { target: '#vt-rule-batch', icon: '⚙️', title: '规则 · 单批上限',
-      text: '👈 单批上限 = 每次点击「执行已确认文件」最多移动多少个文件（不是文件大小，范围 100–10000）。超过上限的文件会留在预览里，下一次继续整理。' },
     { target: '#vt-rule-template', icon: '🏷', title: '规则 · 重命名模板与正文改名',
       text: '👈 同名冲突自动改名会使用这里的模板（必须保留 {name}{n}{ext}）。\n下方开关可以按正文关键词自动生成文件名。' },
     { target: '#vt-rule-exclusions', icon: '🚫', title: '规则 · 长期排除名单',
@@ -1036,15 +1034,11 @@ function setupGuide() {
     card.append(head)
     const form = el('div', 'vt-form')
     const field = (label, control) => { const wrap = el('label'); wrap.append(el('span', undefined, label), control); return wrap }
-    const batch = document.createElement('input')
-    batch.id = 'vt-rule-batch'
-    batch.value = '100'
     const template = document.createElement('input')
     template.id = 'vt-rule-template'
     template.value = '{name}_{n}{ext}'
-    form.append(field('单批上限（每次执行最多移动文件数，100–10000）', batch), field('重命名模板（含 {name}{n}{ext}）', template))
+    form.append(field('重命名模板（含 {name}{n}{ext}）', template))
     card.append(form)
-    card.append(el('p', 'hint', '单批上限表示一次点击「执行已确认文件」最多处理多少个文件，不是文件大小；超过上限的文件会留在预览中，下一次继续处理。'))
     const checkLabel = el('label', 'vt-checkline')
     checkLabel.id = 'vt-rule-rename'
     const check = document.createElement('input')
@@ -1053,7 +1047,7 @@ function setupGuide() {
     card.append(checkLabel)
     const row = el('div', 'row')
     row.style.marginTop = '12px'
-    row.append(button('保存规则', 'btn btn-primary', () => { v.rulesNotice = '规则已保存（虚拟演示）。单批上限会限制每次执行的文件数。'; render() }))
+    row.append(button('保存规则', 'btn btn-primary', () => { v.rulesNotice = '规则已保存（虚拟演示）。'; render() }))
     card.append(row)
     card.append(el('h3', undefined, '长期排除名单'))
     const ex = el('div', 'row')

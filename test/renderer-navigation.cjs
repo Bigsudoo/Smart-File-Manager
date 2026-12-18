@@ -14,7 +14,7 @@ async function exercise() {
   window.folio = { invoke: async (action, body) => {
     calls.push({ action, body })
     if (action === 'GET /v1/settings' || action === 'PATCH /v1/settings') {
-      return { status: 200, body: { conflictPolicy: 'ask', undoWindowHours: 24, maxBatch: 1000,
+      return { status: 200, body: { conflictPolicy: 'ask', undoWindowHours: 24,
         renameTemplate: '{name}_{n}{ext}', logRetentionDays: 30, exclusionRules: [] } }
     }
     return { status: 200, body: { items: action === 'POST /v1/search' ? [file] : [], revealed: true } }
@@ -22,7 +22,7 @@ async function exercise() {
   showPage('rules')
   await loadRules()
   check(!document.querySelector('#bulk-auto-rename,#reload-rules') && $('set-suggestNamesFromContent'), '规则页操作不正确')
-  check(!$('topbar') && !$('set-undoWindowHours') && !$('set-logRetentionDays') &&
+  check(!$('topbar') && !$('set-maxBatch') && !$('set-undoWindowHours') && !$('set-logRetentionDays') &&
     !$('add-exclusion-rule') && !$('save-exclusion-rules'), '应删除的页眉或规则控件仍在')
   await document.querySelector('.brand-mark').decode()
   check(!$('scan-options').open && selectedTypes().join() === 'document,archive,image,video', '高级选项初始状态错误')
@@ -38,7 +38,7 @@ async function exercise() {
   check(state.conflictPolicy === 'ask', '未保留现有的冲突策略')
   await saveRules()
   const settingsPatch = calls.find(call => call.action === 'PATCH /v1/settings')
-  check(settingsPatch?.body.maxBatch === 1000 && !Object.hasOwn(settingsPatch.body, 'undoWindowHours') &&
+  check(!Object.hasOwn(settingsPatch.body, 'maxBatch') && !Object.hasOwn(settingsPatch.body, 'undoWindowHours') &&
     !Object.hasOwn(settingsPatch.body, 'logRetentionDays'), '保存规则仍提交已删除字段')
   check(!Object.hasOwn(settingsPatch.body, 'conflictPolicy'), '保存其他规则时覆盖了现有策略')
   check($('rules-status').textContent === '已保存', '规则保存提示仍带多余信息')
@@ -48,7 +48,7 @@ async function exercise() {
     if (action === 'POST /v1/system/pick-directory') return { status: 200, body: { canceled: false, path: 'D:/示例/草稿' } }
     if (action === 'PATCH /v1/settings') {
       rulePatches.push(body)
-      return { status: 200, body: { conflictPolicy: 'ask', undoWindowHours: 24, maxBatch: 1000,
+      return { status: 200, body: { conflictPolicy: 'ask', undoWindowHours: 24,
         renameTemplate: '{name}_{n}{ext}', logRetentionDays: 30, exclusionRules: body.exclusionRules } }
     }
     return { status: 200, body: {} }
@@ -479,7 +479,7 @@ async function exercise() {
   state.sourceRoot = null
   const settingsInvoke = window.folio.invoke
   window.folio.invoke = async action => action === 'GET /v1/settings'
-    ? { status: 200, body: { conflictPolicy: 'ask', undoWindowHours: 24, maxBatch: 1000,
+    ? { status: 200, body: { conflictPolicy: 'ask', undoWindowHours: 24,
       renameTemplate: '{name}_{n}{ext}', logRetentionDays: 30, exclusionRules: [] } }
     : { status: 200, body: {} }
   const executing = executeConfirmed()
@@ -565,11 +565,8 @@ async function exercise() {
   check(document.querySelector('.vt-focus')?.id === 'vt-model-actions',
     '设置页引导未进入其他配置操作')
   $('vt-step-next-settings').click()
-  check(document.querySelector('.vt-focus')?.id === 'vt-rule-batch' &&
-    $('virtual-tour').textContent.includes('单批上限'), '设置页引导未跳转规则页')
-  $('vt-step-next-rules').click()
   check(document.querySelector('.vt-focus')?.id === 'vt-rule-template' &&
-    $('virtual-tour').textContent.includes('重命名模板'), '规则页引导未指向重命名模板')
+    $('virtual-tour').textContent.includes('重命名模板'), '设置页引导未跳转规则页并指向重命名模板')
   $('vt-step-next-rules').click()
   check(document.querySelector('.vt-focus')?.id === 'vt-rule-exclusions' &&
     $('virtual-tour').textContent.includes('长期排除名单'), '规则页引导未指向长期排除名单')

@@ -49,7 +49,7 @@ describe('设置默认值与持久化', () => {
   it('默认值符合 SRS 6.2', () => {
     const settings = service.getSettings()
     assert.equal(settings.undoWindowHours, 24)
-    assert.equal(settings.maxBatch, 2000)
+    assert.equal('maxBatch' in settings, false)
     assert.equal(settings.conflictPolicy, 'skip')
     assert.equal(settings.logRetentionDays, 90)
     assert.equal(settings.protectedDirPolicy, 'skip')
@@ -58,12 +58,12 @@ describe('设置默认值与持久化', () => {
   })
 
   it('修改后持久化，并同步撤销窗口的单值键', () => {
-    const saved = service.patchSettings({ undoWindowHours: 48, maxBatch: 500, conflictPolicy: 'rename' })
+    const saved = service.patchSettings({ undoWindowHours: 48, conflictPolicy: 'rename' })
     assert.equal(saved.undoWindowHours, 48)
+    assert.equal('maxBatch' in saved, false)
 
     const reopened = new TaskService(db, fakePolicy())
     assert.equal(reopened.getSettings().undoWindowHours, 48)
-    assert.equal(reopened.getSettings().maxBatch, 500)
     assert.equal(reopened.getSettings().conflictPolicy, 'rename')
 
     const row = db.prepare("SELECT value FROM settings WHERE key = 'undoWindowHours'").get() as { value: string }
@@ -74,9 +74,17 @@ describe('设置默认值与持久化', () => {
     assert.throws(() => service.patchSettings({ undoWindowHours: 0 }), { code: 'E_INVALID_ARGUMENT' })
     assert.throws(() => service.patchSettings({ undoWindowHours: 169 }), { code: 'E_INVALID_ARGUMENT' })
     assert.throws(() => service.patchSettings({ undoWindowHours: 24.5 }), { code: 'E_INVALID_ARGUMENT' })
-    assert.throws(() => service.patchSettings({ maxBatch: 99 }), { code: 'E_INVALID_ARGUMENT' })
-    assert.throws(() => service.patchSettings({ maxBatch: 10_001 }), { code: 'E_INVALID_ARGUMENT' })
     assert.throws(() => service.patchSettings({ logRetentionDays: 6 }), { code: 'E_INVALID_ARGUMENT' })
+  })
+
+  it('旧版设置中的 maxBatch 读取时忽略，不再出现在设置对象中', () => {
+    db.prepare(
+      "INSERT INTO settings (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ).run(JSON.stringify({ undoWindowHours: 48, conflictPolicy: 'rename', maxBatch: 500 }))
+    const settings = service.getSettings()
+    assert.equal('maxBatch' in settings, false)
+    assert.equal(settings.undoWindowHours, 48)
+    assert.equal(settings.conflictPolicy, 'rename')
   })
 
   it('云端模式暂停，即使曾同意也无法启用（BR-08）', () => {

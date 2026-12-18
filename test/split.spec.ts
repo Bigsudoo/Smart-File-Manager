@@ -1,4 +1,4 @@
-/** D-03 拆批：超过单批上限时任务保持 ready，可继续下一批。 */
+/** 执行流程：已确认文件一次全部执行，不再按单批上限拆批。 */
 
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -16,7 +16,6 @@ beforeEach(async () => {
   workDir = await makeTempDir('folio-split-')
   db = openDatabase(join(workDir, 'folio.db'))
   service = new TaskService(db, fakePolicy())
-  service.patchSettings({ maxBatch: 100 })
 })
 
 afterEach(async () => {
@@ -24,7 +23,7 @@ afterEach(async () => {
   await cleanup(workDir)
 })
 
-describe('执行拆批（D-03）', () => {
+describe('执行流程', () => {
   it('FR-07：恢复排除项保留原分类和名称，重新确认并检查冲突', async () => {
     const root = join(workDir, '恢复测试')
     const dir = join(root, '学术科研', '实验报告')
@@ -244,16 +243,16 @@ describe('执行拆批（D-03）', () => {
     })
   })
 
-  it('源文件缺失时保留失败记录，下批能处理其余文件', async () => {
-    await withTwoFiles(async (taskId, paths, ids) => {
+  it('源文件缺失时保留失败记录，其余已确认文件仍在同一次执行中移动', async () => {
+    await withTwoFiles(async (taskId, paths, ids, dest) => {
       service.patchProposals(taskId, [{ op: 'confirm', proposalIds: ids }])
       await unlink(paths[0]!)
-      const first = await service.execute(taskId, { limit: 1 })
+      const first = await service.execute(taskId)
       assert.equal(first.counts.failed, 1)
+      assert.equal(first.counts.success, 1)
       assert.equal(service.getExecution(taskId, first.executionId).counts.failed, 1)
-      const next = await service.execute(taskId, { limit: 1 })
-      assert.equal(next.items[0]?.proposalId, ids[1])
-      assert.equal(next.counts.success, 1)
+      assert.equal(first.items.find((item) => item.proposalId === ids[1])?.result, 'success')
+      assert.ok(await stat(join(dest, 'b.txt')))
       assert.equal(service.getTask(taskId).status, 'partially_failed')
     })
   })
@@ -298,13 +297,15 @@ describe('执行拆批（D-03）', () => {
     })
   })
 
-  it('已完成的批次可独立撤销，并保留余下批次的实际状态', async () => {
+  it('手动只确认一部分时只执行已确认项，后续确认可独立执行与撤销', async () => {
     await withTwoFiles(async (taskId, _paths, ids, dest) => {
-      service.patchProposals(taskId, [{ op: 'confirm', proposalIds: ids }])
-      const first = await service.execute(taskId, { limit: 1 })
+      service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [ids[0]!] }])
+      const first = await service.execute(taskId)
+      assert.equal(first.counts.success, 1)
       assert.equal((await service.revert(taskId, { executionId: first.executionId })).result, 'completed')
       assert.equal(service.getTask(taskId).status, 'ready')
-      const second = await service.execute(taskId, { limit: 1 })
+      service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [ids[1]!] }])
+      const second = await service.execute(taskId)
       assert.equal(second.items[0]?.proposalId, ids[1])
       assert.ok(await stat(join(dest, 'b.txt')))
       assert.equal(service.getTask(taskId).status, 'completed')
@@ -313,26 +314,24 @@ describe('执行拆批（D-03）', () => {
     })
   })
 
-  it('未执行完的已确认建议会让任务保持 ready，下一批继续', async () => {
-    const root = await makeTempDir('folio-split-root-')
+  it('全部已确认文件一次执行完成，不读取旧版 maxBatch，也不拆批', async () => {
+    const root = await makeTempDir('folio-no-batch-')
     try {
-      await touch(root, '实验一.txt', '实验')
-      await touch(root, '实验二.txt', '实验')
-      await touch(root, '实验三.txt', '实验')
+      for (let index = 0; index < 5; index += 1) await touch(root, `实验材料${index}.txt`, '实验步骤：称量。实验结果：测得 3.2 kg。')
       const task = await service.createTask({ rangeRoots: [root], includeTypes: ['document'] })
       await scanAndWait(service, task.id)
+      db.prepare(
+        "INSERT INTO settings (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      ).run(JSON.stringify({ maxBatch: 1 }))
       const proposals = service.listProposals(task.id).items
-      service.patchProposals(task.id, [{ op: 'confirm', proposalIds: proposals.map((item) => item.id) }])
+      service.patchProposals(task.id, [{ op: 'confirm', proposalIds: proposals.map((p) => p.id) }])
 
-      const first = await service.execute(task.id, { limit: 2 })
-      assert.equal(first.counts.success, 2)
-      assert.equal(service.getTask(task.id).status, 'ready', '还有剩余项时应保持 ready')
-
-      const second = await service.execute(task.id, { limit: 2 })
-      assert.equal(second.counts.success, 1)
+      const report = await service.execute(task.id)
+      assert.equal(report.counts.success, 5)
+      assert.equal(report.counts.failed, 0)
+      assert.equal(service.listExecutions(task.id).items.length, 1)
       assert.equal(service.getTask(task.id).status, 'completed')
-      assert.equal(service.getTask(task.id).stats.executed, 3)
-      assert.equal(service.listExecutions(task.id).items.length, 2)
+      assert.equal(service.getTask(task.id).stats.executed, 5)
     } finally {
       await cleanup(root)
     }

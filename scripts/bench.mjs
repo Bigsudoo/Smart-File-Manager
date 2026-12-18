@@ -57,7 +57,7 @@ async function main() {
     if (!SKIP_EXEC) {
       service.patchProposals(task.id, [{ op: 'confirm', proposalIds: proposals.map((item) => item.id) }])
       const execStart = now()
-      const report = await service.execute(task.id, { limit: 10000 })
+      const report = await service.execute(task.id)
       execMs = now() - execStart
       executed = report.counts.success
       console.log(`  执行完成：${fmt(execMs)} · 成功 ${report.counts.success} · 失败 ${report.counts.failed}`)

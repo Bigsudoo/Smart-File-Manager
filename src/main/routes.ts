@@ -295,7 +295,7 @@ export const ROUTES: Route[] = [
     operationId: 'retryExecution',
     status: 202,
     handle: (service, ctx) =>
-      service.retryExecution(ctx.params.taskId!, ctx.params.executionId!, body<{ limit?: number }>(ctx)),
+      service.retryExecution(ctx.params.taskId!, ctx.params.executionId!),
   },
   {
     method: 'POST',

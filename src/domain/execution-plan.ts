@@ -28,17 +28,17 @@ export function executionReadyCount(db: Database, taskId: string): number {
 }
 
 export function selectExecutionRows(
-  db: Database, taskId: string, limit: number, selection?: ExecutionSelectionItem[],
+  db: Database, taskId: string, selection?: ExecutionSelectionItem[],
 ): ExecutionRow[] {
   const query = `SELECT ${COLUMNS} FROM proposals p JOIN files f ON f.id = p.file_id
     WHERE p.task_id = ? AND ${EXECUTION_READY}`
   if (selection === undefined) {
-    return db.prepare(`${query} ORDER BY f.abs_path LIMIT ?`).all(taskId, limit) as unknown as ExecutionRow[]
+    return db.prepare(`${query} ORDER BY f.abs_path`).all(taskId) as unknown as ExecutionRow[]
   }
-  if (!Array.isArray(selection) || selection.length === 0 || selection.length > limit ||
+  if (!Array.isArray(selection) || selection.length === 0 ||
     selection.some((item) => !item || typeof item.proposalId !== 'string' || typeof item.targetPath !== 'string') ||
     new Set(selection.map(({ proposalId }) => proposalId)).size !== selection.length) {
-    throw new DomainError('E_INVALID_ARGUMENT', '执行清单为空、无效或超过单批上限')
+    throw new DomainError('E_INVALID_ARGUMENT', '执行清单为空或无效')
   }
   // JSON 参数避免大批次触及 SQLite 的绑定参数数量上限。
   const rows = db.prepare(`${query} AND p.id IN (SELECT value FROM json_each(?)) ORDER BY f.abs_path`)
@@ -50,7 +50,7 @@ export function selectExecutionRows(
   return rows
 }
 
-export function selectRetryRows(db: Database, taskId: string, executionId: string, limit: number): ExecutionRow[] {
+export function selectRetryRows(db: Database, taskId: string, executionId: string): ExecutionRow[] {
   return db.prepare(
     `SELECT ${COLUMNS} FROM execution_items e
      JOIN proposals p ON p.id = e.proposal_id JOIN files f ON f.id = p.file_id
@@ -62,8 +62,8 @@ export function selectRetryRows(db: Database, taskId: string, executionId: strin
                        AND (done.result = 'success' OR done.error_code IN ('E_SOURCE_CHANGED', 'E_MOVE_STATE_UNKNOWN')
                          OR (SELECT j.state FROM journal j WHERE j.execution_item_id = done.id ORDER BY j.seq DESC LIMIT 1) = 'unknown'))
        AND NOT EXISTS (SELECT 1 FROM revert_runs r WHERE r.id = e.execution_id)
-     ORDER BY f.abs_path LIMIT ?`,
-  ).all(taskId, executionId, limit) as unknown as ExecutionRow[]
+     ORDER BY f.abs_path`,
+  ).all(taskId, executionId) as unknown as ExecutionRow[]
 }
 
 export function executionTaskStatus(db: Database, taskId: string): 'ready' | 'completed' | 'partially_failed' {

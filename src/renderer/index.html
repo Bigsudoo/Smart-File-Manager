@@ -931,14 +931,10 @@
                 <h2>规则与偏好</h2>
               </div>
               <div class="form-grid">
-                <label><span>单批上限（每次执行最多移动文件数，100–10000）</span>
-                  <input id="set-maxBatch" type="number" min="100" max="10000" />
-                </label>
                 <label><span>重命名模板（含 {name}{n}{ext}）</span>
                   <input id="set-renameTemplate" type="text" />
                 </label>
               </div>
-              <p class="hint">单批上限表示一次点击「执行已确认文件」最多处理多少个文件，不是文件大小；超过上限的文件会留在预览中，下一次继续处理。</p>
               <div class="row" style="margin-top: 18px">
                 <label class="name-rule"><input type="checkbox" role="switch" id="set-suggestNamesFromContent">根据正文关键词自动生成文件名</label>
                 <span class="hint">仅为编号、通用名等含义模糊的文件生成建议。采纳后仍须确认执行，关闭开关不会撤销已采纳的名称。</span>

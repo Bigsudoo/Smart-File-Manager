@@ -244,7 +244,6 @@ export interface Settings {
   renameTemplate: string
   suggestNamesFromContent: boolean
   undoWindowHours: number
-  maxBatch: number
   protectedDirPolicy: ProtectedDirPolicy
   incrementalNotify: IncrementalNotify
   logRetentionDays: number
@@ -259,7 +258,6 @@ export interface SettingsPatch {
   renameTemplate?: string
   suggestNamesFromContent?: boolean
   undoWindowHours?: number
-  maxBatch?: number
   protectedDirPolicy?: ProtectedDirPolicy
   /** 关闭受保护目录默认跳过（改为 ask）时必须为 true（BR-25）。 */
   confirmRisk?: boolean
@@ -269,14 +267,13 @@ export interface SettingsPatch {
   exclusionRules?: ExclusionRuleItem[]
 }
 
-/** SRS 6.2 默认值：冲突跳过、撤销 24h、单批 2000、保护目录整体跳过、日志 90 天。 */
+/** SRS 6.2 默认值：冲突跳过、撤销 24h、保护目录整体跳过、日志 90 天。 */
 export const DEFAULT_SETTINGS: Settings = {
   modelMode: 'local',
   conflictPolicy: 'skip',
   renameTemplate: '{name} ({n}){ext}',
   suggestNamesFromContent: false,
   undoWindowHours: 24,
-  maxBatch: 2000,
   protectedDirPolicy: 'skip',
   incrementalNotify: 'toast',
   logRetentionDays: 90,
