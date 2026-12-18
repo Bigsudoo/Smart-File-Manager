@@ -75,6 +75,7 @@ function setupGuide() {
       drawer: null,
       notice: '',
       settingsNotice: '',
+      settingsDetected: false,
       rulesNotice: '',
       recordsNotice: '',
       result: { items: [], reverted: false },
@@ -175,14 +176,27 @@ function setupGuide() {
       return
     }
     pointer.style.display = 'block'
-    const width = pointer.offsetWidth || 64
-    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left + rect.width / 2 - width / 2))
-    pointer.style.left = left + 'px'
-    if (rect.top > 110) {
-      pointer.style.top = Math.max(70, rect.top - 36) + 'px'
-      pointer.classList.remove('below')
+    pointer.classList.remove('below', 'side', 'side-left')
+    const size = 22
+    const tag = target.tagName
+    const side = tag === 'INPUT' || tag === 'SELECT' || target.classList.contains('vt-toolbar') ||
+      target.id === 'vt-model-actions' || target.id === 'vt-rule-exclusions'
+    if (side) {
+      if (window.innerWidth - rect.right > 36) {
+        pointer.style.left = (rect.right + 8) + 'px'
+        pointer.classList.add('side')
+      } else {
+        pointer.style.left = Math.max(4, rect.left - size - 8) + 'px'
+        pointer.classList.add('side-left')
+      }
+      pointer.style.top = (rect.top + rect.height / 2 - size / 2) + 'px'
+      return
+    }
+    pointer.style.left = Math.max(4, Math.min(window.innerWidth - size - 4, rect.left + rect.width / 2 - size / 2)) + 'px'
+    if (rect.top > 96) {
+      pointer.style.top = Math.max(66, rect.top - size - 4) + 'px'
     } else {
-      pointer.style.top = Math.min(window.innerHeight - 60, rect.bottom + 10) + 'px'
+      pointer.style.top = Math.min(window.innerHeight - size - 8, rect.bottom + 5) + 'px'
       pointer.classList.add('below')
     }
   }
@@ -200,8 +214,9 @@ function setupGuide() {
     if (rect.top < 74 || rect.bottom > window.innerHeight - 190) {
       target.scrollIntoView({ block: 'center' })
     }
-    const pointer = el('div', 'vt-pointer', '点这里')
+    const pointer = el('div', 'vt-pointer')
     pointer.id = 'vt-pointer'
+    pointer.setAttribute('aria-hidden', 'true')
     host.append(pointer)
     positionPointer()
     requestAnimationFrame(positionPointer)
@@ -811,11 +826,13 @@ function setupGuide() {
     const provider = document.createElement('select')
     provider.id = 'vt-model-source'
     provider.append(new Option('本地规则（不联网，默认）', 'rules'), new Option('本地模型（Ollama / LM Studio，本机）', 'local'))
-    provider.value = 'local'
+    provider.value = v.settingsDetected ? 'local' : 'rules'
     const baseUrl = document.createElement('input')
-    baseUrl.value = 'http://127.0.0.1:11434/v1'
+    baseUrl.placeholder = 'http://127.0.0.1:11434/v1'
+    baseUrl.value = v.settingsDetected ? 'http://127.0.0.1:11434/v1' : ''
     const modelName = document.createElement('input')
-    modelName.value = 'qwen2.5:7b'
+    modelName.placeholder = 'qwen2.5:7b'
+    modelName.value = v.settingsDetected ? 'qwen2.5:7b' : ''
     form.append(field('模型来源', provider), field('本机服务地址', baseUrl), field('模型名', modelName))
     card.append(form)
     const row = el('div', 'row')
@@ -824,6 +841,7 @@ function setupGuide() {
     row.append(
       button('保存模型配置', 'btn btn-primary', () => { v.settingsNotice = '模型配置已保存（虚拟演示）。'; render() }),
       button('检测本机模型', 'btn', () => {
+        v.settingsDetected = true
         v.settingsNotice = '已发现本机服务：http://127.0.0.1:11434/v1 → qwen2.5:7b（已自动保存，无需再点保存）。'
         if (v.guideStep.settings === 1) v.guideStep.settings = 2
         render()
