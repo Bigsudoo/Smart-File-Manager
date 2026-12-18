@@ -1,10 +1,8 @@
 import { join } from 'node:path'
-import { lstat } from 'node:fs/promises'
-import { confirmedLeaves, dominantTopicFor, hasConfirmedTopicFor, userChosenTopics, type ConfirmedLeafCache } from './category-memory.ts'
-import { CATEGORY_TOPICS, chooseCategoryDirectory, FOLDED_PRESET_SUBDIRS, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, LEAF_TOPICS, OTHER_TOPIC } from './category-topics.ts'
+import { confirmedLeaves, dominantTopicFor, userChosenTopics, type ConfirmedLeafCache } from './category-memory.ts'
+import { chooseCategoryDirectory, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, LEAF_TOPICS, OTHER_TOPIC } from './category-topics.ts'
 import { UNCLASSIFIED_GROUP } from './classify.ts'
 import type { Database } from './db.ts'
-import { foldPath } from './paths.ts'
 
 type LocalTopicSource = 'user' | 'dominant' | 'mapped'
 
@@ -13,7 +11,6 @@ export interface CategoryPlacement {
   topic: string
   leaf: string | null
   broadLeaf?: boolean
-  compacted?: boolean
   reusedLeaf?: boolean
   fallback?: 'history' | 'default'
   topicSource?: 'batch' | LocalTopicSource
@@ -32,6 +29,8 @@ export async function resolveLocalTopic(
   options: { db?: Database; taskId: string; cache: ConfirmedLeafCache; checkDirectory?: (path: string) => Promise<boolean> },
 ): Promise<{ topic: string; topicSource: LocalTopicSource } | undefined> {
   if (isBroadCategoryLeaf(leaf)) return
+  const preset = LEAF_TOPICS.get(leaf)
+  if (preset) return { topic: preset, topicSource: 'mapped' }
   const { db, taskId, cache, checkDirectory } = options
   const chosen = db && userChosenTopics(db, taskId, root, leaf, cache)
   if (chosen && (!checkDirectory || await checkDirectory(join(root, chosen, leaf)))) {
@@ -42,18 +41,6 @@ export async function resolveLocalTopic(
   if (dominant && (!checkDirectory || await checkDirectory(join(root, dominant, leaf)))) {
     return { topic: dominant, topicSource: 'dominant' }
   }
-  const topic = LEAF_TOPICS.get(leaf)
-  if (topic && (!checkDirectory || await checkDirectory(join(root, topic, leaf)))) return { topic, topicSource: 'mapped' }
-}
-
-async function hasNestedCategoryDirectory(
-  root: string, leaf: string, checkDirectory: (path: string) => Promise<boolean>,
-): Promise<boolean> {
-  const checks = CATEGORY_TOPICS.filter(isConcreteTopic).map(async (topic) => {
-    const path = join(root, topic, leaf)
-    return await checkDirectory(path) && await lstat(path).then((entry) => entry.isDirectory(), () => false)
-  })
-  return (await Promise.all(checks)).some(Boolean)
 }
 
 export async function placeCategory(
@@ -62,13 +49,11 @@ export async function placeCategory(
     db: Database
     taskId: string
     cache: ConfirmedLeafCache
-    modelGrouping: boolean
     batchTopics?: ReadonlySet<string>
     checkDirectory: (path: string) => Promise<boolean>
-    nestedDirectoryChecks: Map<string, Promise<boolean>>
   },
 ): Promise<CategoryPlacement | undefined> {
-  const { db, taskId, cache, batchTopics, checkDirectory, modelGrouping, nestedDirectoryChecks } = context
+  const { db, taskId, cache, batchTopics, checkDirectory } = context
   const explicit = isConcreteTopic(topic) ? topic : undefined
   const leaf = !topic || (explicit && (!groupedLeaf || groupedLeaf === explicit || groupedLeaf === UNCLASSIFIED_GROUP))
     ? sourceLeaf : groupedLeaf
@@ -83,31 +68,17 @@ export async function placeCategory(
     ? dominantTopicFor(db, taskId, root, usableLeaf, cache) : undefined
   const concrete = explicit ?? batchTopic ?? dominant
   const topicSource = localSource ?? (batchTopic ? 'batch' : dominant ? 'dominant' : undefined)
-  let blockPresetRoot = false
-  if ((topic === OTHER_TOPIC || !modelGrouping) && usableLeaf !== null && FOLDED_PRESET_SUBDIRS.has(usableLeaf.toLowerCase())) {
-    blockPresetRoot = Boolean(batchTopics?.size) || hasConfirmedTopicFor(db, taskId, root, usableLeaf, cache)
-    if (!blockPresetRoot) {
-      const key = foldPath(join(root, usableLeaf))
-      const existing = nestedDirectoryChecks.get(key) ?? hasNestedCategoryDirectory(root, usableLeaf, checkDirectory)
-      nestedDirectoryChecks.set(key, existing)
-      blockPresetRoot = await existing
-    }
-  }
-  if (!modelGrouping && !concrete && !blockPresetRoot && !genericReport) return
-
-  for (const parent of new Set([concrete, fallback])) {
+  const owner = usableLeaf && LEAF_TOPICS.get(usableLeaf)
+  for (const parent of new Set([owner || concrete, fallback])) {
     if (!parent) continue
     const inferred = parent === concrete ? topicSource : undefined
     const confirmed = usableLeaf !== null && isConcreteTopic(parent) &&
       confirmedLeaves(db, taskId, root, parent, cache).has(usableLeaf.toLowerCase())
-    const targetDir = await chooseCategoryDirectory(root, parent, usableLeaf,
-      topic === OTHER_TOPIC && parent === fallback && !blockPresetRoot, checkDirectory)
+    const targetDir = await chooseCategoryDirectory(root, parent, usableLeaf, checkDirectory)
     if (!targetDir) continue
-    const placedLeaf = targetDir !== join(root, parent)
-    if ((!modelGrouping && !explicit || inferred && inferred !== 'mapped') && !placedLeaf && !genericReport) continue
     return {
-      targetDir, topic: parent, leaf: placedLeaf ? usableLeaf : null,
-      broadLeaf, reusedLeaf: confirmed && placedLeaf, topicSource: inferred,
+      targetDir, topic: parent, leaf: usableLeaf,
+      broadLeaf, reusedLeaf: confirmed && owner === parent, topicSource: inferred,
       fallback: inferred ? undefined : confirmed ? 'history' : parent === topic ? undefined : 'default',
     }
   }

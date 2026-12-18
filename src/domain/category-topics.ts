@@ -81,7 +81,30 @@ export const LEAF_EVIDENCE: ReadonlyMap<string, readonly string[]> = new Map([
 
 export const LEAF_TOPICS: ReadonlyMap<string, CategoryTopic> = new Map([
   ...PURPOSES.map(([topic, leaf]) => [leaf, topic] as [string, CategoryTopic]),
-  ['会议纪要', '文书档案'],
+  ['会议纪要', '办公与项目'],
+  ['笔记', '教学相关'],
+  ['论文', '学术科研'],
+  ['实验数据', '学术科研'],
+  ['科研成果', '学术科研'],
+  ['开发资料', '系统与技术'],
+  ['安装配置', '系统与技术'],
+  ['操作规范', '规章制度'],
+  ['政策法规', '规章制度'],
+  ['办事指南', '规章制度'],
+  ['身份证明', '申请与证明'],
+  ['获奖证明', '申请与证明'],
+  ['授权证明', '申请与证明'],
+  ['公文函件', '文书档案'],
+  ['登记档案', '文书档案'],
+  ['表格模板', '文书档案'],
+  ['员工档案', '人事与求职'],
+  ['绩效考核', '人事与求职'],
+  ['费用报销', '财务与税务'],
+  ['文字创作', '创作与设计'],
+  ['创作素材', '创作与设计'],
+  ['个人记录', '家庭与生活'],
+  ['医疗费用', '医疗与健康'],
+  ['旅行记录', '出行与旅行'],
   ['通知公告', '规章制度'],
   ['技术文档', '系统与技术'],
   ['课件', '教学相关'],
@@ -89,7 +112,7 @@ export const LEAF_TOPICS: ReadonlyMap<string, CategoryTopic> = new Map([
   ['实验报告', '学术科研'],
   ['文献', '学术科研'],
   ['书籍', '学术科研'],
-  ['票据', '申请与证明'],
+  ['票据', '财务与税务'],
   ['申请材料', '申请与证明'],
   ['物品管理', '文书档案'],
   ['物品交接', '文书档案'],
@@ -97,6 +120,13 @@ export const LEAF_TOPICS: ReadonlyMap<string, CategoryTopic> = new Map([
   ['教材与参考资料', '教学相关'],
   ['教学管理', '教学相关'],
 ])
+
+// 模型和落盘校验共用唯一目录清单。其他资料只作为每个业务大类的兜底。
+export const CATEGORY_MENU = CATEGORY_TOPICS.filter(isConcreteTopic).map(topic => {
+  const leaves = [...LEAF_TOPICS].filter(([, parent]) => parent === topic).map(([name]) => name)
+  if (!leaves.length || leaves.length > 9) throw new Error('常规小类数量超出范围：' + topic)
+  return topic + '：' + leaves.join('、')
+}).join('\n')
 
 export function isCategoryTopic(value: unknown): value is CategoryTopic {
   return CATEGORY_TOPICS.some((topic) => value === topic)
@@ -144,7 +174,7 @@ const BROAD_LEAF_ENDING = /(?:安排|记录|通知|文档|材料|事项|情况|�
 export function isBroadCategoryLeaf(leaf: string | null): boolean {
   if (!isUsableCategoryLeaf(leaf)) return false
   const name = leaf.normalize('NFKC').trim()
-  if (FOLDED_PRESET_SUBDIRS.has(name.toLowerCase())) return false
+  if (LEAF_TOPICS.has(name) || FOLDED_PRESET_SUBDIRS.has(name.toLowerCase())) return false
   if ([...name].length <= 2 || PLACEHOLDER_LEAF.test(name)) return true
   let qualifier = name.replace(BROAD_LEAF_ENDING, '').trimEnd()
   if (qualifier === name) return false
@@ -155,23 +185,21 @@ export function isBroadCategoryLeaf(leaf: string | null): boolean {
   return PLACEHOLDER_LEAF.test(qualifier) || !/\p{Script=Han}.*\p{Script=Han}/u.test(qualifier)
 }
 
-function categoryDirectoryCandidates(root: string, parent: string, leaf: string | null, allowPresetRoot: boolean): string[] {
-  const parentDir = join(root, parent)
-  if (parent === UNCLASSIFIED_GROUP) return [parentDir]
-  const fallback = parent === OTHER_TOPIC ? parentDir : join(parentDir, OTHER_TOPIC)
-  if (!isUsableCategoryLeaf(leaf) || leaf.toLowerCase() === parent.toLowerCase()) return [fallback]
-  const nested = join(parentDir, leaf)
-  if (allowPresetRoot && FOLDED_PRESET_SUBDIRS.has(leaf.toLowerCase())) return [join(root, leaf), nested, fallback]
-  return [nested, fallback]
-}
-
+// 只构造目录表内的路径。未收录的用途只参与证据判定和检索。
 export async function chooseCategoryDirectory(
-  root: string, parent: string, leaf: string | null, allowPresetRoot: boolean,
+  root: string, parent: string, leaf: string | null,
   checkDirectory: (path: string) => Promise<boolean>,
 ): Promise<string | undefined> {
-  for (const candidate of categoryDirectoryCandidates(root, parent, leaf, allowPresetRoot)) {
-    if (await checkDirectory(candidate)) return candidate
+  if (!isConcreteTopic(parent)) {
+    const dir = join(root, parent === UNCLASSIFIED_GROUP ? UNCLASSIFIED_GROUP : OTHER_TOPIC)
+    return await checkDirectory(dir) ? dir : undefined
   }
+  if (leaf && LEAF_TOPICS.get(leaf) === parent) {
+    const dir = join(root, parent, leaf)
+    if (await checkDirectory(dir)) return dir
+  }
+  const fallback = join(root, parent, OTHER_TOPIC)
+  return await checkDirectory(fallback) ? fallback : undefined
 }
 
 export function needsCategoryReview(file: ScannedFile, classification: Classification): boolean {

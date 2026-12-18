@@ -356,16 +356,12 @@ describe('本机模型归纳上级主题', () => {
           { type: 'array', minItems: 3, maxItems: 4, items: { type: 'string', maxLength: 120 } })
         const prompt: string = body.messages[1].content
         assert.match(prompt, /conflict:引文|template:引文/)
-        assert.match(prompt, /2–8 字的名词性用途/)
-        assert.match(prompt, /禁止时间短语、动词短语和泛词/)
-        assert.match(prompt, /吊装作业等施工作业不属于课程作业/)
-        assert.doesNotMatch(prompt, /周末\.txt|错误目录/)
+        assert.match(prompt, /近义和上下位关系/)
+        assert.match(prompt, /禁止创造目录/)
+        assert.doesNotMatch(prompt, /周末\.txt|错误目录|钥匙签收|工作记录|XX相关/)
         assert.match(prompt, /按拍摄日期收藏生活照片/)
-        const reusable = prompt.split('\n').find((line) => line.startsWith('可复用的小类'))!
-        assert.match(reusable, /钥匙签收/)
-        assert.match(reusable, /工作记录/)
-        assert.doesNotMatch(reusable, /XX相关/)
-        reply = { items: [['1', '影像相册', '按拍摄日期收藏生活照片']] }
+        assert.match(prompt, /家庭与生活：家庭相册/)
+        reply = { items: [['1', '家庭相册#影像相册', '按拍摄日期收藏生活照片']] }
       } else {
         const prompt: string = body.messages[0].content
         for (const category of CATEGORY_TOPICS.filter(isConcreteTopic)) assert.ok(prompt.includes(`${category}：用于`))
@@ -378,7 +374,8 @@ describe('本机模型归纳上级主题', () => {
     const [suggestion] = await client.classify([{
       fileName: '周末.txt', relPath: '错误目录/周末.txt', bodyOnly: true, fileType: 'document', snippet: '按拍摄日期收藏生活照片。',
     }], undefined, ['钥匙签收', '工作记录', 'XX相关'])
-    assert.equal(suggestion?.subdir, '影像相册')
+    assert.equal(suggestion?.subdir, '家庭相册')
+    assert.equal(suggestion?.reason, '实际用途：影像相册')
     assert.equal(suggestion?.purposeQuote, '按拍摄日期收藏生活照片')
     assert.throws(() => parseSuggestions('{"items":[["0","影像相册","按拍摄日期收藏生活照片"]]}'), ModelRequestError)
     assert.throws(() => parseSuggestions('{"items":[["1","影像相册",123]]}'), ModelRequestError)
@@ -502,4 +499,26 @@ describe('本机模型归纳上级主题', () => {
       await assert.rejects(client.groupCategories(categories, []), { kind: 'config' })
     }
   })
+})
+
+it('FR-06：解析大类和表外具体用途，保留引文', () => {
+  const [suggestion] = parseSuggestions('{"items":[["1","教学相关#班级调座","调整各班座位"]]}')
+  assert.equal(suggestion?.topic, '教学相关')
+  assert.equal(suggestion?.subdir, '班级调座')
+  assert.equal(suggestion?.purposeQuote, '调整各班座位')
+})
+
+it('FR-06：每个业务大类最多九个常规小类，表外用途共用其他资料', async () => {
+  const { CATEGORY_TOPICS, LEAF_TOPICS, isConcreteTopic, chooseCategoryDirectory } =
+    await import('../src/domain/category-topics.ts')
+  for (const topic of CATEGORY_TOPICS.filter(isConcreteTopic)) {
+    const leaves = [...LEAF_TOPICS].filter(([, parent]) => parent === topic)
+    assert.ok(leaves.length > 0 && leaves.length <= 9)
+    const dirs = new Set<string | undefined>()
+    for (const leaf of [...leaves.map(([name]) => name), '表外用途甲', '表外用途乙']) {
+      dirs.add(await chooseCategoryDirectory('root', topic, leaf, async () => true))
+    }
+    assert.equal(dirs.size, leaves.length + 1)
+    assert.ok([...dirs].some(dir => dir?.endsWith('其他资料')))
+  }
 })

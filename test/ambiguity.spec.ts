@@ -130,7 +130,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(rec.calls.flat().filter((file) => file.fileName.startsWith('附件-')).length, count)
     assert.equal(suggestions.length, count)
     assert.ok(suggestions.every((item) => item.reason.includes(item.fileName)), '模型乱序回传仍按编号对齐')
-    assert.ok(suggestions.every((item) => item.topic === '通行告示' && item.confidenceTier === 'medium' && item.status === 'pending'))
+    assert.ok(suggestions.every((item) => item.topic === '其他资料' && item.confidenceTier === 'medium' && item.status === 'pending'))
 
   })
 
@@ -150,7 +150,7 @@ describe('歧义闸门：只送歧义子集', () => {
     const taskId = await scanNewTask(service)
     assert.equal(rec.calls.flat().length, 105)
     assert.ok(rec.calls.every((batch) => batch.length <= 20))
-    const customs = service.listProposals(taskId).items.filter((proposal) => proposal.topic === '通行告示')
+    const customs = service.listProposals(taskId).items.filter((proposal) => proposal.topic === '其他资料')
     assert.equal(customs.length, 65)
     assert.ok(customs.every((proposal) => proposal.confidenceTier === 'medium' && proposal.status === 'pending'))
     assert.equal(existsSync(join(scanRoot, '通行告示')), false)
@@ -163,11 +163,11 @@ describe('歧义闸门：只送歧义子集', () => {
     const service = await newService(rec.factory)
     const taskId = await scanNewTask(service)
     const apple = proposalOf(service, taskId, '苹果.txt')
-    assert.equal(apple.targetPath, join(scanRoot, '通行告示', '苹果.txt'))
+    assert.equal(apple.targetPath, join(scanRoot, '其他资料', '苹果.txt'))
     assert.equal(apple.status, 'pending')
     assert.equal(apple.confidenceTier, 'medium')
     assert.equal(service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [apple.id] }]).applied, 1)
-    await symlink(workDir, join(scanRoot, '通行告示'), process.platform === 'win32' ? 'junction' : 'dir')
+    await symlink(workDir, join(scanRoot, '其他资料'), process.platform === 'win32' ? 'junction' : 'dir')
     const report = await service.execute(taskId)
     assert.equal(report.items[0]?.errorCode, 'E_PATH_OUT_OF_SCOPE')
     assert.equal(existsSync(join(workDir, '苹果.txt')), false)
@@ -302,7 +302,7 @@ describe('歧义闸门：只送歧义子集', () => {
     for (const [id, , text] of samples) await touch(scanRoot, id + '.md', text)
     const rec = recorder(inputs => inputs.map(({ fileName }) => {
       const leaf = samples.find(([id]) => fileName === id + '.md')?.[1] ?? '未归类'
-      return { fileName, subdir:leaf, topic:leaf, keywords:[], confidenceTier:'low', reason:'',
+      return { fileName, subdir:leaf, topic:fileName === '甲.md' ? '创作与设计' : leaf, keywords:[], confidenceTier:'low', reason:'',
         purposeQuote: fileName === '戊.md' ? '值班人员已交接' : undefined }
     }))
     const service = await newService(rec.factory)
@@ -312,10 +312,11 @@ describe('歧义闸门：只送歧义子集', () => {
         const item = proposalOf(service, task, id + '.md')
         const review = id === '丁' || id === '戊'
         assert.equal(item.confidenceTier, review ? 'low' : 'medium')
-        assert.equal(item.targetPath, join(scanRoot, review ? '未归类' : leaf, item.fileName))
+        assert.equal(item.targetPath, id === '甲' ? join(scanRoot, '创作与设计', '其他资料', item.fileName)
+          : join(scanRoot, review ? '未归类' : '其他资料', item.fileName))
         assert.equal(item.confidenceEvidence?.code, id === '丁' ? 'template' : review ? 'unsupported' : 'modelPurpose')
         if (id !== '丁') assert.deepEqual(item.confidenceEvidence?.excerpts, [])
-        else assert.equal(item.confidenceEvidence?.suggestedDirectory, join(scanRoot, leaf))
+        else assert.equal(item.confidenceEvidence?.suggestedDirectory, join(scanRoot, '其他资料'))
         if (id === '戊') assert.equal(item.confidenceEvidence?.suggestedDirectory, undefined)
       }
     }

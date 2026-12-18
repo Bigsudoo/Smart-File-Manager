@@ -25,7 +25,7 @@ import { assessBodyConfidence, uniqueBodyPurpose } from './body-confidence.ts'
 import type { ConfirmedLeafCache } from './category-memory.ts'
 import { placeCategory, resolveLocalTopic, type CategoryPlacement, type CategoryPlacementInput } from './category-placement.ts'
 import { deriveCategoryRoots, pickScopeRoot } from './category-roots.ts'
-import { canonicalLeaf, categoryTreeDegradation, chooseCategoryDirectory, guardModelTopic, indexCategoryGroupings, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
+import { canonicalLeaf, categoryTreeDegradation, chooseCategoryDirectory, guardModelTopic, indexCategoryGroupings, isBroadCategoryLeaf, isConcreteTopic, LEAF_TOPICS, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
 import { resolveProposalOpenPath } from './open-proposal.ts'
 import { readPreview } from './content.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
@@ -33,7 +33,6 @@ import { editProposalDestination, type ProposalDestinationRow } from './proposal
 import { isHardProtected, type ProtectedPolicy } from './policy.ts'
 import {
   RuleBasedAdapter,
-  CLASSIFICATION_SUBDIRS,
   UNCLASSIFIED_GROUP,
   analyzeRuleMatches,
   lacksDocumentEvidence,
@@ -200,27 +199,6 @@ interface ScanJobState {
   truncated: boolean
 }
 
-/** 去除小类末尾的序号（阿拉伯/中文数字及可选括号、分隔符），得到同一用途的共同名称。 */
-function numericLeafStem(name: string): string | undefined {
-  const normalized = name.normalize('NFKC').trim()
-  if (!normalized) return
-  const trimmed = normalized.replace(/[\s）)]+$/u, '')
-  const suffix = trimmed.match(/(?:[\s._\-·]*)(?:第\s*)?(?:\d+|[一二三四五六七八九十]+)(?:号)?$/u)
-  if (!suffix) return
-  const stem = trimmed.slice(0, trimmed.length - suffix[0].length).replace(/[\s._\-·（(]+$/u, '').trim()
-  return [...stem].length >= 2 ? stem : undefined
-}
-
-/** 合并后的新小类名：保留共同名称；过短泛词补「资料」，不能与父目录同名。 */
-function mergedNumericLeafName(stem: string, parentName: string): string | undefined {
-  let name = canonicalLeaf(stem)
-  if (!name) return
-  if (isBroadCategoryLeaf(name) || [...name].length < 2) name = `${name}资料`
-  if (isBroadCategoryLeaf(name) || !isUsableCategoryLeaf(name)) return
-  if (foldFilesystemPath(parentName) === foldFilesystemPath(name)) name = `${name}资料`
-  return isBroadCategoryLeaf(name) ? undefined : name
-}
-
 export interface ListProposalsOptions {
   group?: 'directory' | 'topic'
   status?: ProposalStatus
@@ -298,12 +276,6 @@ interface CategoryTree {
   usedFallback: boolean
   unmatchedLeaves: Set<string>
   grouped: boolean
-}
-
-interface CategoryLeaf {
-  name: string
-  count: number
-  sourceKeys: string[]
 }
 
 export class TaskService {
@@ -762,12 +734,13 @@ export class TaskService {
       const scopeRoot = pickScopeRoot(file.absPath, scopeRoots)
       const leaf = canonicalLeaf(classification.subdir)
       const placementKey = foldFilesystemPath(resolveTargetPath(scopeRoot, classification))
-      const placement = classification.modelReviewDirectory ? undefined : categoryTree?.placements.get(placementKey)
+      const specificTopic = isConcreteTopic(classification.topic) && !LEAF_TOPICS.has(leaf) ? classification.topic : undefined
+      const placement = classification.modelReviewDirectory || specificTopic ? undefined : categoryTree?.placements.get(placementKey)
       const broadLeaf = placement?.broadLeaf || isBroadCategoryLeaf(canonicalLeaf(candidate.subdir))
       let finalDir = classification.modelReviewDirectory ?? placement?.targetDir ?? join(scopeRoot, broadLeaf ? UNCLASSIFIED_GROUP : leaf)
       let topic = placement?.topic ??
         (broadLeaf && !classification.modelReviewDirectory ? UNCLASSIFIED_GROUP : canonicalLeaf(classification.topic))
-      const finalLeaf = placement ? placement.leaf
+      const finalLeaf = specificTopic ? leaf : placement ? placement.leaf
         : classification.modelReviewDirectory
           ? (topic && foldFilesystemPath(finalDir) === foldFilesystemPath(join(scopeRoot, topic)) ? null : basename(finalDir))
           : broadLeaf ? null : leaf
@@ -783,7 +756,7 @@ export class TaskService {
       const evidenceInput = { leaf: evidenceLeaf, snapshot, fileType: file.fileType, spreadsheet, titleMatch,
         fromModel,
         modelPurposeText: fromModel && file.fileType === 'document' && evidenceLeaf === leaf &&
-          leaf !== UNCLASSIFIED_GROUP && leaf !== OTHER_TOPIC && !broadLeaf && !classification.modelReviewDirectory &&
+          leaf !== UNCLASSIFIED_GROUP && leaf !== OTHER_TOPIC && !broadLeaf && (!classification.modelReviewDirectory || (specificTopic && !isConcreteTopic(leaf))) &&
           !classification.invalidModelQuote && !classification.modelQuote && !needsCategoryReview(file, classification)
           ? classification.snippet.slice(0, 800) : undefined,
         modelQuote: classification.modelQuote?.leaf === evidenceLeaf
@@ -815,6 +788,19 @@ export class TaskService {
       const modelFailure = modelFailures?.get(file.absPath)
       if (modelFailure) reason = `${modelFailure}，已回退规则；${reason}`
       if (parsed?.note && !reason.includes(parsed.note)) reason = `${reason}；${parsed.note}`
+      // 证据核验使用具体用途。自动目录只接受白名单组合，不能用历史、缓存或自由文本扩展目录。
+      const owner = LEAF_TOPICS.get(evidenceLeaf)
+      if (!unplaced && evidenceLeaf !== UNCLASSIFIED_GROUP) {
+        if (!placement && !classification.modelReviewDirectory) {
+          topic = owner ?? OTHER_TOPIC
+          finalDir = owner ? join(scopeRoot, owner, evidenceLeaf) : join(scopeRoot, OTHER_TOPIC)
+        }
+        if (!owner || topic !== owner || basename(finalDir) !== evidenceLeaf) {
+          reason += '；具体用途「' + evidenceLeaf + '」归入「' +
+            (isConcreteTopic(topic) ? topic + ' › ' : '') + OTHER_TOPIC + '」'
+          if (finalTier === 'high') finalTier = 'medium'
+        }
+      }
       if (finalTier === 'low') {
         if (fromModel && !unplaced && !broadLeaf && evidenceLeaf !== UNCLASSIFIED_GROUP &&
             assessment.evidence.code !== 'referenceOnly' && !classification.invalidModelQuote) {
@@ -2027,7 +2013,6 @@ export class TaskService {
 
     const conflicts = new Map(ambiguous.flatMap(({ file, analysis }) =>
       analysis.contentReview ? [[file.absPath, analysis.contentReview] as const] : []))
-    const additionalCategories = new Map<string, string>()
     const directoryChecks = new Map<string, Promise<boolean>>()
     const checkDirectory = (target: string): Promise<boolean> => {
       const key = foldFilesystemPath(target)
@@ -2041,17 +2026,10 @@ export class TaskService {
     const accept = async (file: ScannedFile, classification: Classification): Promise<Classification | null> => {
       const category = normalizeCategoryName(classification.subdir)
       if (!category) return null
-      let canonicalCategory = canonicalLeaf(category)
+      const canonicalCategory = canonicalLeaf(category)
       const conflict = conflicts.get(file.absPath)
       const parsed = snippets?.get(file.absPath)
       const snapshot = parsed?.evidenceText ?? parsed?.snippet ?? ''
-      // 模型有时返回更具体的协议名称。正文必须独立支持合同协议，才收拢到该预设小类。
-      if (!CLASSIFICATION_SUBDIRS.has(canonicalCategory) && /(?:合同|协议|合约)$/u.test(canonicalCategory)) {
-        const named = analyzeRuleMatches(file).classification.subdir
-        if ((named === UNCLASSIFIED_GROUP || named === '合同协议') &&
-          assessBodyConfidence({ leaf: '合同协议', fileType: file.fileType, snapshot,
-            trigger: classification.modelTrigger }).tier !== 'low') canonicalCategory = '合同协议'
-      }
       if (conflict && canonicalCategory === canonicalLeaf(conflict.named)) {
         const body = assessBodyConfidence({ leaf: canonicalCategory, fileType: file.fileType,
           snapshot })
@@ -2060,22 +2038,21 @@ export class TaskService {
       const root = pickScopeRoot(file.absPath, scopes)
       const fileName = basename(file.absPath)
       const redirect = conflict || category === UNCLASSIFIED_GROUP ? undefined : correctModelTopic(fileName, category)
-      const modelReviewDirectory = redirect
-        ? await chooseCategoryDirectory(root, redirect.topic, redirect.leaf, false, checkDirectory)
+      const destination = redirect ?? (isConcreteTopic(classification.topic) && !LEAF_TOPICS.has(canonicalCategory)
+        ? { topic: classification.topic, leaf: null } : undefined)
+      const modelReviewDirectory = destination
+        ? await chooseCategoryDirectory(root, destination.topic, destination.leaf, checkDirectory)
         : undefined
-      if (redirect ? !modelReviewDirectory : !await checkDirectory(join(root, canonicalCategory))) return null
-      const categoryKey = process.platform === 'win32' ? canonicalCategory.toLowerCase() : canonicalCategory
-      const subdir = additionalCategories.get(categoryKey) ?? canonicalCategory
-      const isNew = !CLASSIFICATION_SUBDIRS.has(subdir)
-      if (!redirect && isNew) additionalCategories.set(categoryKey, subdir)
+      if (destination && !modelReviewDirectory) return null
+      const subdir = canonicalCategory
       const accepted: Classification = {
         ...classification,
         subdir,
-        topic: redirect?.topic ?? (isNew ? subdir : canonicalLeaf(classification.topic)),
+        topic: redirect?.topic ?? LEAF_TOPICS.get(subdir) ?? (isConcreteTopic(classification.topic) ? classification.topic : subdir),
         keywords: verifiedCategoryKeywords('', classification.snippet, classification.keywords),
         modelReviewDirectory,
         reason: redirect ? `${classification.reason}；模型把小类填成了大类名，已按大类处理`
-          : modelCategoryReason(classification.reason, isNew, category !== subdir),
+          : modelCategoryReason(classification.reason, false, category !== subdir),
       }
       if (conflict) accepted.reason = conflict.reason + '；' + accepted.reason
       result.set(file.absPath, accepted)
@@ -2127,8 +2104,6 @@ export class TaskService {
             snippet: entry.snippet.slice(0, 800),
             bodyOnly: conflicts.has(entry.file.absPath),
           })),
-          undefined,
-          [...additionalCategories.values()].slice(-30),
         )
         // 优先按短编号回填，兼容旧模型的文件名和完整位置回退。
         if (suggestions.length > batch.length) {
@@ -2253,7 +2228,7 @@ export class TaskService {
       const parsed = snippets.get(file.absPath)
       const classification = modelMap.get(file.absPath) ?? this.classifyLocalBody(file, parsed)
       const { subdir } = classification
-      if (classification.modelReviewDirectory || subdir === UNCLASSIFIED_GROUP ||
+      if (classification.modelReviewDirectory || (isConcreteTopic(classification.topic) && !LEAF_TOPICS.has(subdir)) || subdir === UNCLASSIFIED_GROUP ||
           normalizeCategoryName(subdir) !== subdir || needsCategoryReview(file, classification)) continue
       const categoryKey = process.platform === 'win32' ? subdir.toLowerCase() : subdir
       const root = pickScopeRoot(file.absPath, scopes)
@@ -2266,9 +2241,7 @@ export class TaskService {
     const categories = [...byCategory.values()].sort((a, b) => b.count - a.count || a.subdir.localeCompare(b.subdir, 'zh-CN'))
     const topics = new Map<string, string>()
     const checkedDirs = new Map<string, Promise<boolean>>()
-    const leavesByParent = new Map<string, Map<string, CategoryLeaf>>()
     const concreteByLeaf = new Map<string, Set<string>>()
-    const nestedDirectoryChecks = new Map<string, Promise<boolean>>()
     const deferred: Array<CategoryPlacementInput & { subdir: string; count: number; unmatched: boolean }> = []
     const checkDirectory = (target: string): Promise<boolean> => {
       const key = foldFilesystemPath(target)
@@ -2280,15 +2253,15 @@ export class TaskService {
       return check
     }
     const recordPlacement = async (input: (typeof deferred)[number]): Promise<void> => {
-      const { root, subdir, sourceLeaf, count, unmatched } = input
+      const { root, subdir, sourceLeaf, unmatched } = input
       const sourceKey = foldFilesystemPath(join(root, subdir))
       const leafKey = foldFilesystemPath(join(root, input.groupedLeaf ?? sourceLeaf))
       const placement = await placeCategory(input, {
-        db: this.db, taskId: task.id, cache: leafMemory, modelGrouping: Boolean(groupCategories),
-        batchTopics: concreteByLeaf.get(leafKey), checkDirectory, nestedDirectoryChecks,
+        db: this.db, taskId: task.id, cache: leafMemory,
+        batchTopics: concreteByLeaf.get(leafKey), checkDirectory,
       })
       if (!placement) {
-        if (groupCategories) tree.unplaced.add(sourceKey)
+        tree.unplaced.add(sourceKey)
         return
       }
       if (placement.fallback) tree.usedFallback = true
@@ -2303,13 +2276,6 @@ export class TaskService {
         concrete.add(placement.topic)
         concreteByLeaf.set(placedLeafKey, concrete)
       }
-      const targetKey = foldFilesystemPath(placement.targetDir)
-      const leaves = leavesByParent.get(parent) ?? new Map<string, CategoryLeaf>()
-      const entry = leaves.get(targetKey) ?? { name: basename(placement.targetDir), count: 0, sourceKeys: [] }
-      entry.count += count
-      entry.sourceKeys.push(sourceKey)
-      leaves.set(targetKey, entry)
-      leavesByParent.set(parent, leaves)
     }
     let canRequestTopics = categories.length > 0
     const pageSize = 20
@@ -2393,70 +2359,7 @@ export class TaskService {
       await control.checkpoint()
       await recordPlacement(input)
     }
-    await this.compactCategoryLeaves(tree.placements, leavesByParent, task, scopes, control)
     return tree
-  }
-
-  /** 少量文件按已有用途的共同名称合并，保留各自的分类依据。 */
-  private async compactCategoryLeaves(
-    placements: Map<string, CategoryPlacement>,
-    leavesByParent: Map<string, Map<string, CategoryLeaf>>,
-    task: Task,
-    scopes: readonly string[],
-    control: ScanControl,
-  ): Promise<void> {
-    for (const [parent, leaves] of leavesByParent) {
-      const compact = async (family: CategoryLeaf[], leaf: string): Promise<void> => {
-        const targetDir = join(parent, leaf)
-        await control.checkpoint()
-        try {
-          await this.assertDestinationDirectory(task, scopes, targetDir)
-        } catch (error) {
-          if (!isDomainError(error)) throw error
-          return
-        }
-        for (const { sourceKeys } of family) {
-          for (const key of sourceKeys) {
-            const placement = placements.get(key)!
-            if (!placement.reusedLeaf && !placement.topicSource) placements.set(key, { ...placement, targetDir, leaf, compacted: true })
-          }
-        }
-      }
-      // 编号变体（如「实验1」「实验2」「实验3」）只是同一用途的序号差异，先合并为一个新小类。
-      const numericFamilies = new Map<string, CategoryLeaf[]>()
-      for (const entry of leaves.values()) {
-        const stem = numericLeafStem(entry.name)
-        if (!stem) continue
-        const family = numericFamilies.get(stem) ?? []
-        family.push(entry)
-        numericFamilies.set(stem, family)
-      }
-      for (const [stem, family] of numericFamilies) {
-        if (family.length < 2) continue
-        const leaf = mergedNumericLeafName(stem, basename(parent))
-        if (!leaf) continue
-        await compact(family, leaf)
-      }
-      const families = new Map<string, CategoryLeaf[]>()
-      for (const entry of leaves.values()) {
-        const prefix = entry.name.match(/^\p{Script=Han}{2}/u)?.[0]
-        if (!prefix) continue
-        const family = families.get(prefix) ?? []
-        family.push(entry)
-        families.set(prefix, family)
-      }
-      for (const [prefix, family] of families) {
-        if (family.length < 3 || family.some(({ count }) => count > 2)) continue
-        if (family.reduce((total, { count }) => total + count, 0) > 8) continue
-
-        const sharedLeaf = family.find(({ name }) => family.every((entry) => entry.name.startsWith(name)))
-        const name = sharedLeaf?.name ?? prefix
-        if (isBroadCategoryLeaf(name)) continue
-        const parentName = basename(parent)
-        const leaf = foldFilesystemPath(parentName) === foldFilesystemPath(name) ? `${prefix}资料` : name
-        await compact(family, leaf)
-      }
-    }
   }
 
   /** 旧配置或失效端点均按规则分类（BR-08）。 */
