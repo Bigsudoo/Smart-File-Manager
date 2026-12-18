@@ -113,7 +113,7 @@ function compareConflict(row, rows, related = [], indices = [0, 1]) {
     const view = el('div', 'compare-text', '正在读取文件…')
     const tools = el('div', 'row')
     const rename = el('button', 'btn btn-sm', '重命名')
-    const move = el('button', 'btn btn-sm', '改目录')
+    const move = el('button', 'btn btn-sm btn-primary', '改目录')
     const editable = item && !item.attempted && item.status !== 'excluded' && state.taskStatus === 'ready'
     rename.disabled = move.disabled = !editable
     rename.onclick = () => reviewNames([item], true)

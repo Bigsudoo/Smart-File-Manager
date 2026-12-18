@@ -75,6 +75,7 @@ const state = {
   records: [],
   indexes: [],
   exclusionRules: [],
+  page: 'organize',
   step: 1,
   hasResult: false,
   sourceRoot: null,
@@ -149,6 +150,7 @@ function setSettingsStatus(text) {
 function showPage(name) {
   if (!$('drawer').hidden) closeDrawer()
   window.scrollTo(0, 0)
+  state.page = name
   for (const item of document.querySelectorAll('#nav .nav-item[data-page]')) {
     item.classList.toggle('is-active', item.dataset.page === (name === 'collisions' ? 'organize' : name))
   }
@@ -160,7 +162,7 @@ function showPage(name) {
     $('page-title').textContent = meta.title
     $('page-sub').textContent = meta.sub
   }
-  $('stepbar').hidden = name !== 'organize'
+  $('topbar').hidden = name === 'organize'
   updateExplorer()
   if (name === 'records') {
     void loadRecords()
@@ -175,12 +177,11 @@ function showStep(step) {
   if (step !== 3 && !$('drawer').hidden) closeDrawer()
   state.step = step
   updateStepbar()
-  if (!$('stepbar').hidden) window.scrollTo(0, 0)
+  if (state.page === 'organize') window.scrollTo(0, 0)
 }
 
 function updateStepbar() {
   const step = state.step
-  const available = [true, state.scanning || state.selectionReady, state.selectionReady, state.hasResult]
   $('categories').hidden = step !== 3
   $('source-tabs').hidden = step !== 3 || state.previewScopeRoots.length < 2
   const remaining = state.proposals.filter(item => !item.attempted && ['pending','confirmed','conflict'].includes(item.status))
@@ -195,14 +196,7 @@ function updateStepbar() {
   $('to-preview').hidden = !state.selectionReady
   const card = $(stepCards[step - 1])
   if (step !== 2 && $('status').parentElement !== card) card.querySelector('.card-head').after($('status'))
-  document.querySelectorAll('#stepbar .step').forEach((node, index) => {
-    $(stepCards[index]).hidden = index + 1 !== step
-    node.disabled = !available[index] || state.scanning || state.busy
-    if (index + 1 === step) node.setAttribute('aria-current', 'step')
-    else node.removeAttribute('aria-current')
-    node.classList.toggle('is-active', index + 1 === step)
-    node.classList.toggle('is-done', available[index] && index + 1 < step)
-  })
+  stepCards.forEach((id, index) => { $(id).hidden = index + 1 !== step })
   updateExplorer()
   $('task-status').textContent = state.taskStatus ? TASK_LABEL[state.taskStatus] ?? state.taskStatus : '—'
 }
@@ -497,7 +491,7 @@ async function startScan() {
       return
     }
     await loadPreview(task.id)
-    setStatus(`扫描完成：${job.stats.succeeded} 个文件，${job.degradation ?? '已生成整理建议'}`)
+    setStatus('')
     void notifyUser('扫描完成', `${job.stats.succeeded} 个文件，${state.counts?.pending ?? 0} 条建议待确认`)
     showStep(3)
   } catch (error) {
@@ -551,11 +545,9 @@ function selectedConfirmed() {
 
 function updatePreviewToolbar() {
   updateStepbar()
-  const { pending, tiers, ids, selectedLow } = pendingSelection()
-  $('preview-selection-summary').textContent = `已选 ${ids.length} / 待确认 ${pending}，其中需复核 ${tiers.low - selectedLow} 未选（当前列表）`
+  const { pending, ids } = pendingSelection()
   const confirmedOnly = state.filter === 'confirmed'
   const checkedConfirmed = selectedConfirmed().length
-  if (confirmedOnly) $('preview-selection-summary').textContent = '当前列表已勾选 ' + checkedConfirmed + ' / ' + state.visibleItems.length + ' 条已确认建议'
   const selectAll = $('select-all-pending')
   selectAll.title = confirmedOnly ? '全选当前列表的已确认项' : '全选当前列表的待确认项'
   selectAll.setAttribute('aria-label', selectAll.title)
@@ -571,7 +563,6 @@ function updatePreviewToolbar() {
   $('confirm-across').disabled = state.busy || state.taskStatus !== 'ready'
   $('confirm-selected').disabled ||= state.taskStatus !== 'ready'
   $('retarget-selected').disabled = !retargetItems(state.proposals).length || state.busy || state.taskStatus !== 'ready'
-  if (multi) $('preview-selection-summary').append(' · 所有目录共勾选 ' + selected + ' 条待确认')
   const plan = executionPlan()
   const across = $('execute-sources')
   const ready = multi ? readySources() : []
@@ -579,7 +570,6 @@ function updatePreviewToolbar() {
   across.disabled = state.busy || state.taskStatus !== 'ready'
   across.textContent = '执行完整来源（' + ready.length + ' 个来源）'
   $('execute-confirmed').textContent = (plan.scope === 'all' ? '执行全部已确认项' : '执行已确认文件') + '（' + plan.items.length + ' 个文件）'
-  const note = $('preview-execute-note')
   let blocked = ''
   if (state.busy) blocked = '正在处理，请等待当前操作完成。'
   else if (state.taskStatus !== 'ready') blocked = '当前任务状态不允许执行。'
@@ -589,9 +579,8 @@ function updatePreviewToolbar() {
   else if (state.category === 'excluded') blocked = '已排除文件保留在原位置，不参与执行。'
   else if (!plan.items.length) blocked = plan.scope === 'all' ? '请勾选要整理的文件，再点击「确认所选」。'
     : '请确认要移动的文件，并处理目标目录中的同名冲突。'
-  note.textContent = blocked
-  note.hidden = blocked === ''
   $('execute-confirmed').disabled = blocked !== ''
+  $('execute-confirmed').title = blocked
   $('delete-preview-task').hidden = state.taskStatus !== 'ready' || state.proposals.some((item) => item.attempted)
   $('delete-preview-task').disabled = state.busy
   $('restart-preview').disabled = state.busy || state.scanning
@@ -601,7 +590,6 @@ function updatePreviewToolbar() {
     canUndoTask(state.taskStatus)
   $('revert-all').disabled = !canRevert
   $('revert-recoverable').disabled = !canRevert
-  $('refresh-preview').disabled = state.busy
   $('review-names').disabled = state.busy
   $('review-conflicts').disabled = state.busy
 }
@@ -806,7 +794,7 @@ function openDrawer(proposal, row) {
     }
   })
   body.prepend(renameForm)
-  const retarget = el('button', 'btn btn-sm', '改目标…')
+  const retarget = el('button', 'btn btn-sm btn-primary', '改目标…')
   retarget.type = 'button'
   retarget.disabled = proposal.attempted || proposal.status === 'excluded' || state.taskStatus !== 'ready'
   retarget.addEventListener('click', () => {
@@ -867,7 +855,7 @@ function renderProposalRow(proposal, onSelectionChange = () => {}) {
 
   const actions = el('div', 'row-actions')
   if (!proposal.attempted && proposal.status !== 'excluded' && state.taskStatus === 'ready') {
-    const retarget = el('button', 'btn btn-sm', '改目标…')
+    const retarget = el('button', 'btn btn-sm btn-primary', '改目标…')
     retarget.type = 'button'
     retarget.addEventListener('click', (event) => {
       event.stopPropagation()
@@ -1128,9 +1116,7 @@ function renderPreview() {
     !state.reviewedConflicts.has(row.id)).map(row => [row.proposalId, row.targetPath]))
   const counts = state.counts ?? { total: 0, pending: 0, confirmed: 0, excluded: 0, conflict: 0, needReview: 0 }
   $('preview-summary').textContent = `共 ${counts.total} 条 · 已确认 ${counts.confirmed} · 已排除 ${counts.excluded}`
-  $('preview-summary').append(state.previewScopeRoots.length > 1
-    ? '。可先执行已确认的文件，其余文件保留进度。'
-    : '。未归类项可改目标，或确认后移入「未归类」。')
+  if (state.previewScopeRoots.length > 1) $('preview-summary').append('。可先执行已确认的文件，其余文件保留进度。')
   if (!counts.total) {
     $('preview-summary').textContent = '本次没有可整理的文件，可以重新选择目录。'
   }
@@ -2717,14 +2703,6 @@ $('name-dialog').addEventListener('close', () => {
     }
   }
 })
-$('refresh-preview').addEventListener('click', () => {
-  if (!state.taskId || state.busy) return
-  setStatus('正在更新预览…')
-  void loadPreview(state.taskId)
-    .then(() => setStatus('预览已更新。未重新扫描目录。'))
-    .catch((error) => setStatus(`刷新失败：${error.message}`))
-})
-
 $('delete-preview-task').addEventListener('click', () => {
   if (state.taskId) void deleteTaskRecord(state.taskId, setStatus)
 })
@@ -2804,11 +2782,6 @@ document.querySelectorAll('#nav .nav-item[data-page]').forEach((item) => {
   item.addEventListener('click', () => showPage(item.dataset.page))
 })
 
-document.querySelectorAll('#stepbar .step').forEach((button, index) => {
-  button.addEventListener('click', () => {
-    if (!state.busy && !state.scanning) showStep(index + 1)
-  })
-})
 $('to-preview').addEventListener('click', () => showStep(3))
 $('collapse-preview-groups').addEventListener('click', () => setPreviewGroupsCollapsed(true))
 $('expand-preview-groups').addEventListener('click', () => setPreviewGroupsCollapsed(false))

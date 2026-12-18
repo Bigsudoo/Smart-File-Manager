@@ -20,12 +20,13 @@ function evidenceLine(item, terms) {
 }
 
 function updateExplorer() {
-  const active = !$('stepbar').hidden && state.step === 3
+  const organize = state.page === 'organize'
+  const active = organize && state.step === 3
   $('explorer').hidden = !active
-  $('result-explorer').hidden = $('stepbar').hidden || state.step !== 4
-  $('result-categories').hidden = state.step !== 4
-  $('global-search').parentElement.hidden = active || (!$('stepbar').hidden && state.step === 4)
-  if (!$('conflict-list').closest('.page').hidden || !$('search-result').closest('.page').hidden) $('global-search').parentElement.hidden = true
+  $('result-explorer').hidden = !organize || state.step !== 4
+  $('result-categories').hidden = !organize || state.step !== 4
+  $('global-search').parentElement.hidden = !$('conflict-list').closest('.page').hidden ||
+    !$('search-result').closest('.page').hidden
 }
 
 function resetFolderSearch() {

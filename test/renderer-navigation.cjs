@@ -140,6 +140,12 @@ async function exercise() {
   showStep(3)
   const preview = $('preview-groups')
   const rows = preview.querySelectorAll('.proposal')
+  check($('topbar').hidden && !$('stepbar'), '整理页仍显示顶部标题或步骤条')
+  check(!$('refresh-preview') && !$('preview-selection-summary') && !$('preview-execute-note'), '已删除的预览信息仍存在')
+  check(getComputedStyle($('preview-toolbar')).position === 'sticky' &&
+    $('execute-confirmed').parentElement.parentElement === $('preview-toolbar'), '预览操作区未吸顶或布局错误')
+  check(rows[0].querySelector('.row-actions button.btn-primary')?.textContent === '改目标…', '改目标按钮未突出显示')
+  check(!$('preview-summary').textContent.includes('未归类项可改目标'), '预览摘要仍显示未归类提示')
   rows[0].click()
   check(rows[0].classList.contains('is-inspected'), '依据未高亮')
   check($('drawer-actions').children.length === 4 && $('drawer-actions').nextElementSibling === $('drawer-body'), '依据操作位置错误')
@@ -164,7 +170,7 @@ async function exercise() {
   await cancelled
   state.conflicts = [{ ...conflict, id: 'collision', proposalId: 'b', resolved: false }]
   renderReviews()
-  check(!state.relatedNames.length && !$('review-conflicts').hidden && !$('stepbar').hidden, '冲突重复或自动跳转')
+  check(!state.relatedNames.length && !$('review-conflicts').hidden && !$('preview-card').closest('.page').hidden, '冲突重复或自动跳转')
   $('review-conflicts').click()
   check($('conflict-list').querySelector('.movement-target') && $('related-tab').disabled, '同名冲突未使用整理列表')
   $('collision-back').click()

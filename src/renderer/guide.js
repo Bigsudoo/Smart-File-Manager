@@ -9,8 +9,6 @@ function setupGuide() {
       '第一次使用可以直接保留默认的本地规则，无需配置模型。已有本机模型时，可检测并选择模型，再保存模型配置。这里也能重新查看引导。'],
     ['organize', 'pick-dir', '选择目录', '先选一个小目录试试',
       '选择一个或多个目录，勾选要处理的文件类型，排除不想扫描的内容，再开始扫描。扫描和分析期间文件保持原位。'],
-    ['organize', 'stepbar', '整理步骤', '核对后再执行',
-      '分析完成后，按目录和分类核对原名、新名与去向。确认要处理的文件，再点击执行。结果页可用正文关键词找回本次整理的文件。'],
     ['search', 'search-input', '搜索框', '忘了文件名也能搜',
       '选择范围后发送「帮我找差旅报销材料」，使用本机模型时可以继续追问「只要 PDF」。要搜索其他目录，先选择已授权索引目录，再为目录建立索引。'],
     ['records', 'record-tabs', '任务状态筛选', '回看整理和撤销',
@@ -42,12 +40,12 @@ function setupGuide() {
     const [page, id, control, title, text] = steps[index]
     showPage(page)
     target = $(id)
-    if (!target.getClientRects().length) target = $('stepbar')
+    if (!target.getClientRects().length) target = document.querySelector('.page:not([hidden]) .card') || $('nav')
     if (target.type === 'checkbox') target = target.closest('label')
     target.classList.add('guide-target')
     $('guide-progress').textContent = '新手引导  ' + (index + 1) + ' / ' + steps.length
     $('guide-page-name').textContent = PAGE_META[page].title + '页'
-    $('guide-control-name').textContent = target.id === 'stepbar' ? '整理步骤' : control
+    $('guide-control-name').textContent = control
     $('guide-title').textContent = title
     $('guide-text').textContent = text
     $('guide-back').disabled = index === 0

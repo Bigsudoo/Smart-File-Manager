@@ -114,10 +114,6 @@
       .searchbox { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--faint); }
       .searchbox input { border: 0; background: transparent; outline: none; width: 190px; font-size: 12px; color: var(--muted); }
 
-      .stepbar { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
-      .stepbar .step { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--faint); padding: 4px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); }
-      .stepbar .step.is-active { color: var(--accent-strong); border-color: var(--accent); background: var(--accent-weak); font-weight: 600; }
-      .stepbar .step.is-done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: var(--ok-weak); }
 
       .content { padding: 22px 28px 26px; max-width: 1160px; width: 100%; margin-inline: auto; }
       .page { display: flex; flex-direction: column; gap: 18px; }
@@ -351,9 +347,11 @@
         gap: 18px; padding-right: 20px; align-items: start;
       }
       #categories, #result-categories {
-        position: sticky; top: 188px; height: calc(100vh - 188px); overflow: auto;
+        position: sticky; overflow: auto;
         background: var(--surface); border-right: 1px solid var(--border); padding: 18px 12px;
       }
+      #categories { top: 64px; height: calc(100vh - 64px); }
+      #result-categories { top: 118px; height: calc(100vh - 118px); }
       :is(#categories,#result-categories) h2 { margin: 0 10px 14px; font-size: 14px; }
       .category {
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -373,13 +371,11 @@
       #analysis-card { padding: 32px; }
       #analysis-card .row { margin-top: 22px; }
       #status:not(:empty) { display: block; margin: 10px 0; overflow-wrap: anywhere; }
-      .stepbar .step { white-space: nowrap; font-size: 13px; padding: 6px 12px; }
       @media (max-width: 1040px) {
         .topbar p, .brand-text small { display: none; }
         .topbar, .app-header { padding-inline: 14px; gap: 10px; }
         .nav-item { padding-inline: 10px; }
         .searchbox input { width: 120px; }
-        .stepbar .step { padding-inline: 7px; }
       }
       #source-tabs {
         grid-column: 1 / -1; display: flex; gap: 8px; overflow-x: auto;
@@ -389,7 +385,7 @@
       #source-tabs .view-tab { white-space: nowrap; max-width: 380px; overflow: hidden; text-overflow: ellipsis; flex: none; }
       #source-tabs .is-active { background: var(--accent-weak); color: var(--accent-strong); }
       #result-explorer { display:flex; gap:12px; align-items:center; padding:9px 24px; background:var(--surface);
-        border-bottom:1px solid var(--border); position:sticky; top:134px; z-index:4; }
+        border-bottom:1px solid var(--border); position:sticky; top:64px; z-index:4; }
       #result-explorer .searchbox { border-radius:7px; }
       #result-query { width:clamp(180px,25vw,400px); color:var(--text); }
       #search-result { height:clamp(240px, 48vh, 640px); overflow:auto; padding:8px 12px 12px 0; margin:16px 0; border-block:1px solid var(--border); overflow-wrap:anywhere; container-type:inline-size; }
@@ -429,14 +425,16 @@
       #result-card .result-row { overflow-wrap: anywhere; }
       #result-pages { margin-top: 14px; justify-content: center; }
       #revert-details summary { cursor: pointer; }
-      #explorer { display:flex; gap:14px; align-items:center; padding:9px 24px; background:var(--surface); border-bottom:1px solid var(--border); position:sticky; top:134px; z-index:4; }
+      #explorer { display:flex; gap:14px; align-items:center; padding:9px 24px; background:var(--surface); border-bottom:1px solid var(--border); }
       :is(#breadcrumbs,#result-crumbs) { display:flex; align-items:center; flex:1; min-width:0; overflow:auto; gap:7px; color:var(--muted); }
       :is(#breadcrumbs,#result-crumbs) button { border:none; background:none; white-space:nowrap; padding:6px; color:var(--accent-strong); }
       :is(#breadcrumbs,#result-crumbs) button:last-child { color:var(--text); font-weight:600; }
       #explorer .searchbox { border-radius:7px; }
       #explorer input { width:clamp(180px,25vw,400px); color:var(--text); }
 
-      #preview-card .toolbar { padding:8px 0; gap:8px; border-top:1px solid var(--border); }
+      #preview-toolbar { position:sticky; top:64px; z-index:5; background:var(--surface); margin:0 -20px; padding:0 20px; border-bottom:1px solid var(--border); }
+      #preview-card .toolbar { padding:6px 0; gap:8px; border-top:1px solid var(--border); }
+      #preview-toolbar > .toolbar:first-child { border-top:0; }
       #preview-card .toolbar strong { color:var(--muted); font-size:12px; margin-right:6px; }
       #preview-card .toolbar .spacer { flex:1; }
       .toolbar svg { display:block; }
@@ -570,18 +568,12 @@
       </header>
 
       <main class="main">
-        <header class="topbar">
+        <header class="topbar" id="topbar">
           <div>
             <h1 id="page-title">整理</h1>
             <p id="page-sub">选择目录，核对建议后执行整理</p>
           </div>
           <div class="topbar-right">
-            <nav class="stepbar" id="stepbar" aria-label="整理步骤">
-              <button type="button" class="step is-active">① 授权</button>
-              <button type="button" class="step">② 分析</button>
-              <button type="button" class="step">③ 预览</button>
-              <button type="button" class="step">④ 结果</button>
-            </nav>
             <div class="searchbox" title="回车进入查找页">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
               <input id="global-search" placeholder="搜索文件（回车进入查找）" />
@@ -702,39 +694,35 @@
                 <span id="preview-summary" class="hint"></span>
                 <button class="btn" id="restart-preview" type="button" title="保留本次整理记录，返回授权页选择新目录">重新选目录</button>
               </div>
-              <div class="toolbar"><strong>筛选</strong>
-                <span class="count-chip" data-filter="pending" role="button" tabindex="0" title="只看待确认">待确认 <b id="count-pending">0</b></span>
-                <span class="count-chip" data-filter="confirmed" role="button" tabindex="0" title="只看已确认">已确认 <b id="count-confirmed">0</b></span>
-                <span class="count-chip" data-filter="conflict" role="button" tabindex="0" title="只看冲突">冲突 <b id="count-conflict">0</b></span>
-                <span class="count-chip" data-filter="reviewed" role="button" tabindex="0" hidden>已复核 <b id="count-reviewed">0</b></span>
-                <span class="count-chip" data-filter="review" hidden role="button" tabindex="0" title="只看需复核">需复核 <b id="count-review">0</b></span>
-                <span class="spacer"></span>
-                <button id="collapse-preview-groups" class="btn btn-sm" type="button">全部折叠</button>
-                <button id="expand-preview-groups" class="btn btn-sm" type="button">全部展开</button>
-                <button id="refresh-preview" class="btn btn-sm" type="button" title="重新检查同名冲突并更新预览" aria-label="重新检查同名冲突并更新预览"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg></button>
+              <div id="preview-toolbar">
+                <div class="toolbar"><strong>筛选</strong>
+                  <span class="count-chip" data-filter="pending" role="button" tabindex="0" title="只看待确认">待确认 <b id="count-pending">0</b></span>
+                  <span class="count-chip" data-filter="confirmed" role="button" tabindex="0" title="只看已确认">已确认 <b id="count-confirmed">0</b></span>
+                  <span class="count-chip" data-filter="conflict" role="button" tabindex="0" title="只看冲突">冲突 <b id="count-conflict">0</b></span>
+                  <span class="count-chip" data-filter="reviewed" role="button" tabindex="0" hidden>已复核 <b id="count-reviewed">0</b></span>
+                  <span class="count-chip" data-filter="review" hidden role="button" tabindex="0" title="只看需复核">需复核 <b id="count-review">0</b></span>
+                  <span class="spacer"></span>
+                  <button id="collapse-preview-groups" class="btn btn-sm" type="button">全部折叠</button>
+                  <button id="expand-preview-groups" class="btn btn-sm" type="button">全部展开</button>
+                </div>
+                <div class="toolbar"><strong>选择</strong>
+                  <button id="select-all-pending" class="btn btn-sm" type="button" disabled title="全选当前列表待确认项" aria-label="全选当前列表待确认项"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z M7 12l3 3 7-7"/></svg></button>
+                  <button id="clear-preview-selection" class="btn btn-sm" type="button" disabled title="取消当前列表勾选" aria-label="取消当前列表勾选"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z"/></svg></button>
+                  <button id="confirm-selected" class="btn btn-sm btn-primary" type="button" disabled>确认所选</button>
+                  <button id="confirm-across" class="btn btn-sm btn-soft" type="button" hidden>确认所有目录勾选项</button>
+                  <button id="unconfirm-selected" class="btn btn-sm" type="button" disabled>取消确认</button>
+                  <button id="exclude-selected" class="btn btn-sm" type="button" disabled>排除所选</button>
+                  <button id="retarget-selected" class="btn btn-sm btn-soft" type="button" disabled>批量改目录…</button>
+                  <span class="spacer"></span>
+                  <button id="execute-confirmed" class="btn btn-sm btn-primary" type="button" disabled>执行全部已确认项</button>
+                  <button id="execute-sources" class="btn btn-sm" type="button" hidden>跨来源执行</button>
+                  <button id="delete-preview-task" class="btn btn-sm btn-danger" type="button" hidden>删除本次整理</button>
+                </div>
+                <div class="toolbar" id="review-tools"><strong>检查</strong>
+                  <button id="review-names" class="btn btn-sm" hidden></button>
+                  <button id="review-conflicts" class="btn btn-sm" hidden></button>
+                </div>
               </div>
-              <div class="toolbar"><strong>选择</strong>
-                <button id="select-all-pending" class="btn btn-sm" type="button" disabled title="全选当前列表待确认项" aria-label="全选当前列表待确认项"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z M7 12l3 3 7-7"/></svg></button>
-                <button id="clear-preview-selection" class="btn btn-sm" type="button" disabled title="取消当前列表勾选" aria-label="取消当前列表勾选"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z"/></svg></button>
-                <button id="confirm-selected" class="btn btn-sm btn-primary" type="button" disabled>确认所选</button>
-                <button id="confirm-across" class="btn btn-sm btn-soft" type="button" hidden>确认所有目录勾选项</button>
-                <button id="unconfirm-selected" class="btn btn-sm" type="button" disabled>取消确认</button>
-                <button id="exclude-selected" class="btn btn-sm" type="button" disabled>排除所选</button>
-                <button id="retarget-selected" class="btn btn-sm btn-soft" type="button" disabled>批量改目录…</button>
-              </div>
-              <div class="toolbar" id="review-tools"><strong>检查</strong>
-                <button id="review-names" class="btn btn-sm" hidden></button>
-                <button id="review-conflicts" class="btn btn-sm" hidden></button>
-              </div>
-              <div class="toolbar"><strong>整理</strong>
-                <button id="execute-confirmed" class="btn btn-sm btn-primary" type="button" disabled>执行全部已确认项</button>
-                <button id="execute-sources" class="btn btn-sm" type="button" hidden>跨来源执行</button>
-                <span class="spacer"></span>
-                <button id="delete-preview-task" class="btn btn-sm btn-danger" type="button" hidden>删除本次整理</button>
-              </div>
-              <p id="preview-selection-summary" class="hint" role="status"></p>
-              <p class="hint" style="margin: 8px 0 4px">筛选与搜索仅影响当前列表。执行范围以最终确认框为准。</p>
-              <p id="preview-execute-note" class="hint" style="margin: 0 0 8px; color: #b45309; font-weight: 600" role="status" hidden></p>
               <div id="preview-groups"></div>
 
               <dialog id="name-dialog" aria-label="正文改名建议">
