@@ -141,10 +141,6 @@ function setExclusionStatus(text) {
   $('exclusion-status').textContent = text
 }
 
-function setSettingsStatus(text) {
-  $('settings-status').textContent = text
-}
-
 /* ---------------- 导航 ---------------- */
 
 function showPage(name) {
@@ -1923,27 +1919,6 @@ async function saveRules() {
   }
 }
 
-async function loadAppSettings() {
-  try {
-    const settings = await invoke('GET /v1/settings')
-    $('set-incrementalNotify').value = settings.incrementalNotify
-    setSettingsStatus('已读取')
-  } catch (error) {
-    setSettingsStatus(`读取失败：${error.message}`)
-  }
-  await loadModelConfig()
-}
-
-async function saveAppSettings() {
-  try {
-    const saved = await invoke('PATCH /v1/settings', { incrementalNotify: $('set-incrementalNotify').value })
-    await loadAppSettings()
-    setSettingsStatus(`已保存：提示 ${saved.incrementalNotify}`)
-  } catch (error) {
-    setSettingsStatus(`保存失败：${error.message}`)
-  }
-}
-
 /* ---------------- 本机模型 Provider（ADR-004） ---------------- */
 
 function setModelStatus(text) {
@@ -1998,7 +1973,17 @@ async function discoverModel() {
     const summary = reachable
       .map((entry) => `${entry.baseUrl} → ${entry.models.slice(0, 3).join(' / ')}`)
       .join('；')
-    setModelStatus(`已发现本机服务：${summary}（已填入第一个，保存后生效）`)
+    try {
+      await invoke('PATCH /v1/model/config', {
+        mode: 'local',
+        baseUrl: first.baseUrl,
+        model: first.models[0],
+      })
+      await loadModelConfig()
+      setModelStatus(`已发现本机服务：${summary}（已自动保存并使用第一个模型）`)
+    } catch (error) {
+      setModelStatus(`已发现本机服务：${summary}，但自动保存失败：${error.message}`)
+    }
   } catch (error) {
     setModelStatus(`探测失败：${error.message}`)
   }
@@ -2654,8 +2639,6 @@ $('exclusion-rule-type').addEventListener('change', () => {
     ? '输入目录路径后按回车，或选择目录' : currentRuleType() === 'keyword'
       ? '输入关键词后按回车' : '输入后缀后按回车，例如 .tmp'
 })
-$('save-settings').addEventListener('click', saveAppSettings)
-$('reload-settings').addEventListener('click', () => void loadAppSettings())
 $('save-model-config').addEventListener('click', saveModelConfig)
 $('discover-model').addEventListener('click', discoverModel)
 $('set-modelProvider').addEventListener('change', () => {
@@ -2798,4 +2781,4 @@ renderExclusions()
 updateStepbar()
 void checkHealth()
 void loadRules()
-void loadAppSettings()
+void loadModelConfig()

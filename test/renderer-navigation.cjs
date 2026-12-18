@@ -81,6 +81,28 @@ async function exercise() {
   showPage('organize')
   const originalInvoke = window.folio.invoke
   check(!$('pick-exclude-dirs') && !$('set-modelKeyInput') && !$('model-key-state'), '旧入口仍在')
+  check(!$('set-incrementalNotify') && !$('save-settings') && !$('reload-settings') && !$('settings-status'),
+    '设置页已删除的通知控件仍在')
+  const beforeDiscover = window.folio.invoke
+  const modelPatches = []
+  window.folio.invoke = async (action, body) => {
+    if (action === 'POST /v1/model/discover') {
+      return { status: 200, body: { candidates: [{ baseUrl: 'http://127.0.0.1:11434/v1', reachable: true,
+        models: ['qwen2.5:7b'], latencyMs: 10, error: null }], note: '' } }
+    }
+    if (action === 'PATCH /v1/model/config') {
+      modelPatches.push(body)
+      return { status: 200, body: { mode: 'local', baseUrl: body.baseUrl, model: body.model, hasKey: false } }
+    }
+    if (action === 'GET /v1/model/config') {
+      return { status: 200, body: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', hasKey: false } }
+    }
+    return { status: 200, body: {} }
+  }
+  await discoverModel()
+  check(modelPatches.length === 1 && modelPatches[0].mode === 'local' && modelPatches[0].model === 'qwen2.5:7b',
+    '检测到本机模型后未自动保存')
+  window.folio.invoke = beforeDiscover
   $('set-modelProvider').value = 'local'
   await saveModelConfig()
   check($('model-status').textContent === '已保存：本地模型', '保存模型后应只提示当前模式')
@@ -478,6 +500,15 @@ async function exercise() {
   check($('record-items').querySelector('.movement-header.result-columns') &&
     $('record-items').querySelector('.proposal.result-columns .movement') &&
     $('record-items').querySelector('.proposal.result-columns .tag-success'), '记录变更清单未沿用整理列表样式')
+  showPage('settings')
+  $('guide-replay').click()
+  check($('guide').open && $('guide-title').textContent.includes('第 1 站') &&
+    $('guide-text').textContent.includes('检测本机模型'), '新手引导未先引导模型设置')
+  for (let i = 0; i < 5; i++) $('guide-next').click()
+  check($('guide-title').textContent.includes('虚拟整理全流程') &&
+    $('guide-demo').textContent.includes('财务报表.md') && $('guide-demo').querySelectorAll('.guide-flow-step').length === 5,
+    '整理虚拟全流程引导未展示')
+  $('guide-skip').click()
   state.category = null
   state.previewScopeRoots = ['D:/示例']
   state.sourceRoot = null

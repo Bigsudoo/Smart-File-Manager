@@ -440,10 +440,16 @@
       dialog h2 { margin:0; font-size:17px; }
       dialog p,dialog .list-card { overflow-wrap:anywhere; }
       dialog select { margin-top:8px; }
-      #guide { width:min(500px,92vw); margin:auto auto 4vh; box-shadow:0 12px 60px #0002; }
+      #guide { width:min(560px,94vw); max-height:88vh; overflow:auto; margin:auto auto 4vh; box-shadow:0 12px 60px #0002; }
       #guide::backdrop { background:rgba(15,23,42,.19); }
       #guide h2 { margin-top:12px; }
-      #guide p { line-height:1.8; margin-bottom:4px; }
+      #guide p { line-height:1.8; margin-bottom:4px; white-space:pre-line; }
+      .guide-demo { margin-top:12px; padding:12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-2); }
+      .guide-sample { padding:8px 10px; margin-bottom:8px; border-radius:8px; background:var(--surface); border:1px dashed var(--accent); font-size:12px; color:var(--text); }
+      .guide-flow { display:flex; flex-direction:column; gap:6px; }
+      .guide-flow-step { display:grid; grid-template-columns:24px 92px minmax(0,1fr); gap:8px; align-items:start; font-size:12px; line-height:1.6; }
+      .guide-flow-icon { font-size:16px; line-height:1.3; text-align:center; }
+      .guide-flow-step strong { color:var(--text); }
       #guide-skip { margin-right:auto; }
       .guide-target { outline:4px solid #ff6518; outline-offset:5px; box-shadow:0 0 0 10px #ffcc3377; border-radius:8px; }
       #guide-page { position:fixed; pointer-events:none; border-radius:10px; outline:3px solid #2563eb; box-shadow:0 0 0 6px #93c5fd66; }
@@ -920,13 +926,6 @@
                 <label><span>模型名</span>
                   <input id="set-modelName" type="text" placeholder="qwen2.5:7b" />
                 </label>
-                <label><span>增量提示</span>
-                  <select id="set-incrementalNotify">
-                    <option value="toast">托盘气泡（暂不可用）</option>
-                    <option value="queueOnly">静默入队（暂不可用）</option>
-                    <option value="off">关闭</option>
-                  </select>
-                </label>
               </div>
               <div class="row" style="margin-top: 12px">
                 <button id="save-model-config" class="btn btn-primary" type="button">保存模型配置</button>
@@ -934,15 +933,6 @@
                 <button id="test-model" class="btn" type="button">测试连接</button>
                 <button id="preview-model" class="btn" type="button">查看发送预览</button>
                 <span id="model-status" class="hint"></span>
-              </div>
-              <div class="note">
-                本地模型只在这台电脑上分析文件名、相对路径、文件类型和正文片段。
-                PDF 可在本机提取文字层或抽页识别。解析或模型失败时，依据已有信息生成建议，证据不足的文件可在预览中改目标。
-              </div>
-              <div class="row" style="margin-top: 18px">
-                <button id="save-settings" class="btn btn-primary" type="button">保存通知设置</button>
-                <button id="reload-settings" class="btn" type="button">重新读取</button>
-                <span id="settings-status" class="hint"></span>
               </div>
             </div>
 
@@ -1051,6 +1041,7 @@
         </div>
         <h2 id="guide-title"></h2>
         <p id="guide-text"></p>
+        <div id="guide-demo" class="guide-demo" hidden></div>
       </div>
       <footer>
         <button class="btn" id="guide-skip">跳过引导</button>
