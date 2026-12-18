@@ -1240,9 +1240,8 @@ describe('本机模型归纳目录树', () => {
   })
 
   it('用途类别超过一批时，后续批次可以复用本次任务已经生成的主题', async () => {
-    for (let index = 1; index <= 21; index += 1) {
-      await touch(scanRoot, `归档${index}.txt`, '本期活动的原始信息')
-    }
+    const names = Array.from({ length: 21 }, (_, index) => `归档${String.fromCharCode(65 + index)}.txt`)
+    for (const name of names) await touch(scanRoot, name, '本期活动的原始信息')
     const pages: Array<{ size: number; knownTopics: string[] }> = []
     const service = createService(async (categories, knownTopics) => {
       pages.push({ size: categories.length, knownTopics })
@@ -1440,6 +1439,23 @@ describe('本机模型归纳目录树', () => {
     assert.equal((await scanAndWait(service, larger.id)).status, 'completed')
     const largerLesson = service.listProposals(larger.id).items.find(({ fileName }) => fileName === '测量任务书.txt')
     assert.equal(largerLesson?.confidenceEvidence?.suggestedDirectory, join(scanRoot, '教学相关', '实测方案测量任务书'))
+  })
+
+  it('编号相近的模型小类合并为一个用途，避免分类过于分散', async () => {
+    const leaves = ['实验任务1', '实验任务2', '实验任务3']
+    for (const leaf of leaves) await touch(scanRoot, `${leaf}.txt`, '本次工作记录已核对。')
+    const service = createService(async (categories) => categories.map(({ subdir }, index) => ({
+      categoryIndex: index + 1, topic: '教学相关', subdir,
+    })), [], (fileName) => fileName.replace(/\.txt$/, ''))
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const proposals = service.listProposals(task.id).items
+    assert.equal(proposals.length, 3)
+    for (const proposal of proposals) {
+      assert.equal(proposal.targetPath, join(scanRoot, '未归类', proposal.fileName))
+      assert.equal(proposal.confidenceEvidence?.suggestedDirectory, join(scanRoot, '教学相关', '实验任务'))
+      assert.match(proposal.reason, /小类已合并/)
+    }
   })
 
   it('只补试同一批遗漏的用途，保留已通过校验的主题', async () => {

@@ -25,7 +25,7 @@ import { assessBodyConfidence, uniqueBodyPurpose } from './body-confidence.ts'
 import type { ConfirmedLeafCache } from './category-memory.ts'
 import { placeCategory, resolveLocalTopic, type CategoryPlacement, type CategoryPlacementInput } from './category-placement.ts'
 import { deriveCategoryRoots, pickScopeRoot } from './category-roots.ts'
-import { canonicalLeaf, categoryTreeDegradation, chooseCategoryDirectory, guardModelTopic, indexCategoryGroupings, isBroadCategoryLeaf, isConcreteTopic, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
+import { canonicalLeaf, categoryTreeDegradation, chooseCategoryDirectory, guardModelTopic, indexCategoryGroupings, isBroadCategoryLeaf, isConcreteTopic, isUsableCategoryLeaf, needsCategoryReview, OTHER_TOPIC } from './category-topics.ts'
 import { resolveProposalOpenPath } from './open-proposal.ts'
 import { readPreview } from './content.ts'
 import { foldPath, hasTargetReservation, renameExistingConflicts } from './conflict-targets.ts'
@@ -198,6 +198,27 @@ interface ScanJobState {
   failure: string | null
   degradation: string | null
   truncated: boolean
+}
+
+/** 去除小类末尾的序号（阿拉伯/中文数字及可选括号、分隔符），得到同一用途的共同名称。 */
+function numericLeafStem(name: string): string | undefined {
+  const normalized = name.normalize('NFKC').trim()
+  if (!normalized) return
+  const trimmed = normalized.replace(/[\s）)]+$/u, '')
+  const suffix = trimmed.match(/(?:[\s._\-·]*)(?:第\s*)?(?:\d+|[一二三四五六七八九十]+)(?:号)?$/u)
+  if (!suffix) return
+  const stem = trimmed.slice(0, trimmed.length - suffix[0].length).replace(/[\s._\-·（(]+$/u, '').trim()
+  return [...stem].length >= 2 ? stem : undefined
+}
+
+/** 合并后的新小类名：保留共同名称；过短泛词补「资料」，不能与父目录同名。 */
+function mergedNumericLeafName(stem: string, parentName: string): string | undefined {
+  let name = canonicalLeaf(stem)
+  if (!name) return
+  if (isBroadCategoryLeaf(name) || [...name].length < 2) name = `${name}资料`
+  if (isBroadCategoryLeaf(name) || !isUsableCategoryLeaf(name)) return
+  if (foldFilesystemPath(parentName) === foldFilesystemPath(name)) name = `${name}资料`
+  return isBroadCategoryLeaf(name) ? undefined : name
 }
 
 export interface ListProposalsOptions {
@@ -2385,6 +2406,37 @@ export class TaskService {
     control: ScanControl,
   ): Promise<void> {
     for (const [parent, leaves] of leavesByParent) {
+      const compact = async (family: CategoryLeaf[], leaf: string): Promise<void> => {
+        const targetDir = join(parent, leaf)
+        await control.checkpoint()
+        try {
+          await this.assertDestinationDirectory(task, scopes, targetDir)
+        } catch (error) {
+          if (!isDomainError(error)) throw error
+          return
+        }
+        for (const { sourceKeys } of family) {
+          for (const key of sourceKeys) {
+            const placement = placements.get(key)!
+            if (!placement.reusedLeaf && !placement.topicSource) placements.set(key, { ...placement, targetDir, leaf, compacted: true })
+          }
+        }
+      }
+      // 编号变体（如「实验1」「实验2」「实验3」）只是同一用途的序号差异，先合并为一个新小类。
+      const numericFamilies = new Map<string, CategoryLeaf[]>()
+      for (const entry of leaves.values()) {
+        const stem = numericLeafStem(entry.name)
+        if (!stem) continue
+        const family = numericFamilies.get(stem) ?? []
+        family.push(entry)
+        numericFamilies.set(stem, family)
+      }
+      for (const [stem, family] of numericFamilies) {
+        if (family.length < 2) continue
+        const leaf = mergedNumericLeafName(stem, basename(parent))
+        if (!leaf) continue
+        await compact(family, leaf)
+      }
       const families = new Map<string, CategoryLeaf[]>()
       for (const entry of leaves.values()) {
         const prefix = entry.name.match(/^\p{Script=Han}{2}/u)?.[0]
@@ -2402,20 +2454,7 @@ export class TaskService {
         if (isBroadCategoryLeaf(name)) continue
         const parentName = basename(parent)
         const leaf = foldFilesystemPath(parentName) === foldFilesystemPath(name) ? `${prefix}资料` : name
-        const targetDir = join(parent, leaf)
-        await control.checkpoint()
-        try {
-          await this.assertDestinationDirectory(task, scopes, targetDir)
-        } catch (error) {
-          if (!isDomainError(error)) throw error
-          continue
-        }
-        for (const { sourceKeys } of family) {
-          for (const key of sourceKeys) {
-            const placement = placements.get(key)!
-            if (!placement.reusedLeaf && !placement.topicSource) placements.set(key, { ...placement, targetDir, leaf, compacted: true })
-          }
-        }
+        await compact(family, leaf)
       }
     }
   }

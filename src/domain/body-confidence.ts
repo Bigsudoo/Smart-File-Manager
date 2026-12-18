@@ -89,7 +89,7 @@ const specificPatterns: Record<string, Pattern> = {
   票据: ['票据字段', /发票号码|开票日期|价税合计|纳税人识别号/u],
 }
 
-const experimentTemplate = /(?:请填写|此处填写|待填写|填写示例|\[\s*待填\s*\]|实验结果[：: \t]*[_＿]{2,}|实验结果[：:][ \t]*(?=\r?\n|$)|代入数据.{0,10}计算结果|数据处理与计算部分)/u
+const experimentTemplate = /(?:请填写|此处填写|待填写|填写示例|\[\s*待填\s*\]|实验结果[：: \t]*[_＿]{2,}|实验结果[：:][ \t]*(?=$|\r?\n[ \t]*(?:\r?\n|$))|代入数据.{0,10}计算结果|数据处理与计算部分)/u
 
 function matchExcerpt(snapshot: string, [label, expression, kindEvidence = false]: Pattern): ConfidenceExcerpt | undefined {
   for (const match of snapshot.matchAll(new RegExp(expression.source, expression.flags + 'g'))) {
