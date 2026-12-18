@@ -530,7 +530,23 @@ async function exercise() {
   $('vt-step-next-preview').click()
   check(document.querySelector('.vt-focus')?.id === 'vt-conflicts', '预览引导未指向同名检查')
   $('vt-step-next-preview').click()
-  check(document.querySelector('.vt-focus')?.id === 'vt-execute', '预览引导未指向执行按钮')
+  check($('vt-collision-row') && $('vt-pointer') &&
+    $('virtual-tour').textContent.includes('保留并留在原地') &&
+    $('virtual-tour').textContent.includes('保留两份并改名') &&
+    $('virtual-tour').textContent.includes('自定义重命名'), '虚拟引导未展示同名处理页面')
+  $('vt-step-next-collisions').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-collision-apply' &&
+    $('virtual-tour').textContent.includes('批量选择策略'), '同名处理引导未指向应用按钮')
+  $('vt-collision-compare').click()
+  check($('virtual-tour').textContent.includes('同名文件对比') &&
+    $('virtual-tour').textContent.includes('目标目录已有文件') &&
+    $('virtual-tour').textContent.includes('本次将要移动的文件'), '同名处理页面缺少对比预览')
+  $('vt-compare-keep-both').click()
+  check(!$('vt-collision-strategy') || $('vt-collision-strategy').value === 'keepBoth', '对比预览选择策略未同步')
+  $('vt-step-next-collisions').click()
+  check(document.querySelector('.vt-focus')?.id === 'vt-execute' &&
+    $('virtual-tour').textContent.includes('同名冲突已处理') &&
+    $('virtual-tour').textContent.includes('通知公告_2.docx'), '同名处理应用后未返回整理预览')
   $('vt-execute').click()
   check($('vt-confirm-exec') && $('virtual-tour').textContent.includes('确认执行移动'),
     '虚拟执行未打开确认弹窗')

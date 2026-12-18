@@ -41,6 +41,12 @@ function setupGuide() {
     { target: '#vt-rule-exclusions', icon: '🚫', title: '规则 · 长期排除名单',
       text: '👈 点「选择目录…」选中的目录会立即加入并自动保存，不需要再点保存；关键词或后缀输入后按回车也会自动保存。被排除的内容在扫描时会跳过。', nextPage: 'organize' },
   ]
+  const COLLISION_STEPS = [
+    { target: '#vt-collision-row', icon: '🔍', title: '同名处理 · 查看冲突与两种策略',
+      text: '👈 目标目录已有同名文件时，冲突会列在这里。\n先点「对比预览」左右比较两份内容；「改目标目录」可以换个目标。处理方式可选「保留并留在原地」（当前文件不动）或「保留两份并改名」（自动编号）；需要自己起名就点「自定义重命名」。' },
+    { target: '#vt-collision-apply', icon: '🛠', title: '同名处理 · 批量策略与应用',
+      text: '👈 上方可以「全选」、用「批量选择策略」统一设置；确认后点「应用勾选项」。\n应用完成会回到整理预览，文件一份都不会丢；随时可点「返回整理预览」。', action: 'apply-collision' },
+  ]
 
   function sampleRows() {
     return [
@@ -79,7 +85,8 @@ function setupGuide() {
       rulesNotice: '',
       recordsNotice: '',
       result: { items: [], reverted: false },
-      guideStep: { settings: 0, rules: 0, preview: 0 },
+      guideStep: { settings: 0, rules: 0, preview: 0, collisions: 0 },
+      collisionStrategy: 'keepBoth',
     }
   }
 
@@ -124,6 +131,7 @@ function setupGuide() {
   }
 
   function progressLabel() {
+    if (page === 'collisions') return '同名处理'
     if (page === 'organize') {
       if (v.stage === 'auth') return v.picked ? '第 1 步 · 已选目录' : '第 1 步 · 选择目录'
       if (v.stage === 'scanning') return '第 2 步 · 扫描分析'
@@ -157,13 +165,14 @@ function setupGuide() {
 
   function stepKey() {
     if (page === 'organize') return v.stage === 'preview' ? 'preview' : null
-    if (page === 'settings' || page === 'rules') return page
+    if (page === 'settings' || page === 'rules' || page === 'collisions') return page
     return null
   }
 
   function currentSteps() {
     const key = stepKey()
-    return key === 'preview' ? PREVIEW_STEPS : key === 'settings' ? SETTINGS_STEPS : key === 'rules' ? RULES_STEPS : []
+    return key === 'preview' ? PREVIEW_STEPS : key === 'settings' ? SETTINGS_STEPS
+      : key === 'rules' ? RULES_STEPS : key === 'collisions' ? COLLISION_STEPS : []
   }
 
   function positionPointer() {
@@ -211,7 +220,7 @@ function setupGuide() {
     if (!target) return
     target.classList.add('vt-pulse', 'vt-focus')
     const rect = target.getBoundingClientRect()
-    if (rect.top < 74 || rect.bottom > window.innerHeight - 190) {
+    if (rect.top < 74 || rect.bottom > window.innerHeight - 250) {
       target.scrollIntoView({ block: 'center' })
     }
     const pointer = el('div', 'vt-pointer')
@@ -223,7 +232,8 @@ function setupGuide() {
   }
 
   function renderStepCoach(main, key) {
-    const steps = key === 'preview' ? PREVIEW_STEPS : key === 'settings' ? SETTINGS_STEPS : RULES_STEPS
+    const steps = key === 'preview' ? PREVIEW_STEPS : key === 'settings' ? SETTINGS_STEPS
+      : key === 'collisions' ? COLLISION_STEPS : RULES_STEPS
     const idx = Math.min(v.guideStep[key] ?? 0, steps.length - 1)
     v.guideStep[key] = idx
     const step = steps[idx]
@@ -240,6 +250,9 @@ function setupGuide() {
         })
       }
       actions.push({ label: '确认所选 →', primary: true, onclick: doConfirm, id: 'vt-step-next-preview' })
+    } else if (key === 'preview' && idx === 3) {
+      actions.push({ label: '打开同名处理页面 →', primary: true, onclick: openCollisions, id: 'vt-step-next-preview' })
+      actions.push({ label: '跳过，直接执行 →', onclick: () => { v.guideStep.preview = 4; render() }, id: 'vt-step-skip-collisions' })
     } else if (idx < steps.length - 1) {
       actions.push({ label: '下一步 →', primary: true, onclick: () => { v.guideStep[key] += 1; render() }, id: 'vt-step-next-' + key })
     } else if (step.nextPage) {
@@ -249,6 +262,8 @@ function setupGuide() {
       })
     } else if (step.action === 'execute') {
       actions.push({ label: '打开确认执行', primary: true, onclick: () => openExecuteModal(), id: 'vt-step-next-' + key })
+    } else if (step.action === 'apply-collision') {
+      actions.push({ label: '应用勾选项并返回 →', primary: true, onclick: applyCollision, id: 'vt-step-next-' + key })
     }
     main.append(coach(step.icon, `${step.title}（${idx + 1}/${steps.length}）`, step.text, actions))
   }
@@ -264,7 +279,8 @@ function setupGuide() {
     brand.append(logo, brandText)
     const nav = el('nav', 'vt-nav')
     for (const [id, icon, label] of [['organize', '📁', '整理'], ['settings', '🧠', '设置'], ['rules', '📝', '规则'], ['records', '📋', '记录'], ['search', '🔍', '查找']]) {
-      const tab = button(icon + ' ' + label, page === id ? 'is-active' : visited.has(id) ? 'vt-visited' : '', () => {
+      const active = page === id || (page === 'collisions' && id === 'organize')
+      const tab = button(icon + ' ' + label, active ? 'is-active' : visited.has(id) ? 'vt-visited' : '', () => {
         visited.add(page)
         page = id
         render()
@@ -272,7 +288,7 @@ function setupGuide() {
       nav.append(tab)
     }
     const progress = el('div', 'vt-progress', '虚拟整理 · ' + progressLabel())
-    const exit = button('退出引导', 'btn btn-sm', finish, 'vt-exit')
+    const exit = button('退出引导', 'btn btn-sm vt-exit', finish, 'vt-exit')
     header.append(brand, nav, progress, exit)
     return header
   }
@@ -569,11 +585,7 @@ function setupGuide() {
     card.append(selectRow)
     const checkRow = el('div', 'vt-toolbar')
     checkRow.append(el('strong', undefined, '检查'),
-      button(`同名检查 · 目标冲突 ${conflicts} 项`, 'btn btn-sm btn-danger', () => {
-        v.filter = conflicts ? 'conflict' : 'all'
-        v.notice = '同名冲突可以在「对比预览」里对比两份文件，再选择保留两份并改名或保留并留在原地。'
-        render()
-      }, 'vt-conflicts'))
+      button(`同名检查 · 目标冲突 ${conflicts} 项`, 'btn btn-sm btn-danger', openCollisions, 'vt-conflicts'))
     card.append(checkRow)
     const runRow = el('div', 'vt-toolbar')
     runRow.append(el('strong', undefined, '整理'))
@@ -758,6 +770,128 @@ function setupGuide() {
     ]))
   }
 
+  function openCollisions() {
+    page = 'collisions'
+    v.guideStep.collisions = 0
+    v.modal = null
+    v.drawer = null
+    v.notice = ''
+    render()
+  }
+
+  function applyCollision() {
+    const conflict = v.rows.find((row) => row.status === 'conflict')
+    if (!conflict) {
+      page = 'organize'
+      v.guideStep.preview = 4
+      v.notice = '没有待处理的目标冲突，可以继续执行已确认文件。'
+      render()
+      return
+    }
+    if (v.collisionStrategy === 'keepBoth') {
+      conflict.name = conflict.name.replace(/(\.[^.]+)$/, '_2$1')
+      conflict.status = 'pending'
+      conflict.reason = '同名冲突已处理：保留两份并自动改名。'
+      v.notice = `同名冲突已处理：保留两份并自动改名为「${conflict.name}」。`
+    } else {
+      conflict.status = 'excluded'
+      conflict.reason = '同名冲突已处理：当前文件保留在原地，不参与移动。'
+      v.notice = '同名冲突已处理：当前文件保留在原地，不参与移动。'
+    }
+    page = 'organize'
+    v.stage = 'preview'
+    v.filter = 'all'
+    v.category = 'all'
+    v.guideStep.preview = 4
+    v.modal = null
+    v.drawer = null
+    render()
+  }
+
+  function renderCollisionsPage(main) {
+    const conflicts = v.rows.filter((row) => row.status === 'conflict')
+    const card = el('div', 'vt-card')
+    const head = el('div', 'vt-card-head')
+    const tabs = el('div', 'row')
+    tabs.append(
+      button(`目标冲突（${conflicts.length} 项）`, 'btn btn-sm btn-primary', () => {}, 'vt-collision-tab'),
+      button('其他同名 · 可选核对（0 组）', 'btn btn-sm', () => setNotice('虚拟演示：这里只展示目标冲突，其他同名分组在实际应用里默认折叠，可按需核对。'), 'vt-related-tab'),
+    )
+    head.append(tabs, el('span', 'vt-chip', v.pickedPath))
+    card.append(head)
+    const conflict = conflicts[0]
+    const toolbar = el('div', 'vt-toolbar')
+    const policySelect = document.createElement('select')
+    policySelect.id = 'vt-collision-policy'
+    policySelect.append(new Option('批量选择策略', ''), new Option('保留两份并改名', 'keepBoth'), new Option('保留并留在原地', 'skipFile'))
+    policySelect.value = ''
+    policySelect.onchange = () => {
+      if (!policySelect.value) return
+      v.collisionStrategy = policySelect.value
+      v.notice = '已为勾选项批量选择处理策略，确认后点「应用勾选项」。'
+      render()
+    }
+    const allLabel = el('label', 'vt-check')
+    const allCheck = document.createElement('input')
+    allCheck.type = 'checkbox'
+    allCheck.checked = true
+    allCheck.id = 'vt-collision-all'
+    allLabel.append(allCheck, '全选')
+    toolbar.append(
+      button('← 返回整理预览', 'btn btn-sm', () => { page = 'organize'; v.notice = ''; render() }, 'vt-collision-back'),
+      allLabel,
+      el('span', 'hint', '已选 1 项'),
+      button('改目标目录', 'btn btn-sm', () => {
+        if (!conflict) return setNotice('当前没有待处理的目标冲突。')
+        v.modal = { kind: 'retarget', ids: [conflict.id], selected: conflict.toDir, batch: false }
+        render()
+      }, 'vt-collision-move'),
+      policySelect,
+      button('应用勾选项', 'btn btn-sm btn-primary', applyCollision, 'vt-collision-apply'),
+      el('span', 'hint', '同名处理完成前不会移动任何文件'),
+    )
+    card.append(toolbar)
+    const header = el('div', 'vt-collision-row')
+    header.style.color = 'var(--muted)'
+    header.style.fontWeight = '600'
+    header.append(el('span'), el('span', undefined, '文件与同名路径'), el('span', undefined, '处理方式'))
+    card.append(header)
+    if (!conflict) {
+      card.append(el('div', 'vt-empty', '当前没有待处理的目标冲突。可以返回整理预览继续核对文件。'))
+    } else {
+      const row = el('div', 'vt-collision-row')
+      row.id = 'vt-collision-row'
+      const check = document.createElement('input')
+      check.type = 'checkbox'
+      check.checked = true
+      check.setAttribute('aria-label', '选择 ' + conflict.name)
+      const move = el('div')
+      move.append(el('div', 'vt-move-name', conflict.name))
+      const route = el('div', 'vt-move-route')
+      route.append(el('span', undefined, conflict.fromDir), el('span', undefined, '→'),
+        el('span', 'vt-move-to', conflict.toDir + ' / ' + conflict.name))
+      move.append(route)
+      const controls = el('div', 'vt-collision-controls')
+      const strategy = document.createElement('select')
+      strategy.id = 'vt-collision-strategy'
+      strategy.append(new Option('保留并留在原地', 'skipFile'), new Option('保留两份并改名', 'keepBoth'))
+      strategy.value = v.collisionStrategy
+      strategy.onchange = () => { v.collisionStrategy = strategy.value; render() }
+      const hint = el('span', 'hint', v.collisionStrategy === 'keepBoth' ? '默认保留一份原名，其余自动编号' : '当前文件保留在原来的文件夹，不参与移动')
+      controls.append(
+        button('对比预览', 'btn btn-sm btn-primary', () => { v.modal = { kind: 'compare' }; v.notice = ''; render() }, 'vt-collision-compare'),
+        strategy,
+        button('自定义重命名', 'btn btn-sm', () => setNotice('虚拟演示：真实使用时可以在这里为冲突文件输入自定义名字。'), 'vt-collision-rename'),
+        hint,
+      )
+      row.append(check, move, controls)
+      card.append(row)
+    }
+    if (v.notice) card.append(el('div', 'vt-message', v.notice))
+    main.append(card)
+    renderStepCoach(main, 'collisions')
+  }
+
   function renderModal() {
     const modal = v.modal
     if (!modal) return null
@@ -818,6 +952,37 @@ function setupGuide() {
       actions.append(
         button('取消', 'btn', () => { v.modal = null; render() }),
         button('确认执行', 'btn btn-primary', doExecute, 'vt-confirm-exec'),
+      )
+      box.append(actions)
+    } else if (modal.kind === 'compare') {
+      box.style.width = 'min(780px,94vw)'
+      box.append(el('h3', undefined, '同名文件对比'))
+      box.append(el('p', 'hint', '左右并排查看两份文件，确认是同一份文件还是不同版本，再决定怎么处理。'))
+      const grid = el('div', 'vt-compare-grid')
+      const left = el('div', 'vt-compare-card')
+      left.append(el('h4', undefined, '📁 目标目录已有文件'), el('strong', undefined, '规章制度 › 通知公告 / 通知公告.docx'),
+        el('span', 'hint', '12 KB · 修改时间 2026-11-02'), el('div', 'vt-compare-text', '关于期末考试安排的通知\n\n各教学单位：\n现将本学期期末考试安排通知如下……'))
+      const right = el('div', 'vt-compare-card')
+      right.append(el('h4', undefined, '📄 本次将要移动的文件'), el('strong', undefined, '旧资料 / 通知公告.docx'),
+        el('span', 'hint', '9 KB · 修改时间 2026-12-08'), el('div', 'vt-compare-text', '关于期末考试安排的通知（修订）\n\n各教学单位：\n结合最新安排，现补充修订如下……'))
+      grid.append(left, right)
+      box.append(grid)
+      box.append(el('p', 'hint', '「保留两份并改名」会自动给其中一份加编号；「保留并留在原地」让当前文件不动。无论选哪种都不会静默覆盖。'))
+      const actions = el('div', 'vt-modal-actions')
+      actions.append(
+        button('返回处理', 'btn', () => { v.modal = null; render() }, 'vt-compare-back'),
+        button('保留并留在原地', 'btn', () => {
+          v.collisionStrategy = 'skipFile'
+          v.modal = null
+          v.notice = '已选择：保留并留在原地。确认后点「应用勾选项」。'
+          render()
+        }, 'vt-compare-skip'),
+        button('保留两份并改名', 'btn btn-primary', () => {
+          v.collisionStrategy = 'keepBoth'
+          v.modal = null
+          v.notice = '已选择：保留两份并改名（自动编号）。确认后点「应用勾选项」。'
+          render()
+        }, 'vt-compare-keep-both'),
       )
       box.append(actions)
     }
@@ -997,6 +1162,7 @@ function setupGuide() {
       else renderResult(main)
     } else if (page === 'settings') renderSettings(main)
     else if (page === 'rules') renderRules(main)
+    else if (page === 'collisions') renderCollisionsPage(main)
     else if (page === 'records') renderRecords(main)
     else renderSearch(main)
     host.append(main)
