@@ -231,7 +231,16 @@ function setupGuide() {
     if (idx > 0) {
       actions.push({ label: '← 上一步', onclick: () => { v.guideStep[key] -= 1; render() }, id: 'vt-step-back-' + key })
     }
-    if (idx < steps.length - 1) {
+    if (key === 'preview' && idx === 1) {
+      const pendingSelected = v.rows.some((row) => v.selected.has(row.id) && row.status === 'pending')
+      if (!pendingSelected) {
+        actions.push({
+          label: '帮我勾选示例文件', onclick: () => { v.selected = new Set(['f1', 'f2']); v.filter = 'all'; render() },
+          id: 'vt-step-select-example',
+        })
+      }
+      actions.push({ label: '确认所选 →', primary: true, onclick: doConfirm, id: 'vt-step-next-preview' })
+    } else if (idx < steps.length - 1) {
       actions.push({ label: '下一步 →', primary: true, onclick: () => { v.guideStep[key] += 1; render() }, id: 'vt-step-next-' + key })
     } else if (step.nextPage) {
       actions.push({
@@ -347,7 +356,7 @@ function setupGuide() {
         render()
       }, 'vt-pick-dir'), el('span', 'hint', '可选择多个目录，扫描和预览不会改动原文件。'))
       card.append(row)
-      card.append(el('p', 'hint', '已取消选择'))
+      card.append(el('p', 'hint', '尚未选择目录'))
       const opts = button('▸ 高级选项', 'btn btn-sm', () => { v.advanced = !v.advanced; render() }, 'vt-advanced')
       card.append(el('div', 'row', undefined))
       card.lastChild.append(opts)
@@ -468,7 +477,7 @@ function setupGuide() {
     }, 'vt-scan-cancel'))
     card.append(row)
     main.append(card)
-    main.append(coach('🔍', '第 2 步 · 等待扫描完成', '进度条会显示枚举、解析与分类进度。可以点「暂停」。继续。或「取消扫描」。\n扫描只生成分类建议，不会移动或修改任何文件。', [
+    main.append(coach('🔍', '第 2 步 · 等待扫描完成', '进度条会显示枚举、解析与分类进度。可以点「暂停」「继续」或「取消扫描」。\n扫描只生成分类建议，不会移动或修改任何文件。', [
       { label: '跳过等待，直接看预览', onclick: skipScan, id: 'vt-skip-scan' },
     ]))
     updateScanDom()
@@ -886,13 +895,36 @@ function setupGuide() {
     card.append(ex)
     const addRow = el('div', 'row')
     addRow.id = 'vt-rule-exclusions'
-    addRow.append(button('选择目录…', 'btn btn-sm', () => {
-      v.rulesNotice = '选择目录后会立刻加入长期排除名单并自动保存，不需要再点保存。'
-      if (v.guideStep.rules === 2) v.guideStep.rules = 2
+    const keywordInput = document.createElement('input')
+    keywordInput.placeholder = '关键词，例如：草稿'
+    keywordInput.style.flex = '1'
+    keywordInput.style.minWidth = '130px'
+    const suffixInput = document.createElement('input')
+    suffixInput.placeholder = '后缀，例如：.tmp'
+    suffixInput.style.flex = '1'
+    suffixInput.style.minWidth = '120px'
+    const addKeyword = () => {
+      v.rulesNotice = '关键词「' + (keywordInput.value.trim() || '草稿') + '」已自动保存。'
       render()
-    }),
-      el('span', 'hint', '选择目录即添加；关键词/后缀按回车即保存'))
+    }
+    const addSuffix = () => {
+      v.rulesNotice = '后缀「' + (suffixInput.value.trim() || '.tmp') + '」已自动保存。'
+      render()
+    }
+    keywordInput.onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); addKeyword() } }
+    suffixInput.onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); addSuffix() } }
+    addRow.append(
+      button('选择目录…', 'btn btn-sm', () => {
+        v.rulesNotice = '选择目录后会立刻加入长期排除名单并自动保存，不需要再点保存。'
+        render()
+      }),
+      keywordInput,
+      button('添加关键词', 'btn btn-sm', addKeyword),
+      suffixInput,
+      button('添加后缀', 'btn btn-sm', addSuffix),
+    )
     card.append(addRow)
+    card.append(el('p', 'hint', '选择目录即添加；关键词/后缀输入后按回车或点按钮即自动保存'))
     if (v.rulesNotice) card.append(el('div', 'vt-message', v.rulesNotice))
     main.append(card)
     renderStepCoach(main, 'rules')

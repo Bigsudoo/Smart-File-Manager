@@ -521,11 +521,12 @@ async function exercise() {
     $('virtual-tour').textContent.includes('缩小列表范围'), '预览引导第一步缺少箭头提示')
   $('vt-step-next-preview').click()
   check(document.querySelector('.vt-focus')?.id === 'vt-confirm' &&
-    $('virtual-tour').textContent.includes('勾选并确认所选'), '预览引导未分步指向确认所选')
-  $('vt-confirm').click()
+    $('virtual-tour').textContent.includes('勾选并确认所选') &&
+    $('vt-step-next-preview').textContent.includes('确认所选'), '预览引导未分步指向确认所选')
+  $('vt-step-next-preview').click()
   check(!$('vt-execute').disabled, '虚拟确认所选后执行按钮仍禁用')
-  check(document.querySelector('.vt-focus')?.id === 'vt-retarget-selected',
-    '确认所选后引导未进入调整或排除步骤')
+  check(document.querySelector('.vt-focus')?.id === 'vt-retarget-selected' &&
+    $('virtual-tour').textContent.includes('已确认 2 份文件'), '跟随引导确认所选后未进入下一分步')
   $('vt-step-next-preview').click()
   check(document.querySelector('.vt-focus')?.id === 'vt-conflicts', '预览引导未指向同名检查')
   $('vt-step-next-preview').click()
