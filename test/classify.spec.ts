@@ -114,6 +114,9 @@ describe('歧义判定：analyzeRuleMatches', () => {
     assert.equal(headingOnly.tier, 'low')
     assert.equal(uniqueBodyPurpose('大学物理实验教学指导书 实验目的：熟悉仪器。实验仪器：秒表。'), undefined)
     assert.equal(uniqueBodyPurpose('实验步骤：使用量具记录四组读数。实验结果：测得 3.2 kg。'), '实验报告')
+    assert.equal(uniqueBodyPurpose(
+      '本次用单摆估算当地的重力加速度。将细线长度设为八十厘米，摆角保持在五度以内，连续测量十个周期，再重复三次取均值。三次用时分别为十七点九秒、十八点零秒、十七点八秒，代入关系式得到九点八六米每二次方秒。结果与常用参考值接近，主要偏差来自计时起止的反应延迟。',
+    ), '实验报告')
   })
 
   it('D-01：模型真实相关引文给中档，编造或冲突引文不得升档', () => {
