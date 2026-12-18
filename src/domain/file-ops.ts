@@ -12,11 +12,12 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createReadStream } from 'node:fs'
-import { copyFile, mkdir, open, rename, stat, unlink } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, open, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises'
 import { scanTiming } from './scan-timing.ts'
-import { dirname } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { DomainError } from './errors.ts'
+import { foldPath, isWithin } from './paths.ts'
 
 export interface FileStat {
   size: number
@@ -36,6 +37,11 @@ export interface FileOps {
   unlink(path: string): Promise<void>
   /** 确保目录存在（幂等）；用于把文件移入尚不存在的目标目录。 */
   ensureDir(dir: string): Promise<void>
+  /**
+   * 从 dir 开始向上清理空目录，直到授权根边界（不删除授权根）。
+   * 仅当目录树内没有任何文件或符号链接时删除；只含空子目录也视为空，并一并清理。
+   */
+  pruneEmptyDirs(dir: string, stopRoots: readonly string[]): Promise<void>
   /** 刷新文件内容到磁盘；degraded 实现为空操作。 */
   flushFile(path: string): Promise<void>
   /** 刷新目录项；degraded 实现为空操作。 */
@@ -180,6 +186,48 @@ export class NodeFileOps implements FileOps {
     }
   }
 
+  async pruneEmptyDirs(startDir: string, stopRoots: readonly string[]): Promise<void> {
+    if (stopRoots.length === 0) return
+    let dir = resolve(startDir)
+    const boundary = [...stopRoots]
+      .sort((a, b) => foldPath(b).length - foldPath(a).length)
+      .find((root) => isWithin(dir, root))
+    if (!boundary) return
+    let realBoundary: string
+    try {
+      realBoundary = await realpath(boundary)
+    } catch {
+      return
+    }
+    while (isWithin(dir, boundary) && foldPath(dir) !== foldPath(boundary)) {
+      let info
+      try {
+        info = await lstat(dir)
+      } catch {
+        return
+      }
+      if (!info.isDirectory() || info.isSymbolicLink()) return
+      let realDir: string
+      try {
+        realDir = await realpath(dir)
+      } catch {
+        return
+      }
+      if (!isWithin(realDir, realBoundary) || foldPath(realDir) === foldPath(realBoundary)) return
+      const dirs: string[] = []
+      if (!(await collectEmptyDirs(dir, realBoundary, dirs))) return
+      try {
+        for (const candidate of dirs) {
+          await rmdir(candidate)
+          await this.flushDirectory(dirname(candidate))
+        }
+      } catch {
+        return
+      }
+      dir = dirname(dir)
+    }
+  }
+
   async flushFile(path: string): Promise<void> {
     try {
       const handle = await open(path, 'r+')
@@ -241,6 +289,36 @@ export function mapFsError(error: unknown, from: string, to: string): DomainErro
         cause: code ?? String(error),
       })
   }
+}
+
+/** 递归检查目录树：仅当不含任何文件、符号链接或重解析点时返回 true，并按子目录优先收集待删空目录。 */
+async function collectEmptyDirs(dir: string, realBoundary: string, dirs: string[]): Promise<boolean> {
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return false
+  }
+  for (const entry of entries) {
+    const child = join(dir, entry.name)
+    let info
+    try {
+      info = await lstat(child)
+    } catch {
+      return false
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) return false
+    let realChild: string
+    try {
+      realChild = await realpath(child)
+    } catch {
+      return false
+    }
+    if (!isWithin(realChild, realBoundary)) return false
+    if (!(await collectEmptyDirs(child, realBoundary, dirs))) return false
+  }
+  dirs.push(dir)
+  return true
 }
 
 /** 临时文件命名是否合法（恢复期只允许处理这种文件，ADR-002 RC-S1）。 */

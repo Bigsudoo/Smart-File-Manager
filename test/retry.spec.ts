@@ -36,6 +36,9 @@ class FlakyFileOps implements FileOps {
   ensureDir(dir: string): Promise<void> {
     return this.inner.ensureDir(dir)
   }
+  pruneEmptyDirs(dir: string, stopRoots: readonly string[]): Promise<void> {
+    return this.inner.pruneEmptyDirs(dir, stopRoots)
+  }
   flushFile(path: string): Promise<void> {
     return this.inner.flushFile(path)
   }

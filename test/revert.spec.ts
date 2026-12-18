@@ -9,7 +9,8 @@
 
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { unlink } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, rmdir, symlink, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { openDatabase, type Database } from '../src/domain/db.ts'
 import { DomainError } from '../src/domain/errors.ts'
@@ -125,6 +126,78 @@ describe('撤销成功路径', () => {
       .prepare('SELECT result FROM revert_runs WHERE id = ?')
       .get(report.revertId) as { result: string }
     assert.equal(run.result, 'completed')
+  })
+})
+
+describe('分类目录随撤销清理', () => {
+  it('撤销后删除空分类目录，并逐级清理空父目录（空子目录视为空）', async () => {
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    await scanAndWait(service, task.id)
+    const items = service.listProposals(task.id).items
+    const targetDir = join(scanRoot, '教学相关', '作业')
+    service.patchProposals(task.id, [{ op: 'setTarget', targetPath: targetDir, proposalIds: items.map((item) => item.id) }])
+    service.patchProposals(task.id, [{ op: 'confirm', proposalIds: items.map((item) => item.id) }])
+    const report = await service.execute(task.id)
+    assert.equal(report.status, 'completed')
+    assert.ok(existsSync(targetDir))
+    await mkdir(join(targetDir, '空文件夹', '更深'), { recursive: true })
+
+    const revert = await service.revert(task.id, { executionId: report.executionId })
+    assert.equal(revert.result, 'completed')
+    assert.equal(existsSync(join(scanRoot, '教学相关')), false)
+    assert.ok(existsSync(scanRoot), '授权根目录必须保留')
+    assert.ok(existsSync(join(scanRoot, '实验一-实验报告.pdf')) && existsSync(join(scanRoot, '实验二-实验报告.pdf')))
+  })
+
+  it('目录内仍有其他批次文件时保留，撤销最后一批后才删除', async () => {
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    await scanAndWait(service, task.id)
+    const items = service.listProposals(task.id).items
+    const targetDir = join(scanRoot, '未归类')
+    service.patchProposals(task.id, [{ op: 'confirm', proposalIds: items.map((item) => item.id) }])
+    const first = await service.execute(task.id, { limit: 1 })
+    const second = await service.execute(task.id, { limit: 1 })
+    assert.ok(existsSync(targetDir))
+
+    const firstRevert = await service.revert(task.id, { executionId: first.executionId })
+    assert.equal(firstRevert.result, 'completed')
+    assert.ok(existsSync(targetDir), '其他批次仍有文件时不能删除分类目录')
+
+    const secondRevert = await service.revert(task.id, { executionId: second.executionId })
+    assert.equal(secondRevert.result, 'completed')
+    assert.equal(existsSync(targetDir), false)
+  })
+
+  it('目录中存在非本次整理的文件时保留目录和文件', async () => {
+    const { taskId, executionId } = await executeAll()
+    const extra = await touch(scanRoot, '未归类/其他资料.txt', 'keep')
+    const report = await service.revert(taskId, { executionId })
+    assert.equal(report.result, 'completed')
+    assert.ok(existsSync(join(scanRoot, '未归类')))
+    assert.equal(await readFile(extra, 'utf8'), 'keep')
+  })
+
+  it('授权根目录即使为空也不会被清理', async () => {
+    const empty = join(scanRoot, '空分类')
+    await mkdir(join(empty, '子目录'), { recursive: true })
+    await new NodeFileOps().pruneEmptyDirs(empty, [scanRoot])
+    assert.equal(existsSync(empty), false)
+    assert.ok(existsSync(scanRoot))
+  })
+
+  it('目录内存在符号链接或目录联接时保守保留', async () => {
+    const category = join(scanRoot, '含链接分类')
+    const outside = join(workDir, '链接目标')
+    await mkdir(category, { recursive: true })
+    await mkdir(outside, { recursive: true })
+    await symlink(outside, join(category, '链接'), process.platform === 'win32' ? 'junction' : 'dir')
+    try {
+      await new NodeFileOps().pruneEmptyDirs(category, [scanRoot])
+      assert.ok(existsSync(category))
+      assert.ok(existsSync(outside))
+    } finally {
+      await rmdir(join(category, '链接'))
+    }
   })
 })
 

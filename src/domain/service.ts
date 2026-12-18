@@ -1622,10 +1622,21 @@ export class TaskService {
     )
     this.activeReverts.add(taskId)
     try {
+      const revertedDirs = new Set<string>()
       for (const row of pending) {
         const item = await revertExecutionItem(this.db, this.ops, transaction, row, taskId, revertId, mode)
         insertItem.run(randomUUID(), revertId, item.executionItemId, item.result, item.reason, item.code)
         items.push(item)
+        if (item.result === 'reverted') revertedDirs.add(dirname(row.to_path))
+      }
+      for (const row of rows) if (row.already_reverted) revertedDirs.add(dirname(row.to_path))
+      const scopes = task.rangeRoots.map((scope) => scope.path)
+      for (const dir of revertedDirs) {
+        try {
+          await this.ops.pruneEmptyDirs(dir, scopes)
+        } catch (error) {
+          console.warn(`[revert] 清理空分类目录失败：${error instanceof Error ? error.message : String(error)}`)
+        }
       }
       const revertedCount = items.filter((item) => item.result === 'reverted').length
       const result = revertedCount === items.length ? 'completed' : revertedCount > 0 ? 'partially_completed' : 'failed'

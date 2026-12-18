@@ -416,6 +416,25 @@ async function exercise() {
   check(dirsList.hidden && $('retarget-path').value === lastDir.textContent, '目录选择未写入路径')
   $('retarget-form').requestSubmit()
   check((await picking).targetPath === lastDir.textContent, '改目标未使用选中目录')
+  const confirmDirs = Array.from({ length: 8 }, (_, i) => 'D:/甲/分类' + i)
+  state.proposals = confirmDirs.map((_, i) => ({ ...make(roots[0], 'exec' + i, '文件' + i + '.txt', '分类' + i), status: 'confirmed' }))
+  state.taskStatus = 'ready'
+  state.category = null
+  state.conflicts = []
+  state.previewScopeRoots = ['D:/甲']
+  state.sourceRoot = null
+  const settingsInvoke = window.folio.invoke
+  window.folio.invoke = async action => action === 'GET /v1/settings'
+    ? { status: 200, body: { conflictPolicy: 'ask', undoWindowHours: 24, maxBatch: 1000,
+      renameTemplate: '{name}_{n}{ext}', logRetentionDays: 30, exclusionRules: [] } }
+    : { status: 200, body: {} }
+  const executing = executeConfirmed()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const confirmText = $('confirm-body').textContent
+  check(confirmDirs.every(dir => confirmText.includes(dir)) && !confirmText.includes('另有'), '确认执行弹窗未列出全部目标目录')
+  $('confirm-cancel').click()
+  await executing
+  window.folio.invoke = settingsInvoke
   state.category = null
   state.previewScopeRoots = ['D:/示例']
   state.sourceRoot = null

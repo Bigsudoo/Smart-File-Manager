@@ -1690,8 +1690,7 @@ async function executeConfirmed(across = false) {
   const batches = Math.max(1, Math.ceil(confirmed.length / maxBatch))
   const lines = [
     `将移动 ${confirmed.length} 个文件到 ${targetDirs.length} 个目标目录${batches > 1 ? `（分 ${batches} 批，每批最多 ${maxBatch}）` : ''}：`,
-    ...targetDirs.slice(0, 6),
-    targetDirs.length > 6 ? `…另有 ${targetDirs.length - 6} 个目录` : '',
+    ...targetDirs,
     `每条都会先写事务日志，再移动并校验哈希；撤销窗口 ${settings?.undoWindowHours ?? 24} 小时。`,
     '被修改或被占用的文件将被标记为「不可恢复」，绝不覆盖。',
   ].filter(Boolean)
