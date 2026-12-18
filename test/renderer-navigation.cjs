@@ -504,10 +504,27 @@ async function exercise() {
   $('guide-replay').click()
   check($('guide').open && $('guide-title').textContent.includes('第 1 站') &&
     $('guide-text').textContent.includes('检测本机模型'), '新手引导未先引导模型设置')
-  for (let i = 0; i < 5; i++) $('guide-next').click()
-  check($('guide-title').textContent.includes('虚拟整理全流程') &&
-    $('guide-demo').textContent.includes('财务报表.md') && $('guide-demo').querySelectorAll('.guide-flow-step').length === 5,
-    '整理虚拟全流程引导未展示')
+  $('guide-next').click()
+  $('guide-next').click()
+  check($('guide-demo').textContent.includes('选择要整理的目录'), '引导未展示选择目录窗口')
+  $('guide-next').click()
+  check($('guide-demo').textContent.includes('开始扫描') && $('guide-demo').textContent.includes('本次排除项'),
+    '引导未展示选好目录后的页面')
+  $('guide-next').click()
+  check($('guide-demo').textContent.includes('暂停') && $('guide-demo').textContent.includes('取消扫描'),
+    '引导未展示扫描等待页面')
+  $('guide-next').click()
+  const previewGuide = $('guide-demo').textContent
+  check($('guide-title').textContent.includes('整理预览') && previewGuide.includes('重新选目录') &&
+    previewGuide.includes('确认所选') && previewGuide.includes('批量改目录') &&
+    previewGuide.includes('同名检查') && previewGuide.includes('执行已确认文件') &&
+    previewGuide.includes('删除本次整理'), '引导未介绍整理预览工具栏按钮')
+  $('guide-next').click()
+  check($('guide-demo').textContent.includes('改目标…') && $('guide-demo').textContent.includes('依据'),
+    '引导未介绍文件行操作')
+  $('guide-next').click()
+  check($('guide-title').textContent.includes('执行结果') && $('guide-demo').textContent.includes('撤销所选批次') &&
+    $('guide-demo').textContent.includes('继续整理'), '引导未展示确认执行与结果页')
   $('guide-skip').click()
   state.category = null
   state.previewScopeRoots = ['D:/示例']
