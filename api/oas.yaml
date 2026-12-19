@@ -617,6 +617,39 @@ paths:
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
 
+  /v1/tasks/{taskId}/conflict-groups/resolve:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [conflicts]
+      operationId: resolveConflictGroup
+      summary: 一次处理三份及以上同名文件（FR-08、BR-02、DC-06）
+      description: |
+        同一目标路径下存在三份及以上同名文件时，按清单一次性确定各自去向：至多一份 keep 保留原名放入目标目录，
+        rename 按 BR-21 生成“原名 (n).扩展名”并回到 pending，stay 标记 excluded。
+        只处理 entries 中列出的建议，未列出的同名建议保持不变；应用后同一 targetPath 仍只能有一条 pending / confirmed 建议，
+        否则返回 409 E_TASK_STATE_INVALID 并整体回滚。目标位置已有同名文件时不允许 keep（E_NAME_CONFLICT）。
+        处理只改建议层，不写物理层（BR-01）；所有冲突记录同步标记为已处理，不再阻断后续执行。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveConflictGroupRequest'
+      responses:
+        '200':
+          description: 处理结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResolveConflictGroupResult'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
   /v1/tasks/{taskId}/recovery:
     parameters:
       - $ref: '#/components/parameters/TaskId'
@@ -1873,6 +1906,39 @@ components:
           type: boolean
           default: false
           description: replace 时必须为 true（BR-02）
+
+    ResolveConflictGroupRequest:
+      type: object
+      required: [targetPath, entries]
+      properties:
+        targetPath:
+          type: string
+          description: 同名组共享的原定目标路径（按 Windows 路径忽略大小写比较）
+        entries:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ConflictGroupEntry'
+
+    ConflictGroupEntry:
+      type: object
+      required: [proposalId, action]
+      properties:
+        proposalId:
+          type: string
+        action:
+          type: string
+          enum: [keep, rename, stay]
+          description: keep 保留原名放入目标目录（全组至多一条且目标不占用）；rename 自动编号改名后放入；stay 留在原地不参与移动
+
+    ResolveConflictGroupResult:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Conflict'
 
     ConflictDetectResult:
       type: object

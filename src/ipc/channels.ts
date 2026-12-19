@@ -19,6 +19,7 @@ export const OAS_PATHS = {
   patchProposals: '/v1/tasks/{taskId}/proposals',
   listConflicts: '/v1/tasks/{taskId}/conflicts',
   resolveConflict: '/v1/tasks/{taskId}/conflicts/{conflictId}',
+  resolveConflictGroup: '/v1/tasks/{taskId}/conflict-groups/resolve',
   startExecution: '/v1/tasks/{taskId}/executions',
   listExecutions: '/v1/tasks/{taskId}/executions',
   retryExecution: '/v1/tasks/{taskId}/executions/{executionId}/retry',

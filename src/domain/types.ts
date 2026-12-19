@@ -196,6 +196,22 @@ export interface ResolveConflictInput {
   confirmReplace?: boolean
 }
 
+export type ConflictGroupAction = 'keep' | 'rename' | 'stay'
+
+export interface ConflictGroupEntry {
+  proposalId: string
+  action: ConflictGroupAction
+}
+
+export interface ResolveConflictGroupInput {
+  targetPath: string
+  entries: ConflictGroupEntry[]
+}
+
+export interface ResolveConflictGroupResult {
+  items: ConflictItem[]
+}
+
 /** 扫描作业状态（OAS ScanJob.status）。 */
 export type ScanJobStatus = 'queued' | 'running' | 'paused' | 'cancelling' | 'cancelled' | 'completed' | 'failed'
 

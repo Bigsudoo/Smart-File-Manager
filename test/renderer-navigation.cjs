@@ -291,21 +291,37 @@ async function exercise() {
   check($('review-conflicts').textContent.includes('冲突 2 项') &&
     $('review-conflicts').textContent.includes('可选核对 1 组'), '未同时展示本目录的两类数量')
   $('review-conflicts').click()
-  check($('conflict-list').children.length === 2 && !$('related-tab').disabled, '冲突行未隔离')
-  const policySelect = $('conflict-list').querySelector('select')
-  check(policySelect.value === 'skipFile' && policySelect.options.length === 2 &&
-    $('collision-policy').options.length === 3, '旧询问策略未回到安全的跳过选项')
-  $('conflict-list').querySelector('button').click()
-  const staySelect = $('compare-stay').querySelector('select')
-  check(staySelect?.options.length === 3, '跳过策略未在对比页提供三种去向')
-  staySelect.value = 'neither'
-  staySelect.onchange()
-  check($('conflict-list').querySelector('.stay-choice select').value === 'neither', '两处去向未同步')
+  const groupCards = [...$('conflict-list').children]
+  check(groupCards.length === 1 && groupCards[0].classList.contains('name-conflict-group') &&
+    groupCards[0].textContent.includes('共 3 份同名文件') && !$('related-tab').disabled,
+    '三份同名文件未合并为一张处理清单')
+  const groupMembers = [...groupCards[0].querySelectorAll('.name-group-member')]
+  check(groupMembers.length === 3 && groupMembers.every(row => row.querySelector('select')?.options.length === 2) &&
+    groupMembers[0].querySelector('input[type=radio]').checked && groupMembers[0].querySelector('select').disabled,
+    '同名组缺少逐份保留原名/留在原地/改名选项')
+  $('conflict-list').querySelector('.btn-primary').click()
+  const compareStay = $('compare-stay')
+  check(compareStay.querySelectorAll('.name-group-member').length === 3 &&
+    compareStay.querySelectorAll('input[type=radio]').length === 3, '对比预览缺少整组处理清单')
+  const compareMembers = [...compareStay.querySelectorAll('.name-group-member')]
+  compareMembers[1].querySelector('input[type=radio]').click()
+  check(groupMembers[1].querySelector('input[type=radio]').checked &&
+    !groupMembers[0].querySelector('select').disabled, '对比页切换保留原名未同步到处理清单')
+  compareMembers[2].querySelector('select').value = 'rename'
+  compareMembers[2].querySelector('select').onchange()
+  check(groupMembers[2].querySelector('select').value === 'rename', '对比页处理方式未同步到处理清单')
   $('compare-dialog').close()
-  policySelect.value = 'keepBoth'
-  policySelect.onchange()
-  $('conflict-list').querySelector('.rename-group').click()
-  check($('name-list').querySelectorAll('input[type=text]').length === 3, '同组改名遗漏保留原名的文件')
+  $('collision-policy').value = 'skipFile'
+  $('collision-policy').onchange()
+  check(groupMembers[2].querySelector('select').value === 'stay' &&
+    groupMembers[1].querySelector('input[type=radio]').checked, '批量留在原地未应用到同名组')
+  $('collision-policy').value = 'keepBoth'
+  $('collision-policy').onchange()
+  check(groupMembers[0].querySelector('select').value === 'rename' &&
+    groupMembers[2].querySelector('select').value === 'rename', '批量改名未应用到非保留原名文件')
+  groupMembers[0].querySelector('.rename-group').click()
+  check($('name-list').querySelectorAll('input[type=text]').length === 1 &&
+    $('name-list').textContent.includes(group[0].fromPath), '组内自定义重命名范围错误')
   const cancelNames = new Promise(resolve => $('name-dialog').addEventListener('close', resolve, { once:true }))
   $('name-dialog').close()
   await cancelNames
@@ -317,14 +333,15 @@ async function exercise() {
     picker.selectedIndex = n
     picker.onchange()
   }
-  $('conflict-list').querySelector('button').click()
-  check(!$('compare-stay').children.length, '改名策略不应显示去向选择')
+  $('conflict-list').querySelector('.btn-primary').click()
+  check($('compare-stay').querySelectorAll('.name-group-member').length === 3,
+    '对比预览仍缺少整组处理清单')
   check(compareHost.querySelectorAll('.compare-target').length === 2 &&
     compareHost.querySelector('.compare-target').textContent.includes('共同'), '冲突对比缺少目标目录')
   choose(0, 2)
   choose(1, 0)
   check(compareHost.children[0].textContent.includes(group[2].fromPath) &&
-    compareHost.children[1].textContent.includes(group[1].fromPath), '无法独立切换左右文件')
+    compareHost.children[1].textContent.includes(group[0].fromPath), '无法独立切换左右文件')
   check(compareHost.children[1].querySelector('select').options[2].disabled, '左右重复选择')
   actionOn(0, '重命名').click()
   check($('name-list').textContent.includes(group[2].fromPath), '重命名未使用切换后的文件')
@@ -415,6 +432,40 @@ async function exercise() {
   await $('name-apply').onclick()
   await savedPair
   check(patches.at(-1).map(op => op.proposalIds[0] + op.fileStem).join() === 'numbered记录0,original记录1', '两份文件改名未独立提交')
+
+  const groupProposals = ['ga', 'gb', 'gc'].map((id, index) => ({
+    ...make(roots[1], id, '报告.txt', '归档'), status: index === 0 ? 'pending' : 'conflict',
+  }))
+  state.proposals = groupProposals
+  state.conflicts = groupProposals.slice(1).map((item, index) => ({
+    ...item, id: 'group-conflict-' + index, proposalId: item.id,
+    originalTargetPath: groupProposals[0].targetPath, targetPath: groupProposals[0].targetPath,
+    existing: null, resolved: false, strategy: null, incoming: { size: 1, modifiedAt: '2026-01-01' },
+  }))
+  state.sourceRoot = roots[1]
+  state.previewScopeRoots = roots
+  showPage('collisions')
+  renderCollisions(pendingCollisions())
+  const applyCalls = []
+  const groupInvoke = window.folio.invoke
+  window.folio.invoke = async (action, body) => {
+    if (action === 'POST /v1/tasks/demo/conflict-groups/resolve') {
+      applyCalls.push(body)
+      return { status: 200, body: { items: [] } }
+    }
+    return groupInvoke(action, body)
+  }
+  const groupCard = $('conflict-list').querySelector('.name-conflict-group')
+  const groupMemberRows = [...groupCard.querySelectorAll('.name-group-member')]
+  groupMemberRows[1].querySelector('input[type=radio]').click()
+  groupMemberRows[2].querySelector('select').value = 'rename'
+  groupMemberRows[2].querySelector('select').onchange()
+  await $('apply-conflicts').onclick()
+  check(applyCalls.length === 1 && applyCalls[0].targetPath === groupProposals[0].targetPath &&
+    applyCalls[0].entries.map(entry => entry.proposalId + ':' + entry.action).join() === 'ga:stay,gb:keep,gc:rename',
+    '同名组未按整张清单一次提交')
+  window.folio.invoke = groupInvoke
+  showPage('organize')
   state.sourceRoot = null
   state.conflicts = []
   state.sourceRoot = roots[0]

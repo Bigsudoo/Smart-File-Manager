@@ -82,6 +82,7 @@ import { listRecoveryReviews, reconcileRecoveredExecutions, resolveRecoveryRevie
 import type {
   ChangeListExport,
   ConfidenceTier,
+  ConflictGroupAction,
   ConflictItem,
   ConflictPage,
   ConflictStrategy,
@@ -104,6 +105,8 @@ import type {
   ProposalOperation,
   ProposalPage,
   ProposalStatus,
+  ResolveConflictGroupInput,
+  ResolveConflictGroupResult,
   ResolveConflictInput,
   ScanJob,
   ScanJobStats,
@@ -157,6 +160,15 @@ interface ConflictProposalRow {
   abs_path: string
   size: number
   mtime_ms: number
+}
+
+/** 同名组一次性处理时读取的建议行。 */
+interface ConflictGroupProposalRow {
+  proposal_id: string
+  status: ProposalStatus
+  target_path: string
+  abs_path: string
+  move_recorded: number
 }
 
 /** 冲突查询的联表行（conflicts ⋈ proposals ⋈ files）。 */
@@ -1047,9 +1059,7 @@ export class TaskService {
         this.db
           .prepare("UPDATE conflicts SET resolved = 1, strategy = 'keepBoth', target_path = ? WHERE id = ?")
           .run(newTarget, conflictId)
-        this.db
-          .prepare("UPDATE proposals SET target_path = ?, status = 'pending', conflict_id = NULL WHERE id = ?")
-          .run(newTarget, row.proposal_id)
+        this.setProposalTarget(row.proposal_id, newTarget)
       })
     } catch (error) {
       if (!isDomainError(error)) throw error
@@ -1122,9 +1132,7 @@ export class TaskService {
     if (existing === null && !hasTargetReservation(this.db, taskId, row.proposal_id, row.target_path)) {
       withTransaction(this.db, () => {
         this.db.prepare('UPDATE conflicts SET resolved = 1 WHERE id = ?').run(conflictId)
-        this.db
-          .prepare("UPDATE proposals SET status = 'pending', conflict_id = NULL WHERE id = ?")
-          .run(row.proposal_id)
+        this.setProposalState(row.proposal_id, 'pending')
       })
       return mapConflictRow(this.findConflictOrThrow(taskId, conflictId))
     }
@@ -1133,8 +1141,7 @@ export class TaskService {
       withTransaction(this.db, () => {
         if (peer !== undefined) this.applyOperation(task, [], {op:'exclude', proposalIds:[peer]}, peer)
         this.db.prepare("UPDATE conflicts SET resolved = 1, strategy = 'skipFile' WHERE id = ?").run(conflictId)
-        this.db.prepare('UPDATE proposals SET status = ?, conflict_id = NULL WHERE id = ?')
-          .run(input.moveIncoming ? 'pending' : 'excluded', row.proposal_id)
+        this.setProposalState(row.proposal_id, input.moveIncoming ? 'pending' : 'excluded')
       })
       this.finishIfSettled(task)
       return mapConflictRow(this.findConflictOrThrow(taskId, conflictId))
@@ -1148,11 +1155,132 @@ export class TaskService {
       this.db
         .prepare("UPDATE conflicts SET resolved = 1, strategy = 'keepBoth', target_path = ? WHERE id = ?")
         .run(newTarget, conflictId)
-      this.db
-        .prepare("UPDATE proposals SET target_path = ?, status = 'pending', conflict_id = NULL WHERE id = ?")
-        .run(newTarget, row.proposal_id)
+      this.setProposalTarget(row.proposal_id, newTarget)
     })
     return mapConflictRow(this.findConflictOrThrow(taskId, conflictId))
+  }
+
+  /**
+   * FR-08 / BR-02 / DC-06：三份及以上同名文件按组一次性处理。
+   *
+   * entries 列出的建议分别去往 keep / rename / stay；未列出的同名建议保持不变
+   * （例如位于其他来源目录、不在本次处理清单里的文件）。应用后同一 targetPath
+   * 仍至多保留一条 pending / confirmed 建议，否则整体回滚。只写建议层（BR-01）。
+   */
+  async resolveConflictGroup(taskId: string, input: ResolveConflictGroupInput): Promise<ResolveConflictGroupResult> {
+    const task = this.requireTask(taskId)
+    if (task.status !== 'ready') {
+      throw new DomainError('E_TASK_STATE_INVALID', `任务状态 ${task.status} 不允许处理冲突`, {
+        status: task.status,
+      })
+    }
+    if (!input || typeof input.targetPath !== 'string' || input.targetPath.trim() === '' ||
+        !Array.isArray(input.entries) || input.entries.length === 0) {
+      throw new DomainError('E_INVALID_ARGUMENT', '请提交同名组的处理清单', {})
+    }
+    const targetKey = foldPath(input.targetPath)
+    const queryGroup = () => this.db.prepare(
+      `SELECT p.id AS proposal_id, p.status AS status, p.target_path AS target_path,
+              f.abs_path AS abs_path, ${ATTEMPTED} AS move_recorded
+       FROM proposals p JOIN files f ON f.id = p.file_id
+       WHERE p.task_id = ? AND p.status IN ('pending', 'confirmed', 'conflict')`,
+    ).all(taskId) as unknown as ConflictGroupProposalRow[]
+    const groupRows = queryGroup().filter((row) =>
+      row.move_recorded === 0 && foldPath(row.target_path) === targetKey)
+    if (groupRows.length === 0) {
+      throw new DomainError('E_TASK_STATE_INVALID', '同名组已不存在，请刷新后重试', {
+        targetPath: input.targetPath,
+      })
+    }
+    const targetPath = groupRows[0]!.target_path
+    const byId = new Map(groupRows.map((row) => [row.proposal_id, row]))
+    const seen = new Set<string>()
+    const keeps: string[] = []
+    for (const entry of input.entries) {
+      if (!entry || typeof entry.proposalId !== 'string' || !['keep', 'rename', 'stay'].includes(entry.action)) {
+        throw new DomainError('E_INVALID_ARGUMENT', '同名组处理项无效', { entry })
+      }
+      if (seen.has(entry.proposalId) || !byId.has(entry.proposalId)) {
+        throw new DomainError('E_TASK_STATE_INVALID', '同名组清单已变化，请刷新后重试', {
+          proposalId: entry.proposalId,
+        })
+      }
+      seen.add(entry.proposalId)
+      if (entry.action === 'keep') keeps.push(entry.proposalId)
+    }
+    if (keeps.length > 1) {
+      throw new DomainError('E_INVALID_ARGUMENT', '同一目标目录只能有一份文件保留原名', {
+        keepProposalIds: keeps,
+      })
+    }
+    const existing = await this.ops.statFile(targetPath)
+    if (keeps.length > 0 && existing !== null) {
+      throw new DomainError('E_NAME_CONFLICT', '目标位置已有同名文件，不能保留原名', {
+        targetPath,
+      })
+    }
+
+    const scopes = task.rangeRoots.map((scope) => scope.path)
+    const reserved = new Set<string>()
+    const renamed = new Map<string, string>()
+    const renameRows = input.entries
+      .filter((entry) => entry.action === 'rename')
+      .map((entry) => byId.get(entry.proposalId)!)
+      .sort((a, b) => a.abs_path.localeCompare(b.abs_path))
+    for (const row of renameRows) {
+      assertWritableTarget(dirname(targetPath), scopes, task.exclusions, this.policy)
+      renamed.set(row.proposal_id, await this.uniqueTargetPath(taskId, targetPath, reserved))
+    }
+
+    const entries = input.entries as Array<{ proposalId: string; action: ConflictGroupAction }>
+    const affectedIds = new Set(seen)
+    withTransaction(this.db, () => {
+      const current = queryGroup().filter((row) =>
+        row.move_recorded === 0 && foldPath(row.target_path) === targetKey)
+      const currentIds = new Set(current.map((row) => row.proposal_id))
+      if (currentIds.size !== affectedIds.size || [...affectedIds].some((id) => !currentIds.has(id)) ||
+          this.requireTask(taskId).status !== 'ready') {
+        throw new DomainError('E_TASK_STATE_INVALID', '同名组清单已变化，请刷新后重试', { targetPath })
+      }
+      const currentById = new Map(current.map((row) => [row.proposal_id, row]))
+      const conflictOf = this.db.prepare(
+        'SELECT id FROM conflicts WHERE task_id = ? AND proposal_id = ? AND resolved = 0',
+      )
+      const resolve = this.db.prepare("UPDATE conflicts SET resolved = 1, strategy = 'skipFile' WHERE id = ?")
+      const resolveRenamed = this.db.prepare(
+        "UPDATE conflicts SET resolved = 1, strategy = 'keepBoth', target_path = ? WHERE id = ?",
+      )
+      const resolveKept = this.db.prepare('UPDATE conflicts SET resolved = 1 WHERE id = ?')
+      for (const entry of entries) {
+        const conflict = conflictOf.get(taskId, entry.proposalId) as { id: string } | undefined
+        if (entry.action === 'stay') {
+          if (conflict) resolve.run(conflict.id)
+          this.setProposalState(entry.proposalId, 'excluded')
+        } else if (entry.action === 'rename') {
+          const next = renamed.get(entry.proposalId)!
+          if (conflict) resolveRenamed.run(next, conflict.id)
+          this.setProposalTarget(entry.proposalId, next)
+        } else {
+          if (conflict) resolveKept.run(conflict.id)
+          const status = currentById.get(entry.proposalId)!.status
+          this.setProposalState(entry.proposalId, status === 'conflict' ? 'pending' : status)
+        }
+      }
+      const remaining = queryGroup().filter((row) =>
+        row.move_recorded === 0 && foldPath(row.target_path) === targetKey)
+      if (remaining.length > 1) {
+        throw new DomainError('E_TASK_STATE_INVALID', '同一目标目录仍有其他同名文件，请刷新后重试', {
+          targetPath,
+          proposalIds: remaining.map((row) => row.proposal_id),
+        })
+      }
+      this.finishIfSettled(task)
+    })
+
+    const conflicts = this.db
+      .prepare(`${CONFLICT_SELECT} WHERE c.task_id = ? ORDER BY c.resolved, c.created_at, f.abs_path`)
+      .all(taskId) as unknown as ConflictJoinRow[]
+    return { items: conflicts.filter((row) => affectedIds.has(row.proposal_id)).map(mapConflictRow) }
   }
 
   private findConflict(taskId: string, conflictId: string): ConflictJoinRow | undefined {
@@ -1169,8 +1297,19 @@ export class TaskService {
     return row
   }
 
+  /** 建议层状态切换：同时解除冲突关联，供单个冲突与同名组共用。 */
+  private setProposalState(proposalId: string, status: ProposalStatus): void {
+    this.db.prepare('UPDATE proposals SET status = ?, conflict_id = NULL WHERE id = ?').run(status, proposalId)
+  }
+
+  /** 改名后回到待确认，供单个冲突与同名组共用。 */
+  private setProposalTarget(proposalId: string, targetPath: string): void {
+    this.db.prepare("UPDATE proposals SET target_path = ?, status = 'pending', conflict_id = NULL WHERE id = ?")
+      .run(targetPath, proposalId)
+  }
+
   /** BR-21：按设置里的命名模板生成不冲突路径（占位符 {name}/{n}/{ext}）。 */
-  private async uniqueTargetPath(taskId: string, targetPath: string): Promise<string> {
+  private async uniqueTargetPath(taskId: string, targetPath: string, reserved?: Set<string>): Promise<string> {
     const dir = dirname(targetPath)
     const parsed = parse(targetPath)
     const template = this.getSettings().renameTemplate
@@ -1187,8 +1326,9 @@ export class TaskService {
       // 模板是用户可编辑的，非法文件名字符统一替换，避免生成 Windows 不接受的路径。
       const safeName = fileName.replace(/[\\/:*?"<>|]/g, '_')
       const candidate = join(dir, safeName)
-      if (used.has(foldPath(candidate))) continue
+      if (used.has(foldPath(candidate)) || reserved?.has(foldPath(candidate))) continue
       if ((await this.ops.statFile(candidate)) !== null) continue
+      reserved?.add(foldPath(candidate))
       return candidate
     }
     throw new DomainError('E_INTERNAL', '无法生成不冲突的文件名', { targetPath })

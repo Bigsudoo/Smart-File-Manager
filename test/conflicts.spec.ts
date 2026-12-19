@@ -386,3 +386,123 @@ describe('执行后不再误判冲突（2026-11-18 实机问题）', () => {
     assert.equal(service.listConflicts(taskId).items.length, 0)
   })
 })
+
+describe('FR-08：三份及以上同名文件按组一次处理', () => {
+  async function threeSameNameTask() {
+    await touch(scanRoot, 'a/同名.pdf', 'first-content')
+    await touch(scanRoot, 'b/同名.pdf', 'second-content')
+    await touch(scanRoot, 'c/同名.pdf', 'third-content')
+    const taskId = await scannedTask()
+    return { taskId, items: service.listProposals(taskId).items.filter((item) => item.fileName.endsWith('同名.pdf'))
+      .sort((a, b) => a.fromPath.localeCompare(b.fromPath)) }
+  }
+
+  it('一条清单里指定保留原名、改名和留在原地，一次解决全部冲突（BR-01、DC-06）', async () => {
+    const { taskId, items } = await threeSameNameTask()
+    assert.equal(items.length, 3)
+    const [first, second, third] = items
+    assert.ok(first && second && third)
+    assert.equal(first.targetPath, second.targetPath)
+    assert.equal(second.targetPath, third.targetPath)
+    assert.equal(service.listConflicts(taskId).items.filter((item) => !item.resolved).length, 2)
+    assert.equal(new Set(items.map((item) => item.status)).size, 2, '组内只应有一条待确认、其余为冲突')
+    const before = await snapshotTree(scanRoot)
+
+    const result = await service.resolveConflictGroup(taskId, {
+      targetPath: first.targetPath,
+      entries: [
+        { proposalId: first.id, action: 'rename' },
+        { proposalId: second.id, action: 'keep' },
+        { proposalId: third.id, action: 'stay' },
+      ],
+    })
+    assert.ok(result.items.length >= 2)
+    assert.ok(result.items.every((item) => item.resolved))
+    const after = new Map(service.listProposals(taskId).items.map((item) => [item.id, item]))
+    assert.equal(after.get(first.id)?.status, 'pending')
+    assert.notEqual(after.get(first.id)?.targetPath, first.targetPath)
+    assert.match(after.get(first.id)!.targetPath, /同名 \(\d+\)\.pdf$/)
+    assert.equal(after.get(second.id)?.status, 'pending')
+    assert.equal(after.get(second.id)?.targetPath, first.targetPath)
+    assert.equal(after.get(third.id)?.status, 'excluded')
+    assert.equal(service.listConflicts(taskId).items.filter((item) => !item.resolved).length, 0)
+    assert.deepEqual(await service.detectConflicts(taskId), { created: 0, unresolved: 0 })
+    assert.deepEqual(await snapshotTree(scanRoot), before, '处理同名组只写建议层')
+
+    service.patchProposals(taskId, [{ op: 'confirm', proposalIds: [first.id, second.id] }])
+    const report = await service.execute(taskId)
+    assert.equal(report.counts.success, 2)
+    assert.equal(report.counts.failed, 0)
+  })
+
+  it('目标已有同名文件时不允许 keep，只能改名或留在原地', async () => {
+    await touch(scanRoot, 'a/同名.pdf', 'first-content')
+    await touch(scanRoot, 'b/同名.pdf', 'second-content')
+    const taskId = await scannedTask()
+    const items = service.listProposals(taskId).items.filter((item) => item.fileName.endsWith('同名.pdf'))
+      .sort((a, b) => a.fromPath.localeCompare(b.fromPath))
+    const [first, second] = items
+    assert.ok(first && second)
+    await touch(join(scanRoot, '未归类'), '同名.pdf', 'existing-content')
+    await service.detectConflicts(taskId)
+    const before = await snapshotTree(scanRoot)
+
+    await assert.rejects(
+      service.resolveConflictGroup(taskId, {
+        targetPath: first.targetPath,
+        entries: [
+          { proposalId: first.id, action: 'keep' },
+          { proposalId: second.id, action: 'stay' },
+        ],
+      }),
+      { code: 'E_NAME_CONFLICT' },
+    )
+
+    await service.resolveConflictGroup(taskId, {
+      targetPath: first.targetPath,
+      entries: [
+        { proposalId: first.id, action: 'stay' },
+        { proposalId: second.id, action: 'rename' },
+      ],
+    })
+    const after = new Map(service.listProposals(taskId).items.map((item) => [item.id, item]))
+    assert.equal(after.get(first.id)?.status, 'excluded')
+    assert.equal(after.get(second.id)?.status, 'pending')
+    assert.match(after.get(second.id)!.targetPath, /同名 \(\d+\)\.pdf$/)
+    assert.notEqual(after.get(second.id)?.targetPath, first.targetPath)
+    assert.equal(service.listConflicts(taskId).items.filter((item) => !item.resolved).length, 0)
+    assert.deepEqual(await snapshotTree(scanRoot), before, '处理同名组不覆盖已有文件')
+  })
+
+  it('重复 keep 或清单成员已变化时整体拒绝，不留下部分修改', async () => {
+    const { taskId, items } = await threeSameNameTask()
+    const [first, second, third] = items
+    assert.ok(first && second && third)
+    const before = new Map(service.listProposals(taskId).items.map((item) => [item.id, { status: item.status, targetPath: item.targetPath }]))
+
+    await assert.rejects(
+      service.resolveConflictGroup(taskId, {
+        targetPath: first.targetPath,
+        entries: [
+          { proposalId: first.id, action: 'keep' },
+          { proposalId: second.id, action: 'keep' },
+          { proposalId: third.id, action: 'stay' },
+        ],
+      }),
+      { code: 'E_INVALID_ARGUMENT' },
+    )
+    await assert.rejects(
+      service.resolveConflictGroup(taskId, {
+        targetPath: first.targetPath,
+        entries: [
+          { proposalId: first.id, action: 'stay' },
+          { proposalId: 'missing-proposal', action: 'stay' },
+        ],
+      }),
+      { code: 'E_TASK_STATE_INVALID' },
+    )
+    const after = new Map(service.listProposals(taskId).items.map((item) => [item.id, { status: item.status, targetPath: item.targetPath }]))
+    assert.deepEqual(after, before, '被拒绝的组处理不能产生部分修改')
+  })
+})
+

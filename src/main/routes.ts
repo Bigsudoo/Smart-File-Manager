@@ -15,6 +15,7 @@ import type {
   CreateTaskInput,
   IndexBuildInput,
   ProposalOperation,
+  ResolveConflictGroupInput,
   ResolveConflictInput,
   SearchInput,
   SearchScope,
@@ -239,6 +240,14 @@ export const ROUTES: Route[] = [
     status: 200,
     handle: (service, ctx) =>
       service.resolveConflict(ctx.params.taskId!, ctx.params.conflictId!, body<ResolveConflictInput>(ctx)),
+  },
+  {
+    method: 'POST',
+    path: '/v1/tasks/{taskId}/conflict-groups/resolve',
+    operationId: 'resolveConflictGroup',
+    status: 200,
+    handle: (service, ctx) =>
+      service.resolveConflictGroup(ctx.params.taskId!, body<ResolveConflictGroupInput>(ctx)),
   },
   {
     method: 'POST',

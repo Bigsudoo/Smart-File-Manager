@@ -68,15 +68,41 @@ function conflictPeers(row, rows, related = []) {
   return peers
 }
 
-function compareConflict(row, rows, related = [], indices = [0, 1]) {
+// 三份及以上同名文件共用一个对比清单：A / B / C 按处理清单顺序排列，目标已有文件列在最后。
+function conflictGroupPeers(group) {
+  const peers = group.members.map((item, index) => ({
+    path: item.fromPath, item, info: item, existing: false, label: conflictGroupLabel(index),
+  }))
+  if (group.existing) {
+    const existingRow = group.rows.find((row) => row.existing) || group.rows[0]
+    const target = group.targetPath
+    const key = (path) => previewPathKey(path.replaceAll('\\', '/'))
+    const scanned = reviewItems().find((item) => key(item.fromPath) === key(target) &&
+      item.size === existingRow.existing.size &&
+      Date.parse(item.modifiedAt) === Date.parse(existingRow.existing.modifiedAt))
+    peers.push({
+      path: target, item: scanned, info: existingRow.existing, existing: true, label: '目标已有文件',
+    })
+  }
+  return peers
+}
+
+function compareConflict(row, rows, related = [], indices = [0, 1], group = null) {
   const dialog = $('compare-dialog')
-  const peers = conflictPeers(row, rows, related)
+  const peers = group ? conflictGroupPeers(group) : conflictPeers(row, rows, related)
   const taskId = state.taskId
   dialog.onclose?.()
   const stay = $('compare-stay')
   stay.replaceChildren()
-  const draft = collisionDrafts.get(row.id)
-  if (draft?.strategy === 'skipFile') {
+  const draft = group ? ensureConflictGroupDraft(group) : collisionDrafts.get(row.id)
+  if (group) {
+    const control = renderConflictGroupControl(group, draft, () => {
+      control.sync()
+      draft.sync?.()
+    }, { scope: 'compare' })
+    stay.append(control.node,
+      el('div','hint','选择会同步到处理清单，返回后点击「应用勾选项」。移动前仍需确认。'))
+  } else if (draft?.strategy === 'skipFile') {
     stay.append(stayChoice(row, draft, draft.peer, draft.syncStay),
       el('div','hint','选择会同步到处理列表，返回后点击「应用勾选项」。移动前仍需确认。'))
   }
@@ -116,11 +142,19 @@ function compareConflict(row, rows, related = [], indices = [0, 1]) {
     const move = el('button', 'btn btn-sm btn-primary', '改目录')
     const editable = item && !item.attempted && item.status !== 'excluded' && state.taskStatus === 'ready'
     rename.disabled = move.disabled = !editable
-    rename.onclick = () => reviewNames([item], true)
+    rename.onclick = () => {
+      if (group) {
+        dialog.close()
+        renameConflictMember(item)
+        return
+      }
+      reviewNames([item], true)
+    }
     move.onclick = async () => {
       dialog.close()
       const submitted = await moveReviewedItems([item])
-      if (!submitted && state.taskId === taskId && !state.busy) compareConflict(row, rows, related, indices)
+      if (group && submitted) return
+      if (!submitted && state.taskId === taskId && !state.busy) compareConflict(row, rows, related, indices, group)
     }
     tools.append(open, rename, move)
     if (!editable) tools.append(el('span', 'hint', '不在当前可编辑范围，仅可查看'))
@@ -162,7 +196,8 @@ function compareConflict(row, rows, related = [], indices = [0, 1]) {
     cleanups.get(old)?.()
     cleanups.delete(old)
     const peer = peers[indices[side]]
-    const box = peer ? panel(peer.existing ? '目标位置已有文件' : '本次整理文件',
+    const box = peer ? panel(peer.existing ? (peer.label ? peer.label + ' · 目标位置已有文件' : '目标位置已有文件')
+      : (peer.label ? peer.label + ' · 本次整理文件' : '本次整理文件'),
       peer.path, peer.item, peer.existing ? row.existing : peer.info ?? peer.item, peer.existing)
       : el('article', 'compare-file', '无法确认另一份文件的位置，请重新扫描后核对。')
     if (peers.length > 2) {
@@ -171,8 +206,8 @@ function compareConflict(row, rows, related = [], indices = [0, 1]) {
       const label = side === 0 ? '左侧文件' : '右侧文件'
       picker.setAttribute('aria-label', label)
       picker.title = peer.path
-      peers.forEach(({ path }, index) => {
-        const option = new Option((index + 1) + ' · ' + path, String(index))
+      peers.forEach(({ path, label }, index) => {
+        const option = new Option((label || String(index + 1)) + ' · ' + path, String(index))
         option.disabled = index === indices[1 - side]
         picker.add(option)
       })
