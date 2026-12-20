@@ -757,7 +757,7 @@ describe('使用小类映射确定大类（FR-06）', () => {
 })
 
 describe('本机模型归纳目录树', () => {
-  it('D-01：模型按实际用途选中合同协议时按正文定档', async () => {
+  it('D-01：模型确定合同用途后仍展示可定位的本地原文', async () => {
     const files = new Map([
       ['材料甲.txt', '服务协议'],
       ['材料乙.txt', '巡检服务协议'],
@@ -774,6 +774,7 @@ describe('本机模型归纳目录树', () => {
     for (const item of service.listProposals(task.id).items) {
       assert.equal(item.targetPath, join(scanRoot, '文书档案', '合同协议', item.fileName))
       assert.equal(item.confidenceTier, 'medium')
+      assert.equal(item.confidenceEvidence?.code, 'modelPurpose')
       assert.ok(item.confidenceEvidence?.excerpts.some(quote => quote.text === '双方约定'))
       assert.doesNotMatch(item.reason, /模型建议的新目录/)
     }

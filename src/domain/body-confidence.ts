@@ -262,6 +262,7 @@ export function assessBodyConfidence(input: {
     ])
   }
 
+  const special = specificPatterns[leaf] && matchExcerpt(text, specificPatterns[leaf])
   // 仅使用本轮模型确实读过的片段。引文只影响原文展示，不参与定档。
   const body = input.modelPurposeText?.trim()
   // 模型可能误把“附件另有…”后提到的文种当成本文件的用途。
@@ -276,7 +277,10 @@ export function assessBodyConfidence(input: {
       new Set(body.toLowerCase().match(/\p{L}/gu)).size >= 4 &&
       body.replace(/[\s\p{P}\p{S}\d]/gu, '') !== leaf) {
     const excerpt = input.modelQuote && modelPurposeExcerpt(text, leaf, input.modelQuote, input.titleMatch)
-    return result('medium', 'modelPurpose', 'modelReason', '模型根据有效正文给出具体用途，未发现明确冲突', excerpt ? [excerpt] : [])
+    const local = matches[0] ?? fieldExcerpts[0] ?? special
+    const excerpts = excerpt ? [excerpt] : []
+    if (local && (!excerpt || local.end <= excerpt.start || local.start >= excerpt.end)) excerpts.push(local)
+    return result('medium', 'modelPurpose', 'modelReason', '模型根据有效正文给出具体用途，未发现明确冲突', excerpts)
   }
 
   function fromBody(excerpts: ConfidenceExcerpt[], reason: string, independentlySupports: boolean) {
@@ -301,7 +305,6 @@ export function assessBodyConfidence(input: {
       : excerpts.some(excerpt => excerpt.text !== input.titleMatch?.clue)
     return fromBody(excerpts, '正文有用途线索，未满足文件名与正文相互印证的条件', independent)
   }
-  const special = specificPatterns[leaf] && matchExcerpt(text, specificPatterns[leaf])
   if (special) return fromBody([special], '正文有一组具体用途线索', special.text !== input.titleMatch?.clue)
 
   // 适用于新小类的明确用途声明，限定完整边界。
