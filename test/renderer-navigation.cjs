@@ -601,7 +601,12 @@ async function exercise() {
   renderHealth({ db: { ok: true }, model: { mode: 'rules', status: 'unavailable' }, version: '0.3.0' })
   check(!$('log').closest('details').open && $('health-overview').textContent.includes('本地规则') &&
     !$('health-overview').textContent.includes('不可用'), '运行状态未区分规则模式与模型故障')
+  const tourCalls = []
+  window.folio.invoke = async action => { tourCalls.push(action) }
+  const originalTheme = document.documentElement.dataset.theme
   $('guide-replay').click()
+  check($('vt-nav').textContent === $('nav').textContent && $('vt-folder-zone') &&
+    $('vt-scan-options') && $('vt-one-off'), '引导导航与目录选择未使用新版结构')
   check(!$('virtual-tour').hidden && $('virtual-tour').textContent.includes('选择范围与隐私'),
     '新手引导未打开全屏虚拟整理页面')
   $('vt-pick-dir').click()
@@ -653,9 +658,18 @@ async function exercise() {
   $('vt-confirm-exec').click()
   check($('virtual-tour').textContent.includes('执行结果') && $('vt-revert') && $('vt-continue'),
     '虚拟引导未进入执行结果页')
+  check($('virtual-tour').querySelector('.record-tree').textContent.includes('学术科研'), '演示缺少真实分类目录树')
+  $('virtual-tour').querySelector('.record-pane button').click()
   $('vt-revert').click()
+  check($('vt-confirm-revert') && !$('virtual-tour').querySelector('.undo-list'), '撤销未先确认')
+  $('vt-confirm-revert').click()
+  check($('virtual-tour').querySelector('.undo-list').textContent.includes('实验报告.pdf'), '撤销结果缺少文件名')
   check($('virtual-tour').textContent.includes('已撤销'), '虚拟撤销未展示结果')
   $('vt-nav-settings').click()
+  $('vt-theme-choice').value = 'dark'
+  $('vt-theme-choice').dispatchEvent(new Event('change'))
+  check($('virtual-tour').dataset.theme === 'dark' && document.documentElement.dataset.theme === originalTheme,
+    '演示改变了用户主题')
   check($('vt-pointer') && document.querySelector('.vt-focus')?.id === 'vt-model-source' &&
     $('virtual-tour').textContent.includes('选择分析方式'), '虚拟引导未分步串讲设置页')
   $('vt-step-next-settings').click()
@@ -671,10 +685,36 @@ async function exercise() {
   check(document.querySelector('.vt-focus')?.id === 'vt-rule-exclusions' &&
     $('virtual-tour').textContent.includes('长期排除名单'), '规则页引导未指向长期排除名单')
   $('vt-step-next-rules').click()
-  check($('vt-revert') && $('virtual-tour').textContent.includes('执行结果'), '规则页引导未回到整理流程')
+  check($('vt-continue') && $('virtual-tour').textContent.includes('执行结果'), '规则页引导未回到整理流程')
   $('vt-nav-records').click()
   check($('virtual-tour').textContent.includes('变更清单'), '虚拟引导未串讲记录页')
+  check($('virtual-tour').querySelector('.undo-list'), '记录未同步撤销状态')
+  $('vt-nav-organize').click()
+  $('vt-continue').click()
+  check(!$('vt-delete'), '执行过一批后仍可删除演示记录')
   $('vt-exit').click()
+  $('guide-replay').click()
+  $('vt-nav-records').click()
+  $('virtual-tour').querySelector('.btn-danger').click()
+  $('vt-confirm-revert').click()
+  check($('virtual-tour').querySelector('.undo-list').textContent.includes('文件内容已修改'),
+    '示例记录没有在撤销结果中说明不可恢复原因')
+  $('vt-nav-search').click()
+  $('vt-search-input').value = '实验'
+  $('vt-search-btn').click()
+  check($('vt-search-result').textContent.includes('实验报告.pdf'), '示例查找未按关键词筛选')
+  $('vt-nav-organize').click()
+  $('vt-pick-example').click()
+  $('vt-scan-options').querySelector('[value=document]').click()
+  $('vt-exclude-ext').value = '.zip'
+  $('vt-add-ext').click()
+  $('vt-scan').click()
+  $('vt-skip-scan').click()
+  const media = $('virtual-tour').textContent
+  check(!media.includes('实验报告.pdf') && media.includes('照片.png') && !media.includes('备份.zip'),
+    '演示未按文件类型和排除项过滤')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  check(!tourCalls.length, '引导触发真实请求 ' + tourCalls.join(','))
   check($('virtual-tour').hidden, '退出后虚拟引导仍显示')
   state.category = null
   state.previewScopeRoots = ['D:/示例']

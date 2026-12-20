@@ -1814,7 +1814,7 @@ function notifyRevert(report) {
   void notifyUser(REVERT_LABEL[report.result], text)
 }
 
-function renderRecordTree(group, batch, roots, filter) {
+function renderRecordTree(group, batch, roots, filter, locate = revealPath) {
   const restored = new Set(batch.revert?.items.filter(i => i.result === 'reverted').map(i => i.executionItemId))
   const movements = batch.items.filter(item => !filter || filter === 'all' || item.result === filter)
     .map(item => restored.has(item.id) ? { ...item, result: 'reverted' } : item)
@@ -1839,7 +1839,7 @@ function renderRecordTree(group, batch, roots, filter) {
       const row = el('div', 'proposal result-columns')
       const status = el('span', 'tag ' + (item.result === 'failed' ? 'tag-failed' : 'tag-success'), resultLabels[item.result])
       const reveal = el('button', 'btn btn-sm', '定位')
-      reveal.onclick = () => void revealPath(resultPath(item))
+      reveal.onclick = () => void locate(resultPath(item))
       row.append(movementLine(item.fromPath, item.toPath, roots, item.result), status, reveal)
       if (item.errorCode) row.append(el('div', 'reason-line', item.message || item.errorCode))
       return row
@@ -2661,8 +2661,7 @@ function emptyGuide(icon, title, description, action, onClick) {
   return panel
 }
 
-function renderHealth(data) {
-  const host = $('health-overview')
+function renderHealth(data, host = $('health-overview')) {
   host.replaceChildren()
   function line(label, value, tone = '') {
     const row = el('div')

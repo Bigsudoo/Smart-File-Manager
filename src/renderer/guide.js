@@ -3,52 +3,69 @@ function setupGuide() {
   const KEY = 'folio.guide.seen'
   const host = $('virtual-tour')
   let open = false
-  let origin = 'organize'
+  // 复用页面结构，不复制事件处理器。引导内只写示例状态。
+  function template(selector) {
+    const node = document.querySelector(selector).cloneNode(true)
+    node.hidden = false
+    node.classList.remove('page')
+    if (node.id) node.id = 'vt-' + node.id
+    for (const child of node.querySelectorAll('[id]')) child.id = 'vt-' + child.id
+    for (const input of node.querySelectorAll('input')) input.value = input.defaultValue
+    for (const input of node.querySelectorAll('[name]')) input.name = 'vt-' + input.name
+    return node
+  }
+  const templates = {
+    auth: template('#auth-card'),
+    settings: template('.page[data-page=settings]'),
+    search: template('.page[data-page=search]'),
+    rules: template('.page[data-page=rules]'),
+  }
+  let returnFocus
+
   let page = 'organize'
-  let visited = new Set()
   let timer = null
   let endTimer = null
   let v = null
   let lastRenderKey = ''
 
-  const TARGETS = ['教学相关 › 实验报告', '财务与税务 › 财务报表', '规章制度 › 通知公告', '未归类']
+  const TARGETS = ['学术科研 › 实验报告', '财务与税务 › 财务报表', '规章制度 › 通知公告', '未归类']
   const STATUS = { pending: '待确认', confirmed: '已确认', conflict: '同名冲突', excluded: '已排除' }
   const PREVIEW_STEPS = [
-    { target: '#vt-filter-row', icon: '🗂', title: '整理预览 · 缩小列表范围',
-      text: '👈 左侧「文件分类」、顶部「筛选」和搜索框都能点：点分类只看某一类，点待确认/已确认/冲突/已复核只看对应状态；搜索框可以按文件名、路径或分类查找。' },
-    { target: '#vt-confirm', icon: '☑', title: '整理预览 · 勾选并确认所选',
-      text: '👈 先勾选要整理的文件（示例已勾选 2 份），再点「确认所选」。「☑ 全选」勾选当前列表，「☐ 取消勾选」清空选择。确认后文件才进入待执行。' },
-    { target: '#vt-retarget-selected', icon: '✏️', title: '整理预览 · 调整或排除',
-      text: '👈「取消确认」把已确认项撤回待确认；「排除所选」让文件留在原地不参与执行；「批量改目录…」给勾选文件统一更换目标目录。' },
-    { target: '#vt-conflicts', icon: '🔎', title: '整理预览 · 同名检查与文件行',
-      text: '👈 点「同名检查」处理重名冲突，可对比预览后选择保留两份并改名或留在原地。\n每行的「改目标…」改这一条的目标目录；「依据」打开右侧抽屉看分类理由，抽屉里还能重命名、排除或打开文件。' },
-    { target: '#vt-execute', icon: '🚀', title: '整理预览 · 执行已确认文件',
-      text: '👈 确认好文件后点「执行已确认文件（N 个文件）」：确认弹窗会列出全部目标目录，点「确认执行」才会真正移动文件。\n「删除本次整理」只删除记录，不会删除文件。', action: 'execute' },
+    { target: '#vt-filter-row', title: '整理预览 · 缩小列表范围',
+      text: '从左侧选择分类，或按文件名、路径搜索。点「需复核」查看需要人工判断的建议，再点「依据」了解原因。' },
+    { target: '#vt-confirm', title: '整理预览 · 勾选并确认所选',
+      text: '先勾选要整理的文件，再点「确认所选」。「☑ 全选」勾选当前列表，「☐ 取消勾选」清空选择。确认后文件才进入待执行。' },
+    { target: '#vt-retarget-selected', title: '整理预览 · 调整或排除',
+      text: '「取消确认」把已确认项撤回待确认；「排除所选」让文件留在原地不参与执行；「批量改目录…」给勾选文件统一更换目标目录。' },
+    { target: '#vt-conflicts', title: '整理预览 · 同名检查与文件行',
+      text: '点「同名检查」处理重名冲突，可对比预览后选择保留两份并改名或留在原地。\n每行的「改目标…」改这一条的目标目录；「依据」打开右侧抽屉看分类理由，抽屉里还能重命名、排除或打开文件。' },
+    { target: '#vt-execute', title: '整理预览 · 执行已确认文件',
+      text: '确认好文件后点「执行已确认文件（N 个文件）」：确认弹窗会列出全部目标目录，点「确认执行」才会真正移动文件。\n只有从未执行的待确认任务可以删除记录，文件会保留。', action: 'execute' },
   ]
   const SETTINGS_STEPS = [
-    { target: '#vt-model-source', icon: '🧠', title: '设置 · 选择分析方式',
-      text: '👈 第一次使用一般没有本地模型：不装模型也能用，默认「本地规则」就可以开始整理。\n电脑装有 Ollama / LM Studio 时，可以切换为本地模型。' },
-    { target: '#vt-detect-model', icon: '🔍', title: '设置 · 检测本机模型',
-      text: '👈 点「检测本机模型」，发现可用服务后会自动保存并切换为本地模型，不需要再点「保存模型配置」。' },
-    { target: '#vt-model-actions', icon: '🧪', title: '设置 · 其他配置操作',
-      text: '👈「保存模型配置」用于手动保存；「测试连接」检查服务是否可达；「查看发送预览」查看会发给模型的文件名、路径、类型和有限正文片段。', nextPage: 'rules' },
+    { target: '#vt-model-source', title: '设置 · 选择分析方式',
+      text: '默认使用本地规则。启用本地模型后，规则难以判断的文件会交给模型处理。你还可以在「界面外观」预览深色或浅色。' },
+    { target: '#vt-detect-model', title: '设置 · 检测本机模型',
+      text: '点「检测本机模型」，发现可用服务后会自动保存并切换为本地模型，不需要再点「保存模型配置」。' },
+    { target: '#vt-model-actions', title: '设置 · 其他配置操作',
+      text: '「运行状态」可查看服务是否可用，展开诊断数据可查看详情。「测试连接」检查服务是否可达；「查看发送预览」查看会发给模型的文件名、路径、类型和有限正文片段。', nextPage: 'rules' },
   ]
   const RULES_STEPS = [
-    { target: '#vt-rule-template', icon: '🏷', title: '规则 · 重命名模板与正文改名',
-      text: '👈 同名冲突自动改名会使用这里的模板（必须保留 {name}{n}{ext}）。\n下方开关可以按正文关键词自动生成文件名。' },
-    { target: '#vt-rule-exclusions', icon: '🚫', title: '规则 · 长期排除名单',
-      text: '👈 点「选择目录…」选中的目录会立即加入并自动保存，不需要再点保存；关键词或后缀输入后按回车也会自动保存。被排除的内容在扫描时会跳过。', nextPage: 'organize' },
+    { target: '#vt-rule-template', title: '规则 · 重命名模板与正文改名',
+      text: '同名冲突自动改名会使用这里的模板（必须保留 {name}{n}{ext}）。\n开启正文改名后，可在预览中核对建议文件名。' },
+    { target: '#vt-rule-exclusions', title: '规则 · 长期排除名单',
+      text: '点「选择目录…」选中的目录会立即加入并自动保存，不需要再点保存；关键词或后缀输入后按回车也会自动保存。被排除的内容在扫描时会跳过。', nextPage: 'organize' },
   ]
   const COLLISION_STEPS = [
-    { target: '#vt-collision-row', icon: '🔍', title: '同名处理 · 查看冲突与两种策略',
-      text: '👈 目标目录已有同名文件时，冲突会列在这里。\n先点「对比预览」左右比较两份内容；「改目标目录」可以换个目标。处理方式可选「保留并留在原地」（当前文件不动）或「保留两份并改名」（自动编号）；需要自己起名就点「自定义重命名」。' },
-    { target: '#vt-collision-apply', icon: '🛠', title: '同名处理 · 批量策略与应用',
-      text: '👈 上方可以「全选」、用「批量选择策略」统一设置；确认后点「应用勾选项」。\n应用完成会回到整理预览，文件一份都不会丢；随时可点「返回整理预览」。', action: 'apply-collision' },
+    { target: '#vt-collision-row', title: '同名处理 · 查看冲突与两种策略',
+      text: '目标目录已有同名文件时，冲突会列在这里。\n先点「对比预览」左右比较两份内容；「改目标目录」可以换个目标。处理方式可选「保留并留在原地」（当前文件不动）或「保留两份并改名」（自动编号）；需要自己起名就点「自定义重命名」。' },
+    { target: '#vt-collision-apply', title: '同名处理 · 批量策略与应用',
+      text: '上方可以「全选」、用「批量选择策略」统一设置；确认后点「应用勾选项」。\n应用完成会回到整理预览，文件一份都不会丢；随时可点「返回整理预览」。', action: 'apply-collision' },
   ]
 
   function sampleRows() {
     return [
-      { id: 'f1', name: '实验报告.pdf', fromDir: '课程资料', toDir: '教学相关 › 实验报告', tier: '依据充分', status: 'pending', category: '教学相关',
+      { id: 'f1', name: '实验报告.pdf', fromDir: '课程资料', toDir: '学术科研 › 实验报告', tier: '依据充分', status: 'pending', category: '学术科研',
         reason: '正文包含实验目的、实验步骤和实验结论，用途明确。' },
       { id: 'f2', name: '财务报表.md', fromDir: '财务报表', toDir: '财务与税务 › 财务报表', tier: '依据一般', status: 'pending', category: '财务与税务',
         reason: '文件名指向财务报表，正文可读但缺少独立佐证。' },
@@ -56,8 +73,13 @@ function setupGuide() {
         reason: '正文包含发布部门、通知事项和生效日期。' },
       { id: 'f4', name: '通知公告.docx', fromDir: '旧资料', toDir: '规章制度 › 通知公告', tier: '需复核', status: 'conflict', category: '规章制度',
         reason: '与另一份同名文件指向同一目标目录，请先处理同名冲突。' },
-      { id: 'f5', name: '扫描件.png', fromDir: '下载', toDir: '未归类', tier: '需复核', status: 'pending', category: '未归类',
-        reason: '图片正文无法提取，暂时保留在「未归类」，可以改目标或打开核对。' },
+      { id: 'f5', name: '扫描件.pdf', fromDir: '下载', toDir: '未归类', tier: '需复核', status: 'pending', category: '未归类',
+        reason: '扫描件正文无法提取，暂时保留在「未归类」，可以改目标或打开核对。' },
+      ...[['image', '照片.png', '图片'], ['archive', '备份.zip', '压缩包'], ['video', '片段.mp4', '视频']]
+        .map(([id, name, leaf]) => ({
+          id, name, type: id, fromDir: '下载', category: '其他资料', toDir: '其他资料 › ' + leaf,
+          tier: '依据一般', status: 'pending', reason: '按文件类型归档，未依据内容判断。',
+        })),
     ]
   }
 
@@ -73,16 +95,25 @@ function setupGuide() {
       filter: 'all',
       category: 'all',
       query: '',
-      selected: new Set(['f1', 'f2']),
+      selected: new Set(),
       rows: sampleRows(),
       modal: null,
       drawer: null,
       notice: '',
       settingsNotice: '',
-      settingsDetected: false,
-      rulesNotice: '',
-      recordsNotice: '',
-      result: { items: [], reverted: false },
+      theme: $('theme-choice').value,
+      provider: 'rules',
+      modelName: '',
+      modelBaseUrl: '',
+      template: '{name}_{n}{ext}',
+      rename: false,
+      ruleType: 'dir',
+      rules: [],
+      types: new Set(['document', 'archive', 'image', 'video']),
+      excludeOpen: false,
+      batches: [],
+      historyExample: { root: 'D:\\示例记录', items: sampleRows().slice(0, 2), changedId: 'f2' },
+      result: null,
       guideStep: { settings: 0, rules: 0, preview: 0, collisions: 0 },
       collisionStrategy: 'keepBoth',
     }
@@ -101,10 +132,9 @@ function setupGuide() {
 
   function openTour() {
     stopTimers()
-    origin = document.querySelector('.page:not([hidden])')?.dataset.page ?? 'organize'
+    returnFocus = document.activeElement
     open = true
     page = 'organize'
-    visited = new Set(['organize'])
     v = freshState()
     lastRenderKey = ''
     host.hidden = false
@@ -125,7 +155,8 @@ function setupGuide() {
     const app = document.querySelector('.app')
     if (app) app.inert = false
     try { localStorage.setItem(KEY, '1') } catch { /* 存储不可用时仍可完成引导 */ }
-    showPage(origin)
+    delete host.dataset.theme
+    returnFocus?.focus({ preventScroll: true })
   }
 
   function progressLabel() {
@@ -147,9 +178,9 @@ function setupGuide() {
     return b
   }
 
-  function coach(icon, title, text, actions = []) {
+  function coach(title, text, actions = []) {
     const box = el('aside', 'vt-coach')
-    box.append(el('span', 'vt-coach-icon', icon))
+    box.setAttribute('aria-live', 'polite')
     const body = el('div', 'vt-coach-body')
     body.append(el('h3', undefined, title), el('p', undefined, text))
     if (actions.length) {
@@ -178,7 +209,8 @@ function setupGuide() {
     const target = host.querySelector('.vt-focus')
     if (!pointer || !target || !open) return
     const rect = target.getBoundingClientRect()
-    if (rect.width === 0 && rect.height === 0) {
+    const bounds = host.querySelector('.vt-main').getBoundingClientRect()
+    if (!rect.width || rect.bottom > bounds.bottom || rect.top < bounds.top) {
       pointer.style.display = 'none'
       return
     }
@@ -216,9 +248,10 @@ function setupGuide() {
     if (!step?.target) return
     const target = host.querySelector(step.target)
     if (!target) return
-    target.classList.add('vt-pulse', 'vt-focus')
+    target.classList.add('vt-focus')
     const rect = target.getBoundingClientRect()
-    if (rect.top < 74 || rect.bottom > window.innerHeight - 250) {
+    const bounds = host.querySelector('.vt-main').getBoundingClientRect()
+    if (rect.top < bounds.top + 26 || rect.bottom > bounds.bottom - 26) {
       target.scrollIntoView({ block: 'center' })
     }
     const pointer = el('div', 'vt-pointer')
@@ -243,7 +276,7 @@ function setupGuide() {
       const pendingSelected = v.rows.some((row) => v.selected.has(row.id) && row.status === 'pending')
       if (!pendingSelected) {
         actions.push({
-          label: '帮我勾选示例文件', onclick: () => { v.selected = new Set(['f1', 'f2']); v.filter = 'all'; render() },
+          label: '帮我勾选示例文件', onclick: () => { v.selected = exampleSelection(); v.filter = 'all'; render() },
           id: 'vt-step-select-example',
         })
       }
@@ -263,31 +296,26 @@ function setupGuide() {
     } else if (step.action === 'apply-collision') {
       actions.push({ label: '应用勾选项并返回 →', primary: true, onclick: applyCollision, id: 'vt-step-next-' + key })
     }
-    main.append(coach(step.icon, `${step.title}（${idx + 1}/${steps.length}）`, step.text, actions))
+    main.append(coach(`${step.title}（${idx + 1}/${steps.length}）`, step.text, actions))
   }
 
   function renderHeader() {
-    const header = el('header', 'vt-header')
-    const brand = el('div', 'vt-brand')
-    const logo = document.createElement('img')
-    logo.src = '../../FolioMind-LOGO.ico'
-    logo.alt = ''
-    const brandText = el('div')
-    brandText.append(el('strong', undefined, 'FolioMind'), el('small', undefined, '本地文件整理 · 虚拟演示'))
-    brand.append(logo, brandText)
-    const nav = el('nav', 'vt-nav')
-    for (const [id, icon, label] of [['organize', '📁', '整理'], ['settings', '🧠', '设置'], ['rules', '📝', '规则'], ['records', '📋', '记录'], ['search', '🔍', '查找']]) {
+    const header = el('header', 'app-header vt-header')
+    const brand = document.querySelector('.app .brand').cloneNode(true)
+    const nav = $('nav').cloneNode(true)
+    nav.id = 'vt-nav'
+    for (const tab of nav.querySelectorAll('button')) {
+      const id = tab.dataset.page
       const active = page === id || (page === 'collisions' && id === 'organize')
-      const tab = button(icon + ' ' + label, active ? 'is-active' : visited.has(id) ? 'vt-visited' : '', () => {
-        visited.add(page)
-        page = id
-        render()
-      }, 'vt-nav-' + id)
-      nav.append(tab)
+      tab.id = 'vt-nav-' + id
+      tab.classList.toggle('is-active', active)
+      tab.removeAttribute('aria-current')
+      if (active) tab.setAttribute('aria-current', 'page')
+      tab.onclick = () => { page = id; render() }
     }
-    const progress = el('div', 'vt-progress', '虚拟整理 · ' + progressLabel())
-    const exit = button('退出引导', 'btn btn-sm vt-exit', finish, 'vt-exit')
-    header.append(brand, nav, progress, exit)
+    const controls = el('div', 'row vt-controls')
+    controls.append(el('span', 'vt-progress', '演示 · ' + progressLabel()), button('退出引导', 'btn btn-sm', finish, 'vt-exit'))
+    header.append(brand, nav, controls)
     return header
   }
 
@@ -299,14 +327,32 @@ function setupGuide() {
 
   function resetOrganize() {
     stopTimers()
-    v = freshState()
+    const { theme, rules, batches, provider, modelName, modelBaseUrl, template, rename } = v
+    v = { ...freshState(), theme, rules, batches, provider, modelName, modelBaseUrl, template, rename }
     page = 'organize'
     lastRenderKey = ''
     render()
   }
 
+  function exampleSelection() {
+    return new Set(v.rows.filter(row => row.status === 'pending').slice(0, 2).map(row => row.id))
+  }
+
   function startScan() {
     stopTimers()
+    const exclusions = [...v.exclusions, ...v.rules]
+    v.rows = sampleRows().filter(row => v.types.has(row.type || 'document') && !exclusions.some(entry => {
+      const [type, ...parts] = entry.split('：')
+      const value = parts.join('：').toLowerCase()
+      if (type === '目录') return row.fromDir === value
+      if (type === '后缀') return row.name.toLowerCase().endsWith('.' + value.replace(/^\./, ''))
+      return row.name.toLowerCase().includes(value)
+    }))
+    if (!v.rows.length) {
+      $('vt-status').textContent = '没有匹配的示例文件，请调整文件类型或排除项。'
+      return
+    }
+    v.selected = exampleSelection()
     v.stage = 'scanning'
     v.scanPercent = 0
     v.scanPaused = false
@@ -343,7 +389,7 @@ function setupGuide() {
     const text = document.getElementById('vt-scan-text')
     const toggle = document.getElementById('vt-scan-toggle')
     if (bar) bar.style.width = v.scanPercent + '%'
-    if (text) text.textContent = (v.scanPaused ? '已暂停：' : '扫描中（classifying）：') + v.scanPercent + '% · 匹配 ' + Math.min(5, Math.floor(v.scanPercent / 20)) + ' · 跳过 0 · 失败 0'
+    if (text) text.textContent = (v.scanPaused ? '已暂停：' : '分析中：') + v.scanPercent + '% · 匹配 ' + Math.floor(v.rows.length * v.scanPercent / 100) + ' · 跳过 0 · 失败 0'
     if (toggle) toggle.textContent = v.scanPaused ? '继续' : '暂停'
   }
 
@@ -358,118 +404,95 @@ function setupGuide() {
   }
 
   function renderAuth(main) {
-    const card = el('div', 'vt-card')
-    const head = el('div', 'vt-card-head')
-    head.append(el('h2', undefined, '📁 STEP 1 · 选择范围与隐私'))
-    if (v.picked) head.append(el('span', 'hint', '已选择 1 个整理目录'))
-    card.append(head)
-    if (!v.picked) {
-      const row = el('div', 'row')
-      row.append(button('选择目录…', 'btn btn-primary vt-pulse', () => {
-        v.modal = { kind: 'picker', selected: v.pickedPath }
-        render()
-      }, 'vt-pick-dir'), el('span', 'hint', '可选择多个目录，扫描和预览不会改动原文件。'))
-      card.append(row)
-      card.append(el('p', 'hint', '尚未选择目录'))
-      const opts = button('▸ 高级选项', 'btn btn-sm', () => { v.advanced = !v.advanced; render() }, 'vt-advanced')
-      card.append(el('div', 'row', undefined))
-      card.lastChild.append(opts)
-      if (v.advanced) card.append(renderFileTypes())
-      card.append(el('div', 'hint', '本次排除项（长期排除请前往「规则」页）'))
-      const exRow = el('div', 'row')
-      exRow.append(button('添加排除目录…', 'btn', () => {
-        if (!v.exclusions.includes('D:\\课程资料\\旧资料')) v.exclusions.push('D:\\课程资料\\旧资料')
-        render()
-      }, 'vt-add-exclusion'), button('添加关键词', 'btn', () => {
-        if (!v.exclusions.includes('关键词：草稿')) v.exclusions.push('关键词：草稿')
-        render()
-      }), button('添加后缀', 'btn', () => {
-        if (!v.exclusions.includes('后缀：.tmp')) v.exclusions.push('后缀：.tmp')
-        render()
-      }))
-      card.append(exRow)
-      card.append(renderExclusions())
-      const start = button('开始扫描', 'btn btn-primary', startScan, 'vt-scan')
-      start.disabled = true
-      const row2 = el('div', 'row')
-      row2.style.marginTop = '14px'
-      row2.append(start)
-      card.append(row2)
-    } else {
-      const chips = el('div', 'row')
-      const chip = el('span', 'vt-chip is-active', v.pickedPath)
-      chips.append(chip, button('✕ 移除', 'btn btn-sm', () => { v.picked = false; v.stage = 'auth'; render() }, 'vt-remove-dir'))
-      card.append(chips)
-      const adv = button(v.advanced ? '▾ 高级选项（文件类型）' : '▸ 高级选项（文件类型）', 'btn btn-sm', () => { v.advanced = !v.advanced; render() }, 'vt-advanced')
-      const advRow = el('div', 'row')
-      advRow.style.marginTop = '10px'
-      advRow.append(adv)
-      card.append(advRow)
-      if (v.advanced) card.append(renderFileTypes())
-      card.append(el('p', 'hint', '本次排除项（长期排除请前往「规则」页）'))
-      const exRow = el('div', 'row')
-      exRow.append(button('添加排除目录…', 'btn', () => {
-        if (!v.exclusions.includes('D:\\课程资料\\旧资料')) v.exclusions.push('D:\\课程资料\\旧资料')
-        render()
-      }, 'vt-add-exclusion'), button('添加关键词', 'btn', () => {
-        if (!v.exclusions.includes('关键词：草稿')) v.exclusions.push('关键词：草稿')
-        render()
-      }), button('添加后缀', 'btn', () => {
-        if (!v.exclusions.includes('后缀：.tmp')) v.exclusions.push('后缀：.tmp')
-        render()
-      }))
-      card.append(exRow)
-      card.append(renderExclusions())
-      const start = button('开始扫描', 'btn btn-primary vt-pulse', startScan, 'vt-scan')
-      const row2 = el('div', 'row')
-      row2.style.marginTop = '14px'
-      row2.append(start)
-      card.append(row2)
+    const card = templates.auth.cloneNode(true)
+    const get = id => card.querySelector('#vt-' + id)
+    const pick = get('pick-dir')
+    pick.classList.toggle('btn-primary', !v.picked)
+    pick.querySelector('span').textContent = v.picked ? '更换示例目录' : '选择文件夹'
+    pick.onclick = () => {
+      v.modal = { kind: 'picker', selected: v.pickedPath }
+      render()
     }
+    const zone = get('folder-zone')
+    zone.ondragover = event => event.preventDefault()
+    zone.ondrop = event => { event.preventDefault(); pick.click() }
+    if (v.picked) {
+      zone.querySelector('h3').textContent = '已选 1 个文件夹'
+      const chip = el('li', 'chip')
+      const remove = button('×', '', () => { v.picked = false; render() }, 'vt-remove-dir')
+      remove.setAttribute('aria-label', '移除示例文件夹')
+      chip.append(el('span', '', v.pickedPath), remove)
+      get('dir-list').append(chip)
+    }
+    const scan = get('scan')
+    scan.onclick = startScan
+    scan.disabled = !v.picked || !v.types.size
+    const types = get('scan-options')
+    types.open = v.advanced
+    types.ontoggle = () => { if (types.isConnected) v.advanced = types.open }
+    const checks = [...types.querySelectorAll('input')]
+    function refreshTypes() {
+      get('type-summary').textContent = checks.filter(input => input.checked)
+        .map(input => input.parentElement.textContent.trim()).join('、') || '请至少选择一种'
+      scan.disabled = !v.picked || !v.types.size
+    }
+    for (const input of checks) {
+      input.checked = v.types.has(input.value)
+      input.onchange = () => {
+        if (input.checked) v.types.add(input.value)
+        else v.types.delete(input.value)
+        refreshTypes()
+      }
+    }
+    refreshTypes()
+    const exclude = get('one-off')
+    exclude.open = v.excludeOpen
+    exclude.ontoggle = () => { if (exclude.isConnected) v.excludeOpen = exclude.open }
+    function updateExclusions() {
+      get('exclude-summary').textContent = v.exclusions.length ? v.exclusions.length + ' 项' : '未添加'
+      const list = get('exclude-lists')
+      list.replaceChildren()
+      for (const value of v.exclusions) {
+        const pill = el('span', 'pill', value)
+        pill.append(button('×', '', () => {
+          v.exclusions = v.exclusions.filter(item => item !== value)
+          updateExclusions()
+        }))
+        list.append(pill)
+      }
+    }
+    function add(value) {
+      if (!v.exclusions.includes(value)) v.exclusions.push(value)
+      updateExclusions()
+    }
+    get('pick-exclude-dir').disabled = !v.picked
+    get('pick-exclude-dir').onclick = () => add('目录：旧资料')
+    for (const key of ['keyword','ext']) {
+      const input = get('exclude-' + key)
+      const submit = get('add-' + key)
+      submit.onclick = () => {
+        if (!input.value.trim()) return input.focus()
+        add((key === 'ext' ? '后缀：' : '关键词：') + input.value.trim())
+        input.value = ''
+      }
+      input.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) submit.click() }
+    }
+    updateExclusions()
     main.append(card)
-    if (v.notice) main.append(el('div', 'vt-message', v.notice))
     main.append(v.picked
-      ? coach('⚙️', '第 1 步 · 选好目录后开始扫描', '已选目录显示在顶部。可以展开「高级选项」选择文件类型，也可以在「本次排除项」里排除目录、关键词或后缀。\n确认后点击「开始扫描」。', [
-        { label: '开始扫描', primary: true, onclick: startScan, id: 'vt-coach-scan' },
-      ])
-      : coach('📁', '第 1 步 · 先选择要整理的目录', '点击「选择目录…」，会在虚拟的系统窗口里选择文件夹。这里只是模拟，不会读取或改动你电脑上的真实文件。\n也可以先点上方「🧠 设置」「📝 规则」看看新手引导。', [
-        { label: '直接选择示例目录', primary: true, onclick: () => { v.picked = true; render() }, id: 'vt-pick-example' },
-        { label: '先看设置页 →', onclick: () => { page = 'settings'; render() }, id: 'vt-auth-settings' },
-        { label: '先看规则页 →', onclick: () => { page = 'rules'; render() }, id: 'vt-auth-rules' },
+      ? coach('第 1 步 · 检查扫描范围', '展开「文件类型」或「本次排除」调整示例范围。点击「开始扫描」生成建议，预览时仍可调整。')
+      : coach('第 1 步 · 选择范围与隐私', '点击「选择文件夹」体验完整流程。引导只使用示例文件，不会访问你的目录。实际整理时也能拖入一个文件夹，再通过系统窗口确认。', [
+        { label: '直接使用示例目录', primary: true, onclick: () => { v.picked = true; render() }, id: 'vt-pick-example' },
+        { label: '了解设置', onclick: () => { page = 'settings'; render() }, id: 'vt-auth-settings' },
       ]))
-  }
-
-  function renderFileTypes() {
-    const row = el('div', 'row')
-    row.style.marginTop = '8px'
-    for (const label of ['📄 文档', '🗜 压缩包', '🖼 图片', '🎬 视频']) {
-      const labelNode = el('label', 'vt-check')
-      const check = document.createElement('input')
-      check.type = 'checkbox'
-      check.checked = true
-      labelNode.append(check, label)
-      row.append(labelNode)
-    }
-    return row
-  }
-
-  function renderExclusions() {
-    const row = el('div', 'row')
-    row.style.marginTop = '8px'
-    if (!v.exclusions.length) {
-      row.append(el('span', 'hint', '暂无本次排除项'))
-    } else {
-      for (const item of v.exclusions) row.append(el('span', 'vt-chip', item))
-    }
-    return row
   }
 
   function renderScanning(main) {
     const card = el('div', 'vt-card')
     const head = el('div', 'vt-card-head')
-    head.append(el('h2', undefined, '🔍 STEP 2 · 分析文件'))
+    head.append(el('h2', undefined, '分析文件'))
     card.append(head)
-    const text = el('p', undefined, '扫描中（classifying）：0% · 匹配 0 · 跳过 0 · 失败 0')
+    const text = el('p', undefined, '分析中：0% · 匹配 0 · 跳过 0 · 失败 0')
     text.id = 'vt-scan-text'
     card.append(text)
     const progress = el('div', 'vt-scan-progress')
@@ -491,19 +514,20 @@ function setupGuide() {
     }, 'vt-scan-cancel'))
     card.append(row)
     main.append(card)
-    main.append(coach('🔍', '第 2 步 · 等待扫描完成', '进度条会显示枚举、解析与分类进度。可以点「暂停」「继续」或「取消扫描」。\n扫描只生成分类建议，不会移动或修改任何文件。', [
+    main.append(coach('第 2 步 · 等待扫描完成', '进度条会显示枚举、解析与分类进度。可以点「暂停」「继续」或「取消扫描」。\n扫描只生成分类建议，不会移动或修改任何文件。', [
       { label: '跳过等待，直接看预览', onclick: skipScan, id: 'vt-skip-scan' },
     ]))
     updateScanDom()
   }
+
+  const needsReview = row => row.tier === '需复核' && row.status === 'pending'
 
   function visibleRows() {
     const query = v.query.trim().toLowerCase()
     return v.rows.filter((row) => {
       if (v.category !== 'all' && row.category !== v.category) return false
       if (v.filter !== 'all') {
-        if (v.filter === 'reviewed') return false
-        if (row.status !== v.filter) return false
+        if (v.filter === 'reviewed' ? !needsReview(row) : row.status !== v.filter) return false
       }
       if (!query) return true
       return [row.name, row.fromDir, row.toDir, row.category].some((text) => text.toLowerCase().includes(query))
@@ -535,13 +559,14 @@ function setupGuide() {
     const card = el('div', 'vt-card')
     const head = el('div', 'vt-card-head')
     const h2 = el('h2')
-    h2.append(el('span', 'step-chip', 'STEP 3'), document.createTextNode(' 整理预览'))
+    h2.append(el('span', 'step-chip', '第 3 步'), document.createTextNode(' 整理预览'))
     head.append(h2, el('span', 'hint', `共 ${v.rows.length} 条 · 已确认 ${confirmed.length} · 已排除 ${excluded}`),
       button('重新选目录', 'btn', resetOrganize, 'vt-restart'))
     card.append(head)
     const searchRow = el('div', 'row')
     const search = document.createElement('input')
-    search.type = 'search'
+    search.type = 'text'
+    search.setAttribute('aria-label', '搜索示例文件')
     search.placeholder = '在「本次整理」中搜索'
     search.value = v.query
     search.id = 'vt-search'
@@ -551,8 +576,8 @@ function setupGuide() {
     const filterRow = el('div', 'vt-toolbar')
     filterRow.id = 'vt-filter-row'
     filterRow.append(el('strong', undefined, '筛选'))
-    for (const [key, label] of [['all', '全部'], ['pending', '待确认'], ['confirmed', '已确认'], ['conflict', '冲突'], ['reviewed', '已复核']]) {
-      const count = key === 'all' ? v.rows.length : key === 'reviewed' ? 0 : v.rows.filter((row) => row.status === key).length
+    for (const [key, label] of [['all', '全部'], ['pending', '待确认'], ['confirmed', '已确认'], ['conflict', '冲突'], ['reviewed', '需复核']]) {
+      const count = key === 'all' ? v.rows.length : key === 'reviewed' ? v.rows.filter(needsReview).length : v.rows.filter((row) => row.status === key).length
       const chip = button(`${label} ${count}`, 'vt-chip' + (v.filter === key ? ' is-active' : ''), () => { v.filter = key; render() }, 'vt-filter-' + key)
       filterRow.append(chip)
     }
@@ -589,7 +614,8 @@ function setupGuide() {
     runRow.append(el('strong', undefined, '整理'))
     const execute = button(`执行已确认文件（${confirmed.length} 个文件）`, 'btn btn-sm btn-primary', openExecuteModal, 'vt-execute')
     execute.disabled = confirmed.length === 0
-    runRow.append(execute, button('删除本次整理', 'btn btn-sm btn-danger', () => setNotice('只删除本次整理的扫描建议与记录，不会删除任何用户文件。'), 'vt-delete'))
+    runRow.append(execute)
+    if (!v.result) runRow.append(button('删除本次整理', 'btn btn-sm btn-danger', () => setNotice('只删除本次整理的扫描建议与记录，不会删除任何用户文件。'), 'vt-delete'))
     card.append(runRow)
     if (v.notice) card.append(el('div', 'vt-message', v.notice))
     const header = el('div', 'vt-table-head')
@@ -658,7 +684,8 @@ function setupGuide() {
   function doExecute() {
     const rows = confirmedRows()
     if (!rows.length) return
-    v.result = { items: rows.map((row) => ({ ...row, result: 'success' })), reverted: false }
+    v.result = { items: rows.map((row) => ({ ...row, result: 'success' })), root: v.pickedPath }
+    v.batches.push(v.result)
     v.rows = v.rows.filter((row) => row.status !== 'confirmed')
     v.stage = 'result'
     v.modal = null
@@ -701,7 +728,7 @@ function setupGuide() {
     const card = el('div', 'vt-card')
     const head = el('div', 'vt-card-head')
     const h2 = el('h2')
-    h2.append(el('span', 'step-chip', 'STEP 4'), document.createTextNode(' 执行结果'))
+    h2.append(el('span', 'step-chip', '第 4 步'), document.createTextNode(' 执行结果'))
     head.append(h2, el('span', 'hint', '执行结束，请核对结果。'))
     card.append(head)
     const tiles = el('div', 'vt-tiles')
@@ -718,50 +745,20 @@ function setupGuide() {
         if (!remaining) return setNotice('全部文件已整理完成，可以开始下一轮整理。')
         v.stage = 'preview'
         v.filter = 'all'
+        v.category = 'all'
+        v.query = ''
+        v.selected = exampleSelection()
         v.guideStep.preview = 0
         v.notice = '已回到整理预览，可以继续核对剩余文件。'
         render()
       }, 'vt-continue'),
-      button('开始下一轮整理', 'btn', () => setNotice('真实使用时这里会回到授权页，选择新的目录开始下一轮。'), 'vt-new-round'),
+      button('开始下一轮整理', 'btn', resetOrganize, 'vt-new-round'),
     )
     card.append(buttons)
     if (v.notice) card.append(el('div', 'vt-message', v.notice))
-    const header = el('div', 'vt-table-head')
-    header.append(el('span'), el('span', undefined, '结果'), el('span', undefined, '文件 · 原路径 → 目标路径'), el('span', undefined, '状态'), el('span', undefined, '操作'))
-    card.append(header)
-    for (const row of v.result.items) {
-      const line = el('div', 'vt-row')
-      const check = el('span')
-      const resultTag = el('span', 'vt-tag ok', v.result.reverted ? '已撤销' : '成功')
-      const move = el('div')
-      move.append(el('div', 'vt-move-name', row.name))
-      const route = el('div', 'vt-move-route')
-      route.append(el('span', undefined, row.fromDir), el('span', undefined, '→'), el('span', 'vt-move-to', row.toDir))
-      move.append(route)
-      const status = el('span', 'vt-tag ' + (v.result.reverted ? 'excluded' : 'ok'), v.result.reverted ? '已还原' : '成功')
-      const actions = el('div', 'vt-actions')
-      actions.append(button('定位', 'btn btn-sm', () => setNotice('虚拟演示：真实使用时会在文件资源管理器中定位文件。')))
-      line.append(check, resultTag, move, status, actions)
-      card.append(line)
-    }
-    const revertRow = el('div', 'row')
-    revertRow.style.marginTop = '16px'
-    revertRow.append(
-      button('撤销所选批次', 'btn btn-danger', () => {
-        v.result.reverted = true
-        v.notice = `已撤销 ${v.result.items.length} 项，空出来的分类目录已自动清理；被修改或被占用的项不会覆盖。`
-        render()
-      }, 'vt-revert'),
-      button('仅撤销本批可恢复项', 'btn', () => {
-        v.result.reverted = true
-        v.notice = '仅撤销可恢复项；被修改或被占用的文件会跳过并说明原因。'
-        render()
-      }, 'vt-revert-safe'),
-      el('span', 'hint', '撤销前会确认范围；被修改或被占用的项标「不可恢复」，绝不覆盖'),
-    )
-    card.append(revertRow)
+    renderBatch(card, v.result)
     main.append(card)
-    main.append(coach('🎉', '第 4 步 · 执行结果', '刚才点击「确认执行」的真实动作就是这样：文件移动到目标目录，执行结果逐条记录。\n• 继续整理：未完成时返回预览继续核对剩余文件；开始下一轮整理：回到授权页。\n• 撤销所选批次 / 仅撤销本批可恢复项：安全还原成功项，空分类目录会自动清理。', [
+    main.append(coach('第 4 步 · 执行结果', '点击目录查看这一批的文件。可继续整理剩余文件，也可以演练撤销。退出演示后，所有示例操作都会清空。', [
       { label: '完成引导', primary: true, onclick: finish, id: 'vt-done' },
       { label: '再演示一次', onclick: resetOrganize, id: 'vt-again' },
       { label: '看看记录页', onclick: () => { page = 'records'; render() }, id: 'vt-go-records' },
@@ -769,6 +766,7 @@ function setupGuide() {
   }
 
   function openCollisions() {
+    if (!v.rows.some(row => row.status === 'conflict')) return applyCollision()
     page = 'collisions'
     v.guideStep.collisions = 0
     v.modal = null
@@ -787,6 +785,7 @@ function setupGuide() {
       return
     }
     if (v.collisionStrategy === 'keepBoth') {
+      conflict.originalName = conflict.name
       conflict.name = conflict.name.replace(/(\.[^.]+)$/, '_2$1')
       conflict.status = 'pending'
       conflict.reason = '同名冲突已处理：保留两份并自动改名。'
@@ -895,7 +894,21 @@ function setupGuide() {
     if (!modal) return null
     const backdrop = el('div', 'vt-modal-backdrop')
     const box = el('div', 'vt-modal')
-    if (modal.kind === 'picker') {
+    if (modal.kind === 'undo') {
+      const { batch, safe } = modal
+      box.append(el('h3', '', '确认撤销当前批次？'),
+        el('p', '', (safe ? '仅还原可恢复项。' : '') + '本批有 ' + batch.items.length + ' 个示例文件。内容已修改或被占用的文件不会被覆盖。'))
+      const actions = el('div', 'vt-modal-actions')
+      actions.append(button('取消', 'btn', () => { v.modal = null; render() }),
+        button('确认撤销', 'btn btn-danger', () => {
+          batch.revert = { items: batch.items.map(row => row.id === batch.changedId
+            ? { executionItemId: row.id, result: 'notRecoverable', reason: '移动后文件内容已修改，无法安全还原。' }
+            : { executionItemId: row.id, result: 'reverted' }) }
+          v.modal = null
+          render()
+        }, 'vt-confirm-revert'))
+      box.append(actions)
+    } else if (modal.kind === 'picker') {
       box.append(el('h3', undefined, '📂 选择要整理的目录'))
       const picker = el('div', 'vt-picker')
       for (const path of ['D:\\课程资料', 'D:\\桌面\\待整理', 'D:\\下载']) {
@@ -944,8 +957,8 @@ function setupGuide() {
     } else if (modal.kind === 'execute') {
       box.append(el('h3', undefined, '确认执行移动？'))
       box.append(el('p', undefined, `将移动 ${modal.count} 个文件到 ${modal.targets.length} 个目标目录：`))
-      for (const target of modal.targets) box.append(el('p', 'hint', 'D:\\课程资料\\' + target.replaceAll(' › ', '\\')))
-      box.append(el('p', 'hint', '每条都会先写事务日志，再移动并校验哈希；撤销窗口 24 小时。被修改或被占用的文件将被标记为不可恢复，绝不覆盖。'))
+      for (const target of modal.targets) box.append(el('p', 'hint', v.pickedPath + '\\' + target.replaceAll(' › ', '\\')))
+      box.append(el('p', 'hint', '这里只演示移动。实际整理时，请先核对目标目录，再确认执行。'))
       const actions = el('div', 'vt-modal-actions')
       actions.append(
         button('取消', 'btn', () => { v.modal = null; render() }),
@@ -989,164 +1002,178 @@ function setupGuide() {
   }
 
   function renderSettings(main) {
-    const card = el('div', 'vt-card')
-    const head = el('div', 'vt-card-head')
-    head.append(el('h2', undefined, '设置'), el('span', 'hint', '首次使用先看这里'))
-    card.append(head)
-    const form = el('div', 'vt-form')
-    const field = (label, control) => { const wrap = el('label'); wrap.append(el('span', undefined, label), control); return wrap }
-    const provider = document.createElement('select')
+    const panel = templates.settings.cloneNode(true)
+    panel.className = 'vt-panel'
+    const get = id => panel.querySelector('#vt-' + id)
+    get('guide-replay').remove()
+    const theme = get('theme-choice')
+    theme.value = v.theme
+    theme.onchange = () => {
+      v.theme = theme.value
+      host.dataset.theme = v.theme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : v.theme
+    }
+    const provider = get('set-modelProvider')
     provider.id = 'vt-model-source'
-    provider.append(new Option('本地规则（不联网，默认）', 'rules'), new Option('本地模型（Ollama / LM Studio，本机）', 'local'))
-    provider.value = v.settingsDetected ? 'local' : 'rules'
-    const baseUrl = document.createElement('input')
-    baseUrl.placeholder = 'http://127.0.0.1:11434/v1'
-    baseUrl.value = v.settingsDetected ? 'http://127.0.0.1:11434/v1' : ''
-    const modelName = document.createElement('input')
-    modelName.placeholder = 'qwen2.5:7b'
-    modelName.value = v.settingsDetected ? 'qwen2.5:7b' : ''
-    form.append(field('模型来源', provider), field('本机服务地址', baseUrl), field('模型名', modelName))
-    card.append(form)
-    const row = el('div', 'row')
-    row.id = 'vt-model-actions'
-    row.style.marginTop = '14px'
-    row.append(
-      button('保存模型配置', 'btn btn-primary', () => { v.settingsNotice = '模型配置已保存（虚拟演示）。'; render() }),
-      button('检测本机模型', 'btn', () => {
-        v.settingsDetected = true
-        v.settingsNotice = '已发现本机服务：http://127.0.0.1:11434/v1 → qwen2.5:7b（已自动保存，无需再点保存）。'
-        if (v.guideStep.settings === 1) v.guideStep.settings = 2
-        render()
-      }, 'vt-detect-model'),
-      button('测试连接', 'btn', () => { v.settingsNotice = '连接正常（42 ms）。'; render() }),
-      button('查看发送预览', 'btn', () => { v.settingsNotice = '发送前只会展示文件名、相对路径、文件类型和有限正文片段。'; render() }),
-    )
-    card.append(row)
-    if (v.settingsNotice) card.append(el('div', 'vt-message', v.settingsNotice))
-    main.append(card)
+    provider.value = v.provider
+    provider.onchange = () => { v.provider = provider.value }
+    for (const key of ['modelName', 'modelBaseUrl']) {
+      const field = get('set-' + key)
+      field.value = v[key]
+      field.oninput = () => { v[key] = field.value }
+    }
+    const save = get('save-model-config')
+    save.parentElement.id = 'vt-model-actions'
+    const feedback = text => { v.settingsNotice = text; render() }
+    save.onclick = () => feedback('示例配置已保存，实际设置未改变。')
+    get('discover-model').id = 'vt-detect-model'
+    get('detect-model').onclick = () => {
+      v.provider = 'local'
+      v.modelBaseUrl = 'http://127.0.0.1:11434/v1'
+      v.modelName = 'qwen2.5:7b'
+      if (v.guideStep.settings === 1) v.guideStep.settings = 2
+      feedback('演示已切换至示例模型，没有检测或更改本机服务。')
+    }
+    get('test-model').onclick = () => feedback('示例连接正常。实际测试时会检查本机服务。')
+    get('preview-model').onclick = () => feedback('发送预览包含文件名、相对路径、类型和有限正文片段。')
+    get('model-status').textContent = v.settingsNotice
+    get('health').textContent = '正常（示例）'
+    get('refresh').onclick = () => feedback('实际使用时可重新检测本机服务状态。')
+    get('clear-application-data').disabled = true
+    get('clear-application-status').textContent = '演示中不可清除数据。'
+    const example = { db: { ok: true }, model: { mode: v.provider, status: 'ready' }, version: '示例版本' }
+    renderHealth(example, get('health-overview'))
+    get('log').textContent = JSON.stringify(example, null, 2)
+    main.append(panel)
     renderStepCoach(main, 'settings')
   }
 
   function renderRules(main) {
-    const card = el('div', 'vt-card')
-    const head = el('div', 'vt-card-head')
-    head.append(el('h2', undefined, '规则与偏好'))
-    card.append(head)
-    const form = el('div', 'vt-form')
-    const field = (label, control) => { const wrap = el('label'); wrap.append(el('span', undefined, label), control); return wrap }
-    const template = document.createElement('input')
-    template.id = 'vt-rule-template'
-    template.value = '{name}_{n}{ext}'
-    form.append(field('重命名模板（含 {name}{n}{ext}）', template))
-    card.append(form)
-    const checkLabel = el('label', 'vt-checkline')
-    checkLabel.id = 'vt-rule-rename'
-    const check = document.createElement('input')
-    check.type = 'checkbox'
-    checkLabel.append(check, '根据正文关键词自动生成文件名')
-    card.append(checkLabel)
-    const row = el('div', 'row')
-    row.style.marginTop = '12px'
-    row.append(button('保存规则', 'btn btn-primary', () => { v.rulesNotice = '规则已保存（虚拟演示）。'; render() }))
-    card.append(row)
-    card.append(el('h3', undefined, '长期排除名单'))
-    const ex = el('div', 'row')
-    ex.append(el('span', 'vt-chip', '目录：D:\\课程资料\\旧资料'), el('span', 'vt-chip', '关键词：草稿'), el('span', 'vt-chip', '后缀：.tmp'))
-    card.append(ex)
-    const addRow = el('div', 'row')
-    addRow.id = 'vt-rule-exclusions'
-    const keywordInput = document.createElement('input')
-    keywordInput.placeholder = '关键词，例如：草稿'
-    keywordInput.style.flex = '1'
-    keywordInput.style.minWidth = '130px'
-    const suffixInput = document.createElement('input')
-    suffixInput.placeholder = '后缀，例如：.tmp'
-    suffixInput.style.flex = '1'
-    suffixInput.style.minWidth = '120px'
-    const addKeyword = () => {
-      v.rulesNotice = '关键词「' + (keywordInput.value.trim() || '草稿') + '」已自动保存。'
+    const panel = templates.rules.cloneNode(true)
+    panel.className = 'vt-panel'
+    const get = id => panel.querySelector('#vt-' + id)
+    const name = get('set-renameTemplate')
+    name.id = 'vt-rule-template'
+    name.value = v.template
+    name.oninput = () => { v.template = name.value }
+    const toggle = get('set-suggestNamesFromContent')
+    toggle.checked = v.rename
+    toggle.onchange = () => { v.rename = toggle.checked }
+    get('save-rules').onclick = () => { get('rules-status').textContent = '示例规则已保存' }
+    get('rules-status').textContent = ''
+    const type = get('exclusion-rule-type')
+    type.parentElement.id = 'vt-rule-exclusions'
+    type.value = v.ruleType
+    type.onchange = () => { v.ruleType = type.value; render() }
+    const field = get('exclusion-rule-value')
+    const list = get('exclusion-rule-list')
+    list.replaceChildren()
+    if (!v.rules.length) list.append(emptyGuide('privacy-symbol', '尚未设置长期排除项', '选择目录，或输入关键词、后缀后按回车。'))
+    for (const value of v.rules) {
+      const row = el('div', 'chip', value)
+      row.append(button('移除', 'btn btn-sm', () => { v.rules = v.rules.filter(item => item !== value); render() }))
+      list.append(row)
+    }
+    function add(value) {
+      if (!v.rules.includes(value)) v.rules.push(value)
       render()
     }
-    const addSuffix = () => {
-      v.rulesNotice = '后缀「' + (suffixInput.value.trim() || '.tmp') + '」已自动保存。'
-      render()
+    get('pick-rule-dir').onclick = () => add('目录：旧资料')
+    field.onkeydown = event => {
+      if (event.key === 'Enter' && !event.isComposing && field.value.trim() && type.value !== 'dir') {
+        add(type.selectedOptions[0].text + '：' + field.value.trim())
+      }
     }
-    keywordInput.onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); addKeyword() } }
-    suffixInput.onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); addSuffix() } }
-    addRow.append(
-      button('选择目录…', 'btn btn-sm', () => {
-        v.rulesNotice = '选择目录后会立刻加入长期排除名单并自动保存，不需要再点保存。'
-        render()
-      }),
-      keywordInput,
-      button('添加关键词', 'btn btn-sm', addKeyword),
-      suffixInput,
-      button('添加后缀', 'btn btn-sm', addSuffix),
-    )
-    card.append(addRow)
-    card.append(el('p', 'hint', '选择目录即添加；关键词/后缀输入后按回车或点按钮即自动保存'))
-    if (v.rulesNotice) card.append(el('div', 'vt-message', v.rulesNotice))
-    main.append(card)
+    get('exclusion-status').textContent = v.rules.length ? '示例排除项已自动保存' : ''
+    main.append(panel)
     renderStepCoach(main, 'rules')
+  }
+
+  function renderBatch(card, batch, history = false) {
+    const actions = el('div', 'row')
+    const note = el('p', 'hint')
+    note.setAttribute('role', 'status')
+    const undo = safe => {
+      v.modal = { kind: 'undo', batch, safe }
+      render()
+    }
+    const label = history ? '撤销这批' : '撤销本次执行'
+    if (!batch.revert) {
+      actions.append(button(label, 'btn btn-danger', () => undo(false), history ? undefined : 'vt-revert'))
+      if (!history) actions.append(button('仅撤销本批可恢复项', 'btn', () => undo(true), 'vt-revert-safe'))
+    }
+    card.append(actions, note)
+    const items = batch.items.map(row => ({
+      id: row.id, result: 'success',
+      fromPath: [batch.root, row.fromDir, row.originalName || row.name].join('/'),
+      toPath: [batch.root, ...row.toDir.split(' › '), row.name].join('/'),
+    }))
+    renderRecordTree(card, { items, revert: batch.revert }, [batch.root], 'all', path => {
+      note.textContent = '示例位置  ' + path
+    })
+    if (batch.revert) {
+      const count = batch.revert.items.filter(item => item.result === 'reverted').length
+      note.textContent = '已撤销 ' + count + ' 项（示例）' + (count < items.length ? '，请核对不可恢复项' : '')
+      const report = el('div')
+      renderRevertItems(report, batch.revert, items)
+      card.append(report)
+    }
   }
 
   function renderRecords(main) {
     const card = el('div', 'vt-card')
-    const head = el('div', 'vt-card-head')
-    head.append(el('h2', undefined, '记录与恢复'))
-    card.append(head)
-    const tabs = el('div', 'row')
-    for (const label of ['全部', '已完成', '部分失败', '已撤销', '已取消']) tabs.append(el('span', 'vt-chip' + (label === '全部' ? ' is-active' : ''), label))
-    card.append(tabs)
-    const task = el('div', 'vt-row')
-    task.style.gridTemplateColumns = 'minmax(0,1fr) auto'
-    task.style.marginTop = '10px'
-    task.append(el('span', undefined, 'D:\\课程资料 · 5 个文件 · 已完成'), button('查看变更清单', 'btn btn-sm', () => { v.recordsNotice = '这是虚拟变更清单：原路径 → 目标路径逐条可核对。'; render() }))
-    card.append(task)
-    const detail = el('div')
-    detail.style.marginTop = '14px'
-    detail.append(el('h3', undefined, '变更清单 · D:\\课程资料'))
-    for (const row of sampleRows().filter((item) => item.status === 'pending').slice(0, 3)) {
-      const line = el('div', 'vt-row')
-      line.style.gridTemplateColumns = 'minmax(0,1fr) 80px 90px'
-      line.append(el('span', undefined, row.name + '　' + row.fromDir + ' → ' + row.toDir), el('span', 'vt-tag ok', '成功'),
-        button('撤销这批', 'btn btn-sm btn-danger', () => { v.recordsNotice = '已撤销这一批成功项，空出来的分类目录会自动清理；被修改或被占用的项不可恢复，绝不覆盖。'; render() }))
-      detail.append(line)
+    card.append(el('h2', '', '整理记录'))
+    const batches = v.batches.length ? v.batches : [v.historyExample]
+    for (const [index, batch] of batches.entries()) {
+      card.append(el('h3', '', '变更清单 · ' + batch.root + ' · 第 ' + (index + 1) + ' 批'))
+      renderBatch(card, batch, true)
     }
-    card.append(detail)
-    if (v.recordsNotice) card.append(el('div', 'vt-message', v.recordsNotice))
     main.append(card)
-    main.append(coach('📋', '记录页 · 回看整理与撤销', '每次整理完成后，这里按状态保留任务：点「查看变更清单」核对每个文件的原路径 → 目标路径和结果。\n需要还原时点击「撤销这批」；被修改或被占用的文件会标为不可恢复，绝不覆盖。', [
-      { label: '回到整理模拟 →', primary: true, onclick: () => { page = 'organize'; render() }, id: 'vt-back-organize' },
+    main.append(coach('记录页 · 回看整理与撤销', '按目录核对移动前后的位置。只要执行过一批，任务记录就会保留。撤销前会检查文件，改名、内容变更或占用等问题会在撤销结果中说明。', [
+      { label: '回到整理模拟', primary: true, onclick: () => { page = 'organize'; render() }, id: 'vt-back-organize' },
     ]))
   }
 
   function renderSearch(main) {
-    const card = el('div', 'vt-card')
-    const head = el('div', 'vt-card-head')
-    head.append(el('h2', undefined, '本地文件助手'))
-    card.append(head)
-    const scopes = el('div', 'row')
-    scopes.append(el('span', 'vt-chip is-active', '已整理记录'), el('span', 'vt-chip', '已授权索引目录'))
-    card.append(scopes)
-    const sample = el('div')
-    sample.style.marginTop = '14px'
-    sample.append(el('p', 'hint', '试试输入：「帮我找一份和演出安排有关的文件」，再继续追问「只看 PDF」「只看今年的」。'))
-    const result = el('div', 'vt-row')
-    result.style.gridTemplateColumns = 'minmax(0,1fr) 120px'
-    result.append(el('span', undefined, '📄 演出安排.pdf　→　教学相关 › 演出安排'), el('span', 'vt-tag ok', '匹配'))
-    sample.append(result)
-    card.append(sample)
-    if (v.notice) card.append(el('div', 'vt-message', v.notice))
-    main.append(card)
-    main.append(coach('🔍', '查找页 · 忘了文件名也能搜', '选择范围后输入描述，例如「帮我找一份和演出安排有关的文件」，还可以继续追问「只看 PDF」「只看今年的」。\n模型不可用时也会用本地规则理解追问；要搜索其他目录，先在「已授权索引目录」里建立索引。', [
-      { label: '回到整理模拟 →', primary: true, onclick: () => { page = 'organize'; render() }, id: 'vt-back-organize' },
+    const panel = templates.search.cloneNode(true)
+    const get = id => panel.querySelector('#vt-' + id)
+    const input = get('search-input')
+    const result = get('search-result')
+    let files = sampleRows()
+    const reset = () => {
+      input.value = ''
+      files = sampleRows()
+      result.replaceChildren()
+      panel.querySelector('.search-welcome').hidden = false
+    }
+    get('new-search').onclick = reset
+    for (const scope of panel.querySelectorAll('input[type=radio]')) {
+      scope.onchange = () => {
+        reset()
+        get('scope-note').textContent = scope.value === 'index' ? '仅使用示例索引，实际使用需先建立索引。' : ''
+      }
+    }
+    get('search-btn').onclick = () => {
+      const query = input.value.trim().toLowerCase()
+      if (!query) return
+      panel.querySelector('.search-welcome').hidden = true
+      const token = query.replace(/^只看\s*/, '')
+      files = (query.startsWith('只看') ? files : sampleRows()).filter(row =>
+        [row.name, row.toDir, row.reason].join(' ').toLowerCase().includes(token))
+      result.replaceChildren(el('p', '', input.value))
+      for (const row of files) result.append(el('p', '', row.name + ' · ' + row.toDir))
+      if (!files.length) result.append(el('p', 'hint', '示例中没有匹配项，试试「实验」。'))
+      input.value = ''
+    }
+    input.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) get('search-btn').click() }
+    main.append(panel)
+    main.append(coach('查找文件 · 按内容或类型筛选', '输入「实验」，再追问「只看 PDF」。演示仅匹配示例关键词，不会检索本机文件。', [
+      { label: '回到整理模拟', primary: true, onclick: () => { page = 'organize'; render() }, id: 'vt-back-organize' },
     ]))
   }
 
   function render() {
     if (!open) return
-    const previousScroll = host.scrollTop
+    const previousScroll = host.querySelector('.vt-main')?.scrollTop ?? 0
     const key = page + ':' + (page === 'organize' ? v.stage : '')
     host.replaceChildren(renderHeader())
     const main = el('main', 'vt-main')
@@ -1161,15 +1188,32 @@ function setupGuide() {
     else if (page === 'records') renderRecords(main)
     else renderSearch(main)
     host.append(main)
+    if (page === 'organize' && v.stage === 'scanning') updateScanDom()
+    const panel = main.querySelector('.vt-coach')
+    if (panel) host.append(panel)
     const modal = renderModal()
-    if (modal) host.append(modal)
-    host.scrollTop = key === lastRenderKey ? previousScroll : 0
+    if (modal) {
+      for (const child of host.children) child.inert = true
+      host.append(modal)
+      modal.querySelector('button')?.focus()
+    }
+    main.scrollTop = key === lastRenderKey ? previousScroll : 0
     lastRenderKey = key
     applyFocus()
   }
 
-  host.addEventListener('scroll', () => { if (open) positionPointer() }, { passive: true })
+  host.addEventListener('scroll', () => { if (open) positionPointer() }, { passive: true, capture: true })
   window.addEventListener('resize', () => { if (open) positionPointer() })
+  window.addEventListener('keydown', event => {
+    if (!open || event.key !== 'Escape') return
+    event.stopImmediatePropagation()
+    event.preventDefault()
+    if (v.modal || v.drawer) {
+      v.modal = null
+      v.drawer = null
+      render()
+    } else finish()
+  }, true)
   $('guide-replay').onclick = openTour
   let seen = false
   try { seen = localStorage.getItem(KEY) === '1' } catch { /* 使用首次启动流程 */ }

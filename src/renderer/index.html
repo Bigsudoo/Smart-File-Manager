@@ -404,32 +404,11 @@
       dialog p,dialog .list-card { overflow-wrap:anywhere; }
       dialog select { margin-top:8px; }
       .virtual-tour { position:fixed; inset:0; z-index:100; background:var(--bg); overflow:auto; display:flex; flex-direction:column; }
-      .vt-header { display:flex; align-items:center; gap:16px; padding:10px 20px; background:var(--surface); border-bottom:1px solid var(--border); position:sticky; top:0; z-index:3; min-height:64px; }
-      .vt-brand { display:flex; align-items:center; gap:10px; font-weight:700; }
-      .vt-brand img { width:36px; height:36px; object-fit:contain; }
-      .vt-brand small { display:block; color:var(--muted); font-size:11px; font-weight:400; }
-      .vt-nav { display:flex; gap:4px; margin-left:8px; flex-wrap:wrap; }
-      .vt-nav button { display:inline-flex; align-items:center; gap:6px; border:0; background:transparent; padding:8px 11px; border-radius:8px; color:var(--muted); font-size:13px; }
-      .vt-nav button.is-active { background:var(--accent-weak); color:var(--accent-strong); font-weight:600; }
-      .vt-nav button.vt-visited { color:var(--accent-strong); }
-      .vt-progress { margin-left:auto; font-size:12px; color:var(--muted); white-space:nowrap; }
-      .vt-main { flex:1; width:100%; max-width:1160px; margin:0 auto; padding:22px 28px 210px; display:flex; flex-direction:column; gap:16px; }
-      .vt-coach { position:fixed; left:50%; bottom:64px; transform:translateX(-50%); width:min(920px,calc(100vw - 32px)); z-index:5; background:var(--surface); border:2px solid var(--accent); border-radius:14px; box-shadow:0 12px 48px rgba(16,24,40,.28); padding:14px 18px; display:flex; gap:12px; align-items:flex-start; }
-      .vt-coach-icon { font-size:24px; line-height:1.2; }
-      .vt-coach-body { flex:1; min-width:0; }
-      .vt-coach h3 { margin:0 0 4px; font-size:16px; font-weight:800; color:var(--text); }
-      .vt-coach p { margin:0; color:var(--text); font-size:13px; font-weight:600; line-height:1.75; white-space:pre-line; }
-      .vt-coach-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
-      #vt-exit { background:#f97316; border-color:#f97316; color:#fff; font-weight:700; padding:6px 14px; box-shadow:0 3px 10px rgba(249,115,22,.35); }
-      #vt-exit:hover { background:#ea580c; border-color:#ea580c; }
-      .vt-pulse { outline:3px solid #f97316; outline-offset:3px; box-shadow:0 0 0 7px #ffedd5; animation:vt-pulse 1.2s ease-in-out infinite; border-radius:8px; }
-      .vt-pointer { position:fixed; z-index:7; pointer-events:none; color:#f97316; font-size:22px; line-height:1; filter:drop-shadow(0 1px 1px #fff) drop-shadow(0 2px 3px rgba(0,0,0,.22)); animation:vt-bounce .7s ease-in-out infinite alternate; }
+      .vt-pointer { position:fixed; z-index:7; pointer-events:none; color:var(--accent); font-size:22px; line-height:1; }
       .vt-pointer::before { content:'▼'; display:block; }
       .vt-pointer.below::before { content:'▲'; }
       .vt-pointer.side::before { content:'◀'; }
       .vt-pointer.side-left::before { content:'▶'; }
-      @keyframes vt-bounce { from { transform:translateY(0); } to { transform:translateY(3px); } }
-      @keyframes vt-pulse { 50% { box-shadow:0 0 0 10px #ffedd588; } }
       .vt-modal-backdrop { position:fixed; inset:0; z-index:8; background:rgba(15,23,42,.35); display:flex; align-items:center; justify-content:center; padding:20px; }
       .vt-modal { width:min(560px,94vw); max-height:86vh; overflow:auto; background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:18px 20px; box-shadow:0 16px 60px rgba(0,0,0,.28); }
       .vt-modal h3 { margin:0 0 8px; font-size:16px; }
