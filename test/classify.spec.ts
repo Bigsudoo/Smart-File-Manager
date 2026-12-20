@@ -8,6 +8,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { PURPOSES, titlePurposes } from '../src/domain/category-catalog.ts'
+import { fields } from '../src/domain/content-purpose.ts'
 import { assessBodyConfidence, uniqueBodyPurpose } from '../src/domain/body-confidence.ts'
 import { correctModelTopic } from '../src/domain/category-confidence.ts'
 import { canonicalLeaf, isBroadCategoryLeaf, isConcreteTopic, LEAF_EVIDENCE, LEAF_TOPICS } from '../src/domain/category-topics.ts'
@@ -477,4 +478,24 @@ describe('FR-06：本地用途关键词与字段', () => {
       assert.equal(result.tier, score === '86' ? 'high' : 'medium')
     }
   })
+})
+
+it('D-01：每个白名单小类均可按文件名和关联正文独立核验，空栏不能升档', () => {
+  assert.deepEqual(new Set(Object.keys(fields)), new Set(LEAF_TOPICS.keys()))
+  for (const leaf of LEAF_TOPICS.keys()) {
+    const named = analyzeRuleMatches(file(leaf + '.txt'))
+    assert.equal(named.classification.subdir, leaf, leaf)
+    assert.deepEqual(named.matchedSubdirs, [leaf])
+    assert.equal(named.isAmbiguous, false, leaf)
+    const clue = named.classification.keywords[0]!
+    const term = fields[leaf]![0]![0]!
+    const assess = (snapshot: string) => assessBodyConfidence({
+      leaf, snapshot, fileType: 'document', titleMatch: { leaf, clue },
+    })
+    const filled = leaf === '成绩单' ? '学号\t期末成绩\nS02\t83' : leaf === '求职材料'
+      ? '求职意向：应聘产品经理' : term + '：具体说明内容。'
+    assert.equal(assess(filled).tier, 'high', leaf)
+    assert.notEqual(assess(term + '：____').tier, 'high', leaf)
+    assert.notEqual(assess(leaf).tier, 'high', leaf)
+  }
 })

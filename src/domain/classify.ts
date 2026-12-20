@@ -154,6 +154,7 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
     if (rule.fileNameOnly && rule.documentOnly && !isDocument) continue
     // 演示文稿的格式不能盖过明确的用途，如「项目计划.pptx」。
     if (purposes.size && rule.keyword === 'ppt' && !title.includes('ppt')) continue
+    if ((rule.keyword === '论文' && purposes.has('论文')) || (rule.keyword === '实验' && purposes.has('实验数据') && !title.includes('实验报告'))) continue
     const grouped = Array.isArray(rule.keyword)
     const inName = matchKeyword(rule.keyword, rule.subdir === '作业' ? educationName : loweredName)
     const inSnippet = (!rule.fileNameOnly || grouped && rule.subdir !== '书籍') &&

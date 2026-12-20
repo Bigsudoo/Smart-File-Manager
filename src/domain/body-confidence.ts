@@ -302,7 +302,16 @@ export function assessBodyConfidence(input: {
     }
     const independent = leaf === '成绩单' ? Boolean(score)
       : leaf === '求职材料' ? matches.some(match => match.label === '明确的求职岗位')
-      : excerpts.some(excerpt => excerpt.text !== input.titleMatch?.clue)
+      : excerpts.some(excerpt => {
+          if (excerpt.text === input.titleMatch?.clue) return false
+          // 空栏与只含下划线的占位值不能独立佐证文件名。
+          if (/[_＿]{2,}/u.test(excerpt.text)) return false
+          const end = text.indexOf('\n', excerpt.end)
+          const line = text.slice(text.lastIndexOf('\n', excerpt.start - 1) + 1, end < 0 ? undefined : end).trim()
+          if (excerpt.label === '正文用途字段' && line === excerpt.text) return false
+          const value = text.slice(excerpt.end, end < 0 ? undefined : end)
+          return !/^[ \t]*[:：][ \t_＿\r]*$/u.test(value) && !/[:：][ \t_＿]*$/u.test(line)
+        })
     return fromBody(excerpts, '正文有用途线索，未满足文件名与正文相互印证的条件', independent)
   }
   if (special) return fromBody([special], '正文有一组具体用途线索', special.text !== input.titleMatch?.clue)

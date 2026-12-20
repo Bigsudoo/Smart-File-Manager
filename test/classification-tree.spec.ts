@@ -625,9 +625,21 @@ describe('使用小类映射确定大类（FR-06）', () => {
     })
   }
 
+  it('FR-06：文件名明确标明申请材料时在本地分类，不请求模型', async () => {
+    await touch(scanRoot, '申请材料-共享工作室使用申请.txt', '登记使用人和用途。')
+    const calls: ModelFilePayload[] = []
+    const service = createService(async () => [], calls)
+    const task = await service.createTask({ rangeRoots: [scanRoot] })
+    assert.equal((await scanAndWait(service, task.id)).status, 'completed')
+    const [item] = service.listProposals(task.id).items
+    assert.equal(item?.confidenceEvidence?.source, 'fileName')
+    assert.equal(item?.confidenceTier, 'medium')
+    assert.equal(calls.length, 0)
+  })
+
   for (const subdir of ['申请', '申请与证明'] as const) {
-    it(`文件名有申请材料时，核验模型给出的「${subdir}」是否为具体用途`, async () => {
-      const name = '申请材料-共享工作室使用申请.txt'
+    it(`文件名缺少明确小类时，核验模型给出的「${subdir}」是否为具体用途`, async () => {
+      const name = '共享工作室使用申请.txt'
       await touch(scanRoot, name, '登记使用人和用途。')
       const service = createService(async () => [], [], () => subdir, [], () => '记录工作室使用申请')
       const task = await service.createTask({ rangeRoots: [scanRoot] })
