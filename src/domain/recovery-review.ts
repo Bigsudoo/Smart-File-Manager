@@ -107,6 +107,22 @@ export function listRecoveryReviews(db: Database, report?: RecoveryResult): Reco
   const open = db.prepare(`${REVIEW_ROWS} AND j.state IN ('prepare', 'applied', 'unknown') ORDER BY j.created_at DESC`)
     .all() as unknown as ReviewRow[]
   const anomalies = new Map(report?.anomalies.map((item) => [item.executionItemId, item.reason]))
+  // FR-12：同一执行项已在撤销结果解释的终态异常不再重复展示。未决事务仍需人工核对。
+  if (anomalies.size) {
+    const explained = db.prepare(`
+      SELECT i.execution_item_id AS id, i.code, i.reason FROM revert_items i
+      JOIN revert_runs r ON r.id = i.revert_run_id
+      WHERE r.finished_at IS NOT NULL AND i.result IN ('notRecoverable', 'skipped')
+        AND i.execution_item_id IN (SELECT value FROM json_each(?))
+    `).all(JSON.stringify([...anomalies.keys()]))
+    for (const { id, code, reason } of explained) {
+      const message = anomalies.get(String(id))
+      if ((message === '记录为已完成，但目标文件不存在' && code === 'E_TASK_STATE_INVALID') ||
+          (message === '记录为已完成，但目标哈希与日志不一致' && code === 'E_UNDO_CONFLICT' && String(reason).includes('被修改'))) {
+        anomalies.delete(String(id))
+      }
+    }
+  }
   const recent = db.prepare(`${REVIEW_ROWS} AND j.state IN ('committed', 'rolledBack')
     AND (j.actor IN ('recovery', 'user') OR j.execution_item_id IN (SELECT value FROM json_each(?)))
     ORDER BY j.created_at DESC LIMIT 100`).all(JSON.stringify([...anomalies.keys()])) as unknown as ReviewRow[]

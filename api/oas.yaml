@@ -140,7 +140,7 @@ paths:
       summary: 删除本次整理的建议与记录（FR-15、BR-01）
       description: |
         仅删除任务及关联数据库记录，不修改文件。扫描或执行中的任务返回 E_TASK_BUSY；
-        已有执行记录或事务日志的任务返回 E_TASK_STATE_INVALID。
+        仅待确认且无执行记录与事务日志的任务允许删除，其余非忙碌任务返回 E_TASK_STATE_INVALID。
       responses:
         '200':
           description: 整理记录删除结果
@@ -1543,6 +1543,9 @@ components:
       type: object
       required: [id, status, rangeRoots, createdAt]
       properties:
+        hasExecutionHistory:
+          type: boolean
+          description: 存在执行项（含中断、失败和已撤销批次）时为真，禁止删除记录
         id:
           type: string
         status:
@@ -2065,6 +2068,11 @@ components:
           nullable: true
           description: 该批次的撤销记录；未撤销时为 null
           properties:
+            items:
+              type: array
+              description: 按原执行项合并各次已结束的撤销，保留每个文件最近一次结果
+              items:
+                $ref: '#/components/schemas/RevertItem'
             revertId:
               type: string
             result:

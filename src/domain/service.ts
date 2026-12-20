@@ -76,7 +76,7 @@ import { Journal } from './journal.ts'
 import { MoveTransaction } from './executor.ts'
 import { ATTEMPTED, EXECUTION_READY, UNATTEMPTED, executionReadyCount, executionTaskStatus, hasUnrevertedMoves, selectExecutionRows, selectRetryRows, type ExecutionRow, type ExecutionSelectionItem } from './execution-plan.ts'
 import { revertExecutionItem, type RevertExecutionRow } from './revert-execution-item.ts'
-import { TaskState, mapTaskRow, type TaskRow } from './task-state.ts'
+import { TASK_WITH_HISTORY, TaskState, mapTaskRow, type TaskRow } from './task-state.ts'
 import { RecoveryService, type RecoveryResult } from './recovery.ts'
 import { listRecoveryReviews, reconcileRecoveredExecutions, resolveRecoveryReview, type RecoveryReviewInput } from './recovery-review.ts'
 import type {
@@ -92,6 +92,7 @@ import type {
   ExecutionBatch,
   ExecutionBatchPage,
   ExecutionBatchRevert,
+  RevertItemDto,
   ExecutionItemDto,
   Exclusions,
   FileType,
@@ -242,12 +243,7 @@ export interface RevertOptions {
   mode?: 'all' | 'recoverableOnly'
 }
 
-export interface RevertItemDto {
-  executionItemId: string
-  result: 'reverted' | 'skipped' | 'failed' | 'notRecoverable'
-  reason: string | null
-  code: string | null
-}
+export type { RevertItemDto } from './types.ts'
 
 export interface RevertReportDto {
   revertId: string
@@ -2784,7 +2780,7 @@ export class TaskService {
       params.push(options.status)
     }
     const rows = this.db
-      .prepare(`SELECT * FROM tasks ${where} ORDER BY created_at DESC LIMIT ?`)
+      .prepare(`${TASK_WITH_HISTORY} ${where} ORDER BY created_at DESC LIMIT ?`)
       .all(...(params as never[]), limit) as unknown as TaskRow[]
     return { items: rows.map(mapTaskRow), nextCursor: null }
   }
@@ -2925,6 +2921,13 @@ export class TaskService {
       result: string
       finished_at: string | null
     }>
+    const latestUndo = new Map<string, RevertItemDto>()
+    const undoRows = this.db.prepare(`
+      SELECT i.execution_item_id AS executionItemId, i.result, i.reason, i.code
+      FROM revert_runs r JOIN revert_items i ON i.revert_run_id = r.id
+      WHERE r.task_id = ? AND r.finished_at IS NOT NULL ORDER BY r.rowid, i.rowid
+    `).all(taskId) as unknown as RevertItemDto[]
+    for (const item of undoRows) latestUndo.set(item.executionItemId, { ...item })
     const revertByExecution = new Map(revertRows.filter((row) => row.finished_at !== null).map((row) => [row.execution_id, row]))
     const revertIds = new Set(revertRows.map((row) => row.id))
 
@@ -2965,6 +2968,7 @@ export class TaskService {
       if (revert) {
         batch.revert = {
           revertId: revert.id,
+          items: batch.items.flatMap(item => latestUndo.get(item.id) ?? []),
           result: revert.result as ExecutionBatchRevert['result'],
           finishedAt: revert.finished_at,
         }

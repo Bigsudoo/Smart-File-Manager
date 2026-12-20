@@ -572,7 +572,7 @@ function updatePreviewToolbar() {
     : '请确认要移动的文件，并处理目标目录中的同名冲突。'
   $('execute-confirmed').disabled = blocked !== ''
   $('execute-confirmed').title = blocked
-  $('delete-preview-task').hidden = state.taskStatus !== 'ready' || state.proposals.some((item) => item.attempted)
+  $('delete-preview-task').hidden = state.taskStatus !== 'ready' || state.hasExecutionHistory || state.proposals.some((item) => item.attempted)
   $('delete-preview-task').disabled = state.busy
   $('restart-preview').disabled = state.busy || state.scanning
   const canRevert =
@@ -1242,6 +1242,7 @@ async function loadPreview(taskId) {
   state.executionReadyCount = page.executionReadyCount ?? 0
   state.conflicts = conflicts.items
   state.taskStatus = task.status
+  state.hasExecutionHistory = task.hasExecutionHistory
   state.previewScopeRoots = task.rangeRoots.map((scope) => scope.path)
 
   if (!state.selectionReady) {
@@ -2090,6 +2091,7 @@ function renderRecords() {
     const info = el('div')
     const head = el('div', 'file-name')
     head.append(el('span', undefined, task.rangeRoots.map((scope) => scope.path).join('、') || '（无授权范围）'))
+    if (task.status === 'ready' && task.hasExecutionHistory) head.append(el('span', 'tag tag-success', '已有执行记录'))
     head.append(taskStatusTag(task.status))
     info.append(head)
     const meta = el('div', 'path-line')
@@ -2108,7 +2110,7 @@ function renderRecords() {
     view.type = 'button'
     view.addEventListener('click', () => void openTaskDetail(task))
     actions.append(view)
-    if (!task.stats.executed && !task.stats.failed && ['draft', 'authorized', 'ready', 'cancelled'].includes(task.status)) {
+    if (task.status === 'ready' && task.hasExecutionHistory === false) {
       const remove = el('button', 'btn btn-sm btn-danger', '删除本次整理')
       remove.type = 'button'
       remove.addEventListener('click', () => void deleteTaskRecord(task.id, setRecordStatus))

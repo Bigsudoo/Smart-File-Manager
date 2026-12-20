@@ -102,3 +102,21 @@ test('拒绝删除仍在扫描、分析或执行中的整理（BR-10）', () =>
     assert.equal(service.getScanJob(scanning.id).status, 'cancelled')
   }),
 )
+
+test('FR-17：只有未执行的待确认任务能删除，执行后即使计数归零仍保留', () =>
+  withTask(async ({ db, service, taskId }) => {
+    assert.equal(service.getTask(taskId).hasExecutionHistory, false)
+    const set = db.prepare('UPDATE tasks SET status = ? WHERE id = ?')
+    for (const status of ['draft', 'authorized', 'cancelled', 'completed', 'reverted']) {
+      set.run(status, taskId)
+      assert.throws(() => service.deleteTask(taskId), { code: 'E_TASK_STATE_INVALID' })
+    }
+    set.run('ready', taskId)
+    const stats = JSON.stringify(service.getTask(taskId).stats)
+    service.patchProposals(taskId, [{ op: 'confirm', proposalIds: service.listProposals(taskId).items.map(p => p.id) }])
+    await service.execute(taskId)
+    db.prepare("UPDATE tasks SET status = 'ready', stats = ? WHERE id = ?").run(stats, taskId)
+    assert.equal(service.listTasks().items[0]?.hasExecutionHistory, true)
+    assert.throws(() => service.deleteTask(taskId), { code: 'E_TASK_STATE_INVALID' })
+    assert.ok(service.listExecutions(taskId).items.length)
+  }))

@@ -72,7 +72,7 @@ async function precheckRevert(
 ): Promise<{ reason: string; code: string } | (FileStat & { contentHash: string })> {
   const current = await ops.statFile(row.to_path)
   if (current === null) {
-    return { reason: '目标文件已不存在，无法撤销', code: 'E_TASK_STATE_INVALID' }
+    return { reason: '整理后的位置找不到文件，可能已改名、移走或删除，无法撤销', code: 'E_TASK_STATE_INVALID' }
   }
   const original = await ops.statFile(row.from_path)
   if (original !== null) {

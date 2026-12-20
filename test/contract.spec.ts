@@ -110,3 +110,9 @@ describe('契约一致性（OAS ↔ 路由 ↔ 通道）', () => {
     assert.match(block, /hasKey:/)
   })
 })
+
+it('FR-15、FR-17：任务返回执行历史标记，批次包含逐文件撤销结果', async () => {
+  const text = await readFile(new URL('../api/oas.yaml', import.meta.url), 'utf8')
+  assert.match(text, /    Task:[\s\S]*?hasExecutionHistory:\s+type: boolean/)
+  assert.match(text.slice(text.indexOf('    ExecutionBatch:'), text.indexOf('    ExecutionBatchPage:')), /revert:[\s\S]*?schemas\/RevertItem/)
+})

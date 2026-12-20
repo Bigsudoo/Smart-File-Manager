@@ -8,6 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, it } from 'node:test'
+import { listRecoveryReviews } from '../src/domain/recovery-review.ts'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rmdir, symlink, unlink } from 'node:fs/promises'
@@ -220,6 +221,13 @@ describe('BR-09：内容变化与占用', () => {
     const item = report.items[0]!
     assert.equal(item.result, 'notRecoverable')
     assert.equal(item.code, 'E_UNDO_CONFLICT')
+    const batch = service.listExecutions(taskId).items[0]!
+    assert.deepEqual(batch.revert?.items.find(i => i.executionItemId === item.executionItemId), item)
+    const anomaly = { executionItemId: item.executionItemId, fromPath: '', toPath: '', reason: '记录为已完成，但目标哈希与日志不一致' }
+    const review = { scanned: 1, completed: 0, rolledBack: 0, kept: 1, unknown: 0, actions: [], anomalies: [anomaly] }
+    assert.equal(listRecoveryReviews(db, review).length, 0)
+    anomaly.reason = '记录为已完成，但源文件仍存在'
+    assert.equal(listRecoveryReviews(db, review).length, 1)
     assert.equal(await (await import('node:fs/promises')).readFile(target, 'utf8'), 'USER-EDITED')
   })
 

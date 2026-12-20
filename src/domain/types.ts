@@ -47,6 +47,7 @@ export interface TaskStats {
 }
 
 export interface Task {
+  hasExecutionHistory?: boolean
   id: string
   status: TaskStatus
   rangeRoots: ScopeItem[]
@@ -342,7 +343,15 @@ export interface ExecutionItemDto {
   message: string | null
 }
 
+export interface RevertItemDto {
+  executionItemId: string
+  result: 'reverted' | 'skipped' | 'failed' | 'notRecoverable'
+  reason: string | null
+  code: string | null
+}
+
 export interface ExecutionBatchRevert {
+  items: RevertItemDto[]
   revertId: string
   result: 'completed' | 'partially_completed' | 'failed'
   finishedAt: string | null
