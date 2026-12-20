@@ -228,6 +228,22 @@ select,input[type=text],input[type=number],input:not([type]) { background:var(--
 
 /* 演示共用桌面控件，提示栏与可滚动的操作区分开布局。 */
 .virtual-tour { overflow:hidden;color:var(--text); }
+.virtual-tour:has(> .vt-welcome) {
+  display:grid;place-items:center;padding:20px;overflow:auto;
+  background:color-mix(in srgb,var(--bg) 64%,transparent);backdrop-filter:blur(9px);
+}
+.vt-welcome {
+  width:min(460px,100%);padding:38px 28px 24px;text-align:center;border-radius:24px;
+  background:radial-gradient(ellipse 75% 50% at 50% 0%,var(--wash),transparent),var(--surface);
+  border:1px solid var(--border);box-shadow:var(--shadow),0 22px 80px #23204d1c;
+}
+.vt-welcome img { height:106px; }
+.vt-welcome h1 { margin:14px 0 12px;font-size:30px;letter-spacing:.05em; }
+.vt-welcome p { margin:0 0 26px;font-size:15px;line-height:1.9; }
+.vt-welcome strong { font-size:13px;font-weight:500;color:var(--muted); }
+.vt-welcome .btn { display:block;margin:auto;width:min(260px,100%);padding:12px;font-size:15px; }
+.vt-welcome #vt-exit { margin-top:7px;border:0;box-shadow:none;background:transparent;color:var(--muted);font-size:14px; }
+.vt-welcome #vt-exit:hover { color:var(--accent-strong);background:var(--accent-weak); }
 .vt-banner {
   flex:none;display:flex;align-items:center;gap:18px;padding:10px clamp(18px,3.6vw,64px);
   background:linear-gradient(110deg,var(--accent-strong),var(--accent));color:var(--on-accent);

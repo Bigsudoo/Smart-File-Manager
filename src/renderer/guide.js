@@ -142,7 +142,26 @@ function setupGuide() {
     document.body.style.overflow = 'hidden'
     const app = document.querySelector('.app')
     if (app) app.inert = true
-    render()
+    const welcome = el('section', 'vt-welcome')
+    welcome.setAttribute('role', 'dialog')
+    welcome.setAttribute('aria-modal', 'true')
+    welcome.setAttribute('aria-labelledby', 'vt-welcome-title')
+    welcome.setAttribute('aria-describedby', 'vt-welcome-info')
+    const art = el('img')
+    art.src = './folder.svg'
+    art.alt = ''
+    const title = el('h1', '', '新手引导')
+    title.id = 'vt-welcome-title'
+    const info = el('p', '', '用示例文件练习分类、移动和撤销。')
+    info.id = 'vt-welcome-info'
+    info.append(el('br'), el('strong', '', '不会读取或移动你的文件，也不会更改实际设置。'))
+    const start = button('开始练习', 'btn btn-primary', () => {
+      render()
+      $('vt-pick-dir').focus({ preventScroll: true })
+    }, 'vt-start')
+    welcome.append(art, title, info, start, button('跳过引导', 'btn', finish, 'vt-exit'))
+    host.replaceChildren(welcome)
+    start.focus()
   }
 
   function finish() {

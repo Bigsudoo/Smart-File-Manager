@@ -605,6 +605,18 @@ async function exercise() {
   window.folio.invoke = async action => { tourCalls.push(action) }
   const originalTheme = document.documentElement.dataset.theme
   $('guide-replay').click()
+  const welcome = $('virtual-tour').querySelector('.vt-welcome')
+  check(welcome?.textContent.includes('新手引导') && document.activeElement === $('vt-start') &&
+    document.querySelector('.app').inert && !$('vt-pick-dir'), '引导未先显示独立的开始提示')
+  const bounds = welcome.getBoundingClientRect()
+  check(Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2) < 2 &&
+    Math.abs(bounds.top + bounds.height / 2 - innerHeight / 2) < 2, '引导提示没有居中')
+  $('virtual-tour').click()
+  check($('vt-start') && !$('vt-pick-dir'), '点击背景误入演示')
+  $('vt-exit').click()
+  check($('virtual-tour').hidden && !document.querySelector('.app').inert, '跳过后未恢复原界面')
+  $('guide-replay').click()
+  $('vt-start').click()
   check($('vt-nav').textContent === $('nav').textContent && $('vt-folder-zone') &&
     $('vt-scan-options') && $('vt-one-off'), '引导导航与目录选择未使用新版结构')
   check(!$('virtual-tour').hidden && $('virtual-tour').textContent.includes('选择范围与隐私'),
@@ -703,6 +715,7 @@ async function exercise() {
   check(!$('vt-delete'), '执行过一批后仍可删除演示记录')
   $('vt-exit').click()
   $('guide-replay').click()
+  $('vt-start').click()
   $('vt-nav-records').click()
   $('virtual-tour').querySelector('.btn-danger').click()
   $('vt-confirm-revert').click()
