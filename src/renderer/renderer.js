@@ -605,7 +605,7 @@ function explainTier(evidence, leaf, reason) {
     case 'nameAndBody':
       return `文件名中的「${clue || leaf}」和正文都支持「${leaf}」，两者用途一致。`
     case 'modelPurpose':
-      return '本地模型根据正文建议归入「' + leaf + '」。未发现明确冲突，但缺少独立佐证，因此评为依据一般。'
+      return '本地模型根据正文建议归入「' + leaf + '」。未发现明确冲突，按模型建议评为依据一般。'
     case 'limitedBody':
       if (evidence.source === 'fileName') {
         return `文件名中的「${clue || leaf}」指向「${leaf}」。正文可读，未发现其他明确用途，但缺少独立佐证。`

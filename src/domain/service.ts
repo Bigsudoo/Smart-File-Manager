@@ -769,7 +769,7 @@ export class TaskService {
         fromModel,
         modelPurposeText: fromModel && file.fileType === 'document' && evidenceLeaf === leaf &&
           leaf !== UNCLASSIFIED_GROUP && leaf !== OTHER_TOPIC && !broadLeaf && (!classification.modelReviewDirectory || (specificTopic && !isConcreteTopic(leaf))) &&
-          !classification.invalidModelQuote && !classification.modelQuote && !needsCategoryReview(file, classification)
+          !needsCategoryReview(file, classification)
           ? classification.snippet.slice(0, 800) : undefined,
         modelQuote: classification.modelQuote?.leaf === evidenceLeaf
           ? snapshot.slice(classification.modelQuote.start, classification.modelQuote.start + classification.modelQuote.length)
@@ -815,7 +815,7 @@ export class TaskService {
       }
       if (finalTier === 'low') {
         if (fromModel && !unplaced && !broadLeaf && evidenceLeaf !== UNCLASSIFIED_GROUP &&
-            assessment.evidence.code !== 'referenceOnly' && !classification.invalidModelQuote) {
+            assessment.evidence.code !== 'referenceOnly') {
           assessment.evidence.suggestedDirectory = finalDir
         }
         finalDir = join(scopeRoot, UNCLASSIFIED_GROUP)
@@ -2066,7 +2066,6 @@ export class TaskService {
         confidenceTier: parsed.confidenceTier as Classification['confidenceTier'],
         reason: typeof parsed.reason === 'string' ? parsed.reason : '',
         modelReason: typeof parsed.modelReason === 'string' ? parsed.modelReason : null,
-        invalidModelQuote: parsed.invalidModelQuote === true,
         modelQuote: parsed.modelQuote && parsed.modelQuote.leaf === parsed.subdir && Number.isSafeInteger(parsed.modelQuote.start) &&
           parsed.modelQuote.start >= 0 && Number.isSafeInteger(parsed.modelQuote.length) &&
           parsed.modelQuote.length >= 4 && parsed.modelQuote.length <= 120 ? parsed.modelQuote : undefined,
@@ -2094,7 +2093,6 @@ export class TaskService {
             confidenceTier: classification.confidenceTier,
             reason: classification.reason,
             modelReason: classification.modelReason,
-            invalidModelQuote: classification.invalidModelQuote,
             modelQuote: classification.modelQuote,
           }),
           new Date().toISOString(),
@@ -2281,10 +2279,9 @@ export class TaskService {
             const quote = suggestion.purposeQuote
             const start = quote && entry.snippet.slice(0, 800).includes(quote) ? snapshot.indexOf(quote) : -1
             if (quote && start >= 0) accepted.modelQuote = { leaf: accepted.subdir, start, length: quote.length }
-            else if (quote) accepted.invalidModelQuote = true
             proposalEvidenceLog()?.modelReasons.set(accepted, suggestion.reason)
             this.writeModelCache(entry.key, { ...classification, subdir: accepted.subdir,
-              modelQuote: accepted.modelQuote, invalidModelQuote: accepted.invalidModelQuote })
+              modelQuote: accepted.modelQuote })
           } else failures.set(entry.file.absPath, conflicts.has(entry.file.absPath)
             ? '模型建议未通过正文或目录校验' : '本地模型建议的目录未通过校验')
         }))

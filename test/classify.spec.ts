@@ -127,20 +127,21 @@ describe('歧义判定：analyzeRuleMatches', () => {
     ), '实验报告')
   })
 
-  it('D-01：模型真实相关引文给中档，编造或冲突引文不得升档', () => {
+  it('D-01：模型分类不依赖引文，失实引文不展示，明确冲突仍复核', () => {
     const leaf = '跨部门交接清单'
     const snapshot = '设备科与综合科确认于周五完成钥匙和资料交接。'
     const quote = '设备科与综合科确认于周五完成钥匙和资料交接'
     const good = assessBodyConfidence({
-      leaf, snapshot, fileType: 'document', fromModel: true, modelQuote: quote,
+      leaf, snapshot, modelPurposeText: snapshot, fileType: 'document', fromModel: true, modelQuote: quote,
     })
     assert.equal(good.tier, 'medium')
-    assert.equal(good.evidence.code, 'limitedBody')
+    assert.equal(good.evidence.code, 'modelPurpose')
     assert.equal(good.evidence.excerpts[0]?.text, quote)
     const fabricated = assessBodyConfidence({
-      leaf, snapshot, fileType: 'document', fromModel: true, modelQuote: '设备科已经完成全部验收。',
+      leaf, snapshot, modelPurposeText: snapshot, fileType: 'document', fromModel: true, modelQuote: '设备科已经完成全部验收。',
     })
-    assert.equal(fabricated.tier, 'low')
+    assert.equal(fabricated.tier, 'medium')
+    assert.deepEqual(fabricated.evidence.excerpts, [])
     const command = assessBodyConfidence({
       leaf, snapshot: '在 `D:\\folio` 运行：\n说明文字。', fileType: 'document', fromModel: true,
       modelQuote: '在 `D:\\folio` 运行：',

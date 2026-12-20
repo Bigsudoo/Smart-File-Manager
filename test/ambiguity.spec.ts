@@ -310,11 +310,11 @@ describe('歧义闸门：只送歧义子集', () => {
       const task = await scanNewTask(service)
       for (const [id, leaf] of samples) {
         const item = proposalOf(service, task, id + '.md')
-        const review = id === '丁' || id === '戊'
+        const review = id === '丁'
         assert.equal(item.confidenceTier, review ? 'low' : 'medium')
         assert.equal(item.targetPath, id === '甲' ? join(scanRoot, '创作与设计', '其他资料', item.fileName)
           : join(scanRoot, review ? '未归类' : '其他资料', item.fileName))
-        assert.equal(item.confidenceEvidence?.code, id === '丁' ? 'template' : review ? 'unsupported' : 'modelPurpose')
+        assert.equal(item.confidenceEvidence?.code, id === '丁' ? 'template' : 'modelPurpose')
         if (id !== '丁') assert.deepEqual(item.confidenceEvidence?.excerpts, [])
         else assert.equal(item.confidenceEvidence?.suggestedDirectory, join(scanRoot, '其他资料'))
         if (id === '戊') assert.equal(item.confidenceEvidence?.suggestedDirectory, undefined)
@@ -323,7 +323,7 @@ describe('歧义闸门：只送歧义子集', () => {
     assert.equal(rec.calls.flat().filter(item => samples.some(([id]) => item.fileName === id + '.md')).length, samples.length)
   })
 
-  it('同一条模型响应提交小类和引文，真实可定位引文给中档，编造引文保持低档', async () => {
+  it('同一条模型响应提交小类和引文，引文定位只影响原文展示', async () => {
     const quote = '班组须于周五提交夜班交接表'
     const files = ['普通材料甲.md', '普通材料乙.md', '普通材料丙.md']
     await touch(scanRoot, files[0]!, quote + '。值班人员在周四确认。')
@@ -339,9 +339,10 @@ describe('歧义闸门：只送歧义子集', () => {
       const task = await scanNewTask(service)
       const evidence = proposalOf(service, task, files[0]!).confidenceEvidence!
       assert.equal(proposalOf(service, task, files[0]!).confidenceTier, 'medium')
-      assert.equal(proposalOf(service, task, files[1]!).confidenceTier, 'low')
+      assert.equal(proposalOf(service, task, files[1]!).confidenceTier, 'medium')
+      assert.deepEqual(proposalOf(service, task, files[1]!).confidenceEvidence?.excerpts, [])
       assert.equal(proposalOf(service, task, files[2]!).confidenceTier, 'medium')
-      assert.equal(evidence.source, 'body')
+      assert.equal(evidence.source, 'modelReason')
       assert.equal(evidence.excerpts[0]?.text, quote)
       assert.equal(evidence.snapshot.slice(evidence.excerpts[0]!.start, evidence.excerpts[0]!.end), quote)
     }
