@@ -609,8 +609,16 @@ async function exercise() {
     $('vt-scan-options') && $('vt-one-off'), '引导导航与目录选择未使用新版结构')
   check(!$('virtual-tour').hidden && $('virtual-tour').textContent.includes('选择范围与隐私'),
     '新手引导未打开全屏虚拟整理页面')
+  function checkDemoBanner() {
+    const banner = $('virtual-tour').querySelector('.vt-banner')
+    check(banner?.offsetHeight > 0 && banner.textContent.includes('新手引导 · 模拟操作') &&
+      banner.textContent.includes('不会读取或移动你的文件') && banner.contains($('vt-exit')), '缺少常驻模拟操作说明')
+  }
+  checkDemoBanner()
+  check($('vt-pick-dir').textContent.includes('选择示例文件夹'), '演示入口未明确提示使用示例文件')
   $('vt-pick-dir').click()
-  check($('virtual-tour').textContent.includes('选择要整理的目录'), '虚拟引导未打开选择目录窗口')
+  check($('virtual-tour').querySelector('.vt-modal-label')?.textContent.includes('模拟操作') &&
+    $('vt-pick-confirm').textContent.includes('示例文件夹'), '模拟选择窗口缺少引导标识')
   $('vt-pick-confirm').click()
   check($('vt-scan') && !$('vt-scan').disabled, '虚拟引导选择目录后未进入选好目录的页面')
   $('vt-scan').click()
@@ -653,7 +661,7 @@ async function exercise() {
     $('virtual-tour').textContent.includes('同名冲突已处理') &&
     $('virtual-tour').textContent.includes('通知公告_2.docx'), '同名处理应用后未返回整理预览')
   $('vt-execute').click()
-  check($('vt-confirm-exec') && $('virtual-tour').textContent.includes('确认执行移动'),
+  check($('vt-confirm-exec')?.textContent === '模拟移动' && $('virtual-tour').textContent.includes('模拟移动示例文件'),
     '虚拟执行未打开确认弹窗')
   $('vt-confirm-exec').click()
   check($('virtual-tour').textContent.includes('执行结果') && $('vt-revert') && $('vt-continue'),
@@ -666,6 +674,7 @@ async function exercise() {
   check($('virtual-tour').querySelector('.undo-list').textContent.includes('实验报告.pdf'), '撤销结果缺少文件名')
   check($('virtual-tour').textContent.includes('已撤销'), '虚拟撤销未展示结果')
   $('vt-nav-settings').click()
+  checkDemoBanner()
   $('vt-theme-choice').value = 'dark'
   $('vt-theme-choice').dispatchEvent(new Event('change'))
   check($('virtual-tour').dataset.theme === 'dark' && document.documentElement.dataset.theme === originalTheme,

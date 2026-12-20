@@ -40,7 +40,7 @@ function setupGuide() {
     { target: '#vt-conflicts', title: '整理预览 · 同名检查与文件行',
       text: '点「同名检查」处理重名冲突，可对比预览后选择保留两份并改名或留在原地。\n每行的「改目标…」改这一条的目标目录；「依据」打开右侧抽屉看分类理由，抽屉里还能重命名、排除或打开文件。' },
     { target: '#vt-execute', title: '整理预览 · 执行已确认文件',
-      text: '确认好文件后点「执行已确认文件（N 个文件）」：确认弹窗会列出全部目标目录，点「确认执行」才会真正移动文件。\n只有从未执行的待确认任务可以删除记录，文件会保留。', action: 'execute' },
+      text: '点「执行已确认文件」查看目标目录，再点「模拟移动」体验执行结果。实际整理时，只有点击「确认执行」后才会移动文件。', action: 'execute' },
   ]
   const SETTINGS_STEPS = [
     { target: '#vt-model-source', title: '设置 · 选择分析方式',
@@ -299,6 +299,16 @@ function setupGuide() {
     main.append(coach(`${step.title}（${idx + 1}/${steps.length}）`, step.text, actions))
   }
 
+  const demoLabel = '新手引导 · 模拟操作'
+
+  function renderBanner() {
+    const banner = el('div', 'vt-banner')
+    banner.append(el('strong', '', demoLabel),
+      el('span', '', '仅使用示例文件，不会读取或移动你的文件，也不会更改实际设置。'),
+      button('退出引导', 'btn btn-sm', finish, 'vt-exit'))
+    return banner
+  }
+
   function renderHeader() {
     const header = el('header', 'app-header vt-header')
     const brand = document.querySelector('.app .brand').cloneNode(true)
@@ -314,7 +324,7 @@ function setupGuide() {
       tab.onclick = () => { page = id; render() }
     }
     const controls = el('div', 'row vt-controls')
-    controls.append(el('span', 'vt-progress', '演示 · ' + progressLabel()), button('退出引导', 'btn btn-sm', finish, 'vt-exit'))
+    controls.append(el('span', 'vt-progress', progressLabel()))
     header.append(brand, nav, controls)
     return header
   }
@@ -408,16 +418,20 @@ function setupGuide() {
     const get = id => card.querySelector('#vt-' + id)
     const pick = get('pick-dir')
     pick.classList.toggle('btn-primary', !v.picked)
-    pick.querySelector('span').textContent = v.picked ? '更换示例目录' : '选择文件夹'
+    pick.querySelector('span').textContent = v.picked ? '更换示例文件夹' : '选择示例文件夹'
     pick.onclick = () => {
       v.modal = { kind: 'picker', selected: v.pickedPath }
       render()
     }
     const zone = get('folder-zone')
+    card.querySelector('.home-heading h2').textContent = '整理演练'
+    zone.querySelector('h3').textContent = '用示例文件练习整理'
+    zone.querySelector('p').textContent = '从选择文件夹到撤销移动，跟着提示走一遍完整流程。'
+    zone.querySelector('small').textContent = '想整理自己的文件？请先退出引导。'
     zone.ondragover = event => event.preventDefault()
     zone.ondrop = event => { event.preventDefault(); pick.click() }
     if (v.picked) {
-      zone.querySelector('h3').textContent = '已选 1 个文件夹'
+      zone.querySelector('h3').textContent = '已选 1 个示例文件夹'
       const chip = el('li', 'chip')
       const remove = button('×', '', () => { v.picked = false; render() }, 'vt-remove-dir')
       remove.setAttribute('aria-label', '移除示例文件夹')
@@ -425,6 +439,7 @@ function setupGuide() {
       get('dir-list').append(chip)
     }
     const scan = get('scan')
+    scan.firstChild.textContent = '模拟扫描'
     scan.onclick = startScan
     scan.disabled = !v.picked || !v.types.size
     const types = get('scan-options')
@@ -480,8 +495,8 @@ function setupGuide() {
     updateExclusions()
     main.append(card)
     main.append(v.picked
-      ? coach('第 1 步 · 检查扫描范围', '展开「文件类型」或「本次排除」调整示例范围。点击「开始扫描」生成建议，预览时仍可调整。')
-      : coach('第 1 步 · 选择范围与隐私', '点击「选择文件夹」体验完整流程。引导只使用示例文件，不会访问你的目录。实际整理时也能拖入一个文件夹，再通过系统窗口确认。', [
+      ? coach('第 1 步 · 检查扫描范围', '展开「文件类型」或「本次排除」调整示例范围。点击「模拟扫描」生成建议，预览时仍可调整。')
+      : coach('第 1 步 · 选择范围与隐私', '点击「选择示例文件夹」试一试。实际整理时，你也可以拖入一个文件夹，再通过系统窗口确认。', [
         { label: '直接使用示例目录', primary: true, onclick: () => { v.picked = true; render() }, id: 'vt-pick-example' },
         { label: '了解设置', onclick: () => { page = 'settings'; render() }, id: 'vt-auth-settings' },
       ]))
@@ -894,13 +909,14 @@ function setupGuide() {
     if (!modal) return null
     const backdrop = el('div', 'vt-modal-backdrop')
     const box = el('div', 'vt-modal')
+    box.append(el('strong', 'vt-modal-label', demoLabel))
     if (modal.kind === 'undo') {
       const { batch, safe } = modal
-      box.append(el('h3', '', '确认撤销当前批次？'),
+      box.append(el('h3', '', '模拟撤销当前批次？'),
         el('p', '', (safe ? '仅还原可恢复项。' : '') + '本批有 ' + batch.items.length + ' 个示例文件。内容已修改或被占用的文件不会被覆盖。'))
       const actions = el('div', 'vt-modal-actions')
       actions.append(button('取消', 'btn', () => { v.modal = null; render() }),
-        button('确认撤销', 'btn btn-danger', () => {
+        button('模拟撤销', 'btn btn-danger', () => {
           batch.revert = { items: batch.items.map(row => row.id === batch.changedId
             ? { executionItemId: row.id, result: 'notRecoverable', reason: '移动后文件内容已修改，无法安全还原。' }
             : { executionItemId: row.id, result: 'reverted' }) }
@@ -909,7 +925,7 @@ function setupGuide() {
         }, 'vt-confirm-revert'))
       box.append(actions)
     } else if (modal.kind === 'picker') {
-      box.append(el('h3', undefined, '📂 选择要整理的目录'))
+      box.append(el('h3', undefined, '选择示例文件夹'))
       const picker = el('div', 'vt-picker')
       for (const path of ['D:\\课程资料', 'D:\\桌面\\待整理', 'D:\\下载']) {
         const option = button('📁 ' + path, modal.selected === path ? 'is-active' : '', () => {
@@ -922,7 +938,7 @@ function setupGuide() {
       const actions = el('div', 'vt-modal-actions')
       actions.append(
         button('取消', 'btn', () => { v.modal = null; render() }),
-        button('选择文件夹', 'btn btn-primary', () => {
+        button('使用示例文件夹', 'btn btn-primary', () => {
           v.pickedPath = modal.selected
           v.picked = true
           v.modal = null
@@ -955,14 +971,14 @@ function setupGuide() {
       )
       box.append(actions)
     } else if (modal.kind === 'execute') {
-      box.append(el('h3', undefined, '确认执行移动？'))
+      box.append(el('h3', undefined, '模拟移动示例文件？'))
       box.append(el('p', undefined, `将移动 ${modal.count} 个文件到 ${modal.targets.length} 个目标目录：`))
       for (const target of modal.targets) box.append(el('p', 'hint', v.pickedPath + '\\' + target.replaceAll(' › ', '\\')))
       box.append(el('p', 'hint', '这里只演示移动。实际整理时，请先核对目标目录，再确认执行。'))
       const actions = el('div', 'vt-modal-actions')
       actions.append(
         button('取消', 'btn', () => { v.modal = null; render() }),
-        button('确认执行', 'btn btn-primary', doExecute, 'vt-confirm-exec'),
+        button('模拟移动', 'btn btn-primary', doExecute, 'vt-confirm-exec'),
       )
       box.append(actions)
     } else if (modal.kind === 'compare') {
@@ -1175,7 +1191,7 @@ function setupGuide() {
     if (!open) return
     const previousScroll = host.querySelector('.vt-main')?.scrollTop ?? 0
     const key = page + ':' + (page === 'organize' ? v.stage : '')
-    host.replaceChildren(renderHeader())
+    host.replaceChildren(renderBanner(), renderHeader())
     const main = el('main', 'vt-main')
     if (page === 'organize') {
       if (v.stage === 'auth') renderAuth(main)

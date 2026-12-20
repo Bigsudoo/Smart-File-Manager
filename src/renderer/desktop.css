@@ -228,6 +228,17 @@ select,input[type=text],input[type=number],input:not([type]) { background:var(--
 
 /* 演示共用桌面控件，提示栏与可滚动的操作区分开布局。 */
 .virtual-tour { overflow:hidden;color:var(--text); }
+.vt-banner {
+  flex:none;display:flex;align-items:center;gap:18px;padding:10px clamp(18px,3.6vw,64px);
+  background:linear-gradient(110deg,var(--accent-strong),var(--accent));color:var(--on-accent);
+  font-size:14px;line-height:1.5;
+}
+.vt-banner strong { flex:none;font-size:16px; }
+.vt-banner span { padding-left:18px;border-left:1px solid currentColor; }
+.vt-banner #vt-exit { flex:none;margin-left:auto;background:var(--surface);color:var(--accent-strong);border:0;font-weight:600; }
+.vt-banner #vt-exit:hover { background:var(--accent-weak); }
+.vt-banner #vt-exit:focus-visible { outline:2px solid currentColor;outline-offset:-4px; }
+.vt-modal-label { display:inline-block;margin-bottom:12px;padding:5px 12px;border-radius:8px;background:var(--accent);color:var(--on-accent); }
 .vt-header { flex:none; }
 .vt-controls { justify-content:flex-end; }
 .vt-progress { font-size:12px;color:var(--accent-strong); }
@@ -244,6 +255,8 @@ select,input[type=text],input[type=number],input:not([type]) { background:var(--
 .vt-coach-actions { grid-area:1/2/3/3;display:flex;gap:8px;flex-wrap:wrap;max-width:360px; }
 .vt-focus { outline:2px solid var(--accent);outline-offset:3px;box-shadow:0 0 0 6px var(--accent-weak);border-radius:8px; }
 @media(max-width:1050px) {
+  .vt-banner { padding:8px 16px;gap:12px;font-size:13px; }
+  .vt-banner span { padding-left:12px; }
   .vt-progress { display:none; }
   .vt-coach-actions { max-width:250px; }
 }
