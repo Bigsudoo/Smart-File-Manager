@@ -17,7 +17,7 @@
 | 「依据」内打开文件（使用系统默认应用，校验文件类型、授权范围和符号链接） | ✅ |
 | 「依据」内手动重命名（保留扩展名，重新确认并执行后才生效） | ✅ |
 | 同名冲突（默认跳过 / 保留两份，绝不静默覆盖） | ✅ |
-| 执行（按批上限拆批，Journal 事务 + 跨卷 copy→verify→delete） | ✅ |
+| 执行（已确认文件一次全部执行，Journal 事务 + 跨卷 copy→verify→delete） | ✅ |
 | 结果（失败重试、定位目录、错误码人话解释） | ✅ |
 | 撤销（默认 24 小时，可设窗口；检查哈希与文件占用） | ✅ |
 | 记录、变更清单、CSV / JSONL 导出 | ✅ |
@@ -25,6 +25,8 @@
 | 查找（已整理记录 / 已授权索引目录，支持打开、定位，跟随应用内已核实的移动与撤销） | ✅ |
 | 重复检测（本地哈希，仅出建议） | ✅ |
 | 规则与设置、托盘通知、清除本地整理数据、事务恢复核对 | ✅ |
+| 浅色 / 深色双主题与目录拖放（拖入目录仅定位系统选择器，仍需确认授权） | ✅ |
+| 新手引导（居中欢迎卡片与半透明遮罩、可跳过；演示操作不触碰真实文件） | ✅ |
 | 语义检索、根据正文自动生成批量改名建议 | 🚧 暂未接入 |
 
 ## 整理与本机模型
@@ -51,10 +53,10 @@
 
 - **Electron 38.8.6**：主进程 + 渲染进程，托盘与系统通知
 - **TypeScript 5.9**（严格模式）+ 原生 HTML/CSS/JavaScript（无前端框架）
-- **SQLite**（Node 内置 `node:sqlite`）：WAL、单写者、连接级 `synchronous=FULL`，schema v5
+- **SQLite**（Node 内置 `node:sqlite`）：WAL、单写者、连接级 `synchronous=FULL`，schema v7
 - **worker_threads 与独立解析进程**：哈希、正文提取和有限页 OCR。解析失败时保留现有分类线索
-- **node:test**：单进程测试运行器，当前 **274 个用例**全通过
-- **OpenAPI 3.0.3**：43 个 operation，契约即唯一真源
+- **node:test**：单进程测试运行器，当前 **560 个用例**全通过
+- **OpenAPI 3.0.3**：51 个 operation，契约即唯一真源
 
 ## 快速开始
 
@@ -83,7 +85,7 @@ pnpm start
 
 ## Demo 发行版（便携版）
 
-**下载已发布的快照**：[FolioMind-0.2.2-demo-win32-x64.zip（约 133 MB）](https://github.com/Bigsudoo/Smart-File-Manager/releases/download/v0.2.2-demo/FolioMind-0.2.2-demo-win32-x64.zip)。解压后双击 **`FolioMind.exe`**，按 Windows UAC 提示授权启动。程序免安装，数据保存在程序目录的 `userdata`。上面的功能介绍以 `master` 为准，体验预览中手动改名等发布标签之后的功能，请从当前源码构建。 [Demo 发布说明](https://github.com/Bigsudoo/Smart-File-Manager/releases/tag/v0.2.2-demo)
+**下载最新发布版**：[FolioMind-0.3.0-guide-2111ae9-win32-x64.zip（约 133 MB）](https://github.com/Bigsudoo/Smart-File-Manager/releases/download/v0.3.0-demo/FolioMind-0.3.0-guide-2111ae9-win32-x64.zip)。解压后双击 **`FolioMind.exe`**，按 Windows UAC 提示授权启动。程序免安装，数据保存在程序目录的 `userdata`；本包由提交 `2111ae9` 构建，包含双主题界面、居中欢迎卡片式新手引导与全流程整理能力。 [Demo 发布说明](https://github.com/Bigsudoo/Smart-File-Manager/releases/tag/v0.3.0-demo)
 
 本地构建（产物不入库）：
 
@@ -92,7 +94,7 @@ node scripts/build-release.mjs          # 生成 exe + zip（GUI 冒烟需桌面
 node scripts/build-release.mjs --skip-smoke   # 非交互环境：只做结构校验
 ```
 
-当前版本 `0.2.2-demo`，未做代码签名，SmartScreen 可能提示未知发布者。详见 [`docs/engineering/发行说明-0.2.2-demo.md`](docs/engineering/发行说明-0.2.2-demo.md)（上一版保留在 [`发行说明-0.2.1-demo.md`](docs/engineering/发行说明-0.2.1-demo.md)）。
+当前版本 `0.3.0-demo`，未做代码签名，SmartScreen 可能提示未知发布者。详见 [`docs/engineering/发行说明-0.3.0-demo.md`](docs/engineering/发行说明-0.3.0-demo.md)（早期版本说明保留在 [`发行说明-0.2.2-demo.md`](docs/engineering/发行说明-0.2.2-demo.md) 与 [`发行说明-0.2.1-demo.md`](docs/engineering/发行说明-0.2.1-demo.md)）。
 
 
 ## 目录结构
@@ -126,7 +128,7 @@ node scripts/build-release.mjs --skip-smoke   # 非交互环境：只做结构�
 
 ## 已验证
 
-- 类型检查、架构门禁及构建通过。全量回归 **274 / 274** 通过，覆盖本机大类白名单、同名冲突批量改名、大 DOCX 正文取样、增量扫描、任务级清除、手动改名、执行、撤销与目录联接拦截。
+- 类型检查、架构门禁及构建通过。全量回归 **560 / 560** 通过（2026-12-20，提交 `2111ae9`），覆盖本机大类白名单、同名冲突批量改名、大 DOCX 正文取样、增量扫描、任务级清除、手动改名、执行、撤销与目录联接拦截。
 - 崩溃注入：50 次强杀，0 半移动、0 丢失（见 `docs/engineering/性能基线.md`）。
 - 引入全文件扫描哈希前的历史数据，扫描 1000 个文件约 0.75 s；执行约 59 文件/秒，**尚未达到 NFR-P-07 的 200 文件/秒**，优化必须保持事务语义。
 
@@ -151,10 +153,10 @@ node scripts/build-release.mjs --skip-smoke   # 非交互环境：只做结构�
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | 工程约束与禁止清单（先读） |
 | [`docs/srs.md`](docs/srs.md) | 需求基线 v1.3（FR/BR/NFR/DC 编号即契约） |
-| [`api/oas.yaml`](api/oas.yaml) | 接口契约（43 个 operation） |
+| [`api/oas.yaml`](api/oas.yaml) | 接口契约（51 个 operation） |
 | [`docs/adr/`](docs/adr/) | 架构决策：Electron、事务协议、路径校验、模型接入、AI 边界、Agent 规划边界 |
 | [`docs/engineering/性能基线.md`](docs/engineering/性能基线.md) | 扫描 / 执行 / 撤销 / 哈希的实测数据与崩溃注入结果 |
-| [`docs/engineering/发行说明-0.2.2-demo.md`](docs/engineering/发行说明-0.2.2-demo.md) | 当前 Demo 版本说明、运行方式、构建基准与已知限制 |
+| [`docs/engineering/发行说明-0.3.0-demo.md`](docs/engineering/发行说明-0.3.0-demo.md) | 当前 Demo 版本说明、运行方式、构建基准与已知限制 |
 
 ## 许可证
 
