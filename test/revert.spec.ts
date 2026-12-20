@@ -231,6 +231,24 @@ describe('BR-09：内容变化与占用', () => {
     assert.equal(await (await import('node:fs/promises')).readFile(target, 'utf8'), 'USER-EDITED')
   })
 
+  it('FR-12：目标改名后按原路径无法找到，原因随文件展示且不重复列入恢复', async () => {
+    const { taskId, executionId, targets } = await executeAll()
+    class MissingTargetOps extends NodeFileOps {
+      override async statFile(path: string) {
+        return path === targets[0] ? null : super.statFile(path)
+      }
+    }
+    service = new TaskService(db, fakePolicy(), undefined, new MissingTargetOps())
+    await service.revert(taskId, { executionId })
+    const batch = service.listExecutions(taskId).items[0]!
+    const id = batch.items.find(file => file.toPath === targets[0])!.id
+    const item = batch.revert?.items.find(file => file.executionItemId === id)
+    assert.equal(item?.result, 'notRecoverable')
+    assert.match(item?.reason ?? '', /可能已改名/)
+    const anomalies = [{ executionItemId: id, fromPath: '', toPath: targets[0]!, reason: '记录为已完成，但目标文件不存在' }]
+    assert.equal(listRecoveryReviews(db, { scanned: 1, completed: 0, rolledBack: 0, kept: 1, unknown: 0, actions: [], anomalies }).length, 0)
+  })
+
   it('原位置被占用：标 notRecoverable，不覆盖原位置文件', async () => {
     const { taskId, executionId } = await executeAll()
     await touch(scanRoot, '实验一-实验报告.pdf', 'OCCUPIED')
@@ -372,6 +390,9 @@ describe('FR-12：撤销失败与重试', () => {
       const retry = await service.revert(taskId, { executionId, mode })
       assert.equal(retry.result, 'completed')
       assert.deepEqual(retry.items.map((item) => item.executionItemId), [blocked?.executionItemId])
+      const history = service.listExecutions(taskId).items[0]!.revert!.items
+      assert.equal(history.length, 2)
+      assert.ok(history.every(item => item.result === 'reverted'))
     })
   }
 

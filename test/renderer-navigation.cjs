@@ -666,7 +666,8 @@ async function exercise() {
 
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false })
-  await win.loadFile(path.resolve('src/renderer/index.html'))
+  const root = process.env.FOLIO_TEST_RENDERER || 'src/renderer'
+  await win.loadFile(path.resolve(root, 'index.html'))
   await win.webContents.executeJavaScript('(' + exercise.toString() + ')()')
   console.log('目录、冲突清单、查找对话和定位交互通过')
   app.exit(0)
