@@ -1731,19 +1731,108 @@ function canUndoTask(status) {
   return ['ready', 'completed', 'partially_failed', 'reverted'].includes(status)
 }
 
-function renderRevertItems(host, report) {
-  host.replaceChildren()
-  for (const item of report.items) {
-    const row = el('div', 'result-row')
-    const info = el('div')
-    info.append(el('div', 'file-name', String(item.executionItemId).slice(0, 8) + '…'))
-    if (item.reason) info.append(el('div', 'reason-line', item.reason))
-    const status = el('div', item.result === 'reverted' ? 'status-ok' : 'status-bad',
-      { reverted: '已撤销', skipped: '跳过', failed: '失败', notRecoverable: '不可恢复' }[item.result] ?? item.result)
-    if (item.code) status.textContent += `（${item.code}）`
-    row.append(info, status)
-    host.append(row)
+function pagedRows(host, rows, draw) {
+  const body = el('div')
+  const bar = el('div', 'row page-controls')
+  const previous = el('button', 'btn btn-sm', '上一页')
+  const next = el('button', 'btn btn-sm', '下一页')
+  const label = el('span', 'hint')
+  const size = 25
+  let page = 0
+  function update() {
+    body.replaceChildren()
+    for (const row of rows.slice(page * size, (page + 1) * size)) body.append(draw(row))
+    if (!rows.length) body.append(el('div', 'empty', '没有符合条件的文件'))
+    previous.disabled = page === 0
+    next.disabled = (page + 1) * size >= rows.length
+    label.textContent = '第 ' + (page + 1) + ' / ' + Math.ceil(rows.length / size) + ' 页 · 共 ' + rows.length + ' 项'
   }
+  previous.onclick = () => { page--; update() }
+  next.onclick = () => { page++; update() }
+  bar.append(previous, label, next)
+  host.replaceChildren(body)
+  if (rows.length > size) host.append(bar)
+  update()
+}
+
+function renderRevertItems(host, report, movements) {
+  const files = new Map(movements.map(file => [file.id, file]))
+  const tabs = el('div', 'view-tabs')
+  const list = el('div', 'undo-list')
+  const labels = { reverted: '已撤销', notRecoverable: '不可恢复', failed: '撤销失败', skipped: '已跳过' }
+  function row(item) {
+    const file = files.get(item.executionItemId)
+    const path = item.result === 'reverted' ? file?.fromPath : file?.toPath
+    const node = el('div', 'result-row')
+    const info = el('div')
+    info.append(el('div', 'file-name', path?.split(/[\\/]/).pop() || '文件名不可用'))
+    if (path) info.append(el('div', 'path-line', path))
+    if (item.result !== 'reverted') info.append(el('div', 'reason-line', item.reason || '无法安全还原，请核对文件位置和内容。'))
+    node.append(info, el('span', item.result === 'reverted' ? 'tag tag-success' : 'tag tag-failed', labels[item.result]))
+    return node
+  }
+  host.replaceChildren(el('h3', '', '撤销结果'), tabs, list)
+  const items = report.items.slice().sort((a, b) => Number(a.result === 'reverted') - Number(b.result === 'reverted'))
+  for (const [key, name] of Object.entries({ all: '全部', ...labels })) {
+    const matches = key === 'all' ? items : items.filter(item => item.result === key)
+    if (!matches.length && key !== 'all') continue
+    const button = el('button', 'view-tab', name + ' ' + matches.length)
+    button.onclick = () => {
+      for (const tab of tabs.children) {
+        tab.classList.toggle('is-active', tab === button)
+        tab.setAttribute('aria-pressed', String(tab === button))
+      }
+      pagedRows(list, matches, row)
+    }
+    tabs.append(button)
+  }
+  tabs.firstElementChild.click()
+}
+
+let undoTimer
+function notifyRevert(report) {
+  const count = report.items.filter(item => item.result === 'reverted').length
+  const text = count + ' 项已还原，' + (report.items.length - count) + ' 项未还原'
+  const toast = $('undo-notice')
+  toast.textContent = REVERT_LABEL[report.result] + ' · ' + text
+  toast.hidden = false
+  clearTimeout(undoTimer)
+  undoTimer = setTimeout(() => { toast.hidden = true }, 5500)
+  void notifyUser(REVERT_LABEL[report.result], text)
+}
+
+function renderRecordTree(group, batch, roots, filter) {
+  const restored = new Set(batch.revert?.items.filter(i => i.result === 'reverted').map(i => i.executionItemId))
+  const movements = batch.items.filter(item => !filter || filter === 'all' || item.result === filter)
+    .map(item => restored.has(item.id) ? { ...item, result: 'reverted' } : item)
+  const root = buildResultTree(movements, roots)
+  const layout = el('div', 'record-browser')
+  const tree = el('nav', 'record-tree')
+  tree.setAttribute('aria-label', '变更目录')
+  const pane = el('div', 'record-pane')
+  const list = el('div')
+  pane.append(movementHeader(false), list)
+  layout.append(tree, pane)
+  group.append(layout)
+  function select(folder) {
+    const trail = []
+    for (let node = folder; node; node = node.parent) trail.unshift(node.key)
+    const all = el('button', 'category', '全部文件 · ' + root.files.length)
+    all.setAttribute('aria-pressed', String(folder === root))
+    all.onclick = () => select(root)
+    tree.replaceChildren(all)
+    renderFolderTree(tree, root.children, trail, node => node.files.length, select)
+    pagedRows(list, folder.files, item => {
+      const row = el('div', 'proposal result-columns')
+      const status = el('span', 'tag ' + (item.result === 'failed' ? 'tag-failed' : 'tag-success'), resultLabels[item.result])
+      const reveal = el('button', 'btn btn-sm', '定位')
+      reveal.onclick = () => void revealPath(resultPath(item))
+      row.append(movementLine(item.fromPath, item.toPath, roots, item.result), status, reveal)
+      if (item.errorCode) row.append(el('div', 'reason-line', item.message || item.errorCode))
+      return row
+    })
+  }
+  select(root)
 }
 
 async function revertExecution(mode) {
@@ -1769,19 +1858,19 @@ async function revertExecution(mode) {
       state.revertedBatchIds.add(executionId)
       state.lastExecutionId = null
     }
-    await loadPreview(state.taskId)
+    notifyRevert(report)
+    await loadPreview(taskId).catch(error => setRecordStatus('刷新预览失败：' + error.message))
     const restored = new Set(report.items.filter((item) => item.result === 'reverted').map((item) => item.executionItemId))
     for (const item of state.resultItems) {
       if (restored.has(item.id)) item.result = 'reverted'
     }
     renderExecution({ executionId, items: state.resultItems })
     $('revert-details').hidden = false
-    $('revert-details').open = false
     $('revert-summary').textContent = `${REVERT_LABEL[report.result]}：共 ${report.items.length} 项`
-    renderRevertItems($('revert-items'), report)
+    renderRevertItems($('revert-items'), report, state.resultItems)
+    $('revert-details').scrollIntoView({ block: 'nearest' })
     const reverted = report.items.filter((item) => item.result === 'reverted').length
     setStatus(`${REVERT_LABEL[report.result]}：${reverted} 项已还原`)
-    void notifyUser(REVERT_LABEL[report.result], `${reverted} 项已还原`)
   } catch (error) {
     setStatus(`撤销失败：${error.message}`)
   } finally {
@@ -2178,11 +2267,12 @@ async function continueTask(task) {
       const latest = new Map()
       for (const batch of history.items) {
         if (batch.revert?.result === 'completed') state.revertedBatchIds.add(batch.executionId)
+        const restored = new Set(batch.revert?.items.filter(i => i.result === 'reverted').map(i => i.executionItemId))
         for (const item of batch.items) {
           if (latest.has(item.proposalId)) continue
           latest.set(item.proposalId, {
             ...item, batchId: batch.executionId, evidence: evidence.get(item.proposalId),
-            result: item.result === 'success' && state.revertedBatchIds.has(batch.executionId) ? 'reverted' : item.result,
+            result: restored.has(item.id) ? 'reverted' : item.result,
           })
         }
       }
@@ -2203,7 +2293,7 @@ async function continueTask(task) {
   }
 }
 
-async function openTaskDetail(task) {
+async function openTaskDetail(task, focusBatch) {
   let page
   try {
     page = await invoke(`GET /v1/tasks/${task.id}/executions`)
@@ -2213,7 +2303,9 @@ async function openTaskDetail(task) {
   state.recordDetail = { task, page }
   renderRecordDetail()
   $('record-detail').hidden = false
-  $('record-detail').scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const index = page.items.findIndex(item => item.executionId === focusBatch)
+  const focus = $('record-items').children[index] ?? $('record-detail')
+  focus.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 function renderRecordDetail() {
@@ -2255,11 +2347,10 @@ function renderRecordDetail() {
 
   const filter = state.recordItemFilter
   const roots = task.rangeRoots.map((scope) => scope.path)
-  host.append(movementHeader(false))
-  for (const batch of detailPage.items) {
+  for (const [index, batch] of detailPage.items.entries()) {
     const group = el('div', 'preview-group')
     const head = el('div', 'group-title')
-    head.append(el('strong', undefined, `批次 ${String(batch.executionId).slice(0, 8)}…`))
+    head.append(el('strong', undefined, `第 ${detailPage.items.length - index} 批`))
     head.append(el('span', 'tag tag-success', `成功 ${batch.counts.success}`))
     if (batch.counts.failed > 0) head.append(el('span', 'tag tag-failed', `失败 ${batch.counts.failed}`))
     if (batch.revert) head.append(el('span', 'tag tag-excluded', REVERT_LABEL[batch.revert.result]))
@@ -2273,39 +2364,12 @@ function renderRecordDetail() {
     }
     group.append(head)
 
-    const items = batch.items.filter((item) => filter === 'all' || item.result === filter)
-    if (items.length === 0) group.append(el('div', 'empty', '该批次没有符合条件的变更项。'))
-    const undone = batch.revert?.result === 'completed'
-    for (const item of items.slice(0, 200)) {
-      const row = el('div', 'proposal result-columns')
-      const result = undone && item.result === 'success' ? 'reverted' : item.result
-      row.append(movementLine(item.fromPath, item.toPath, roots, result))
-      const status = el('span', 'tag ' + (item.result === 'success' ? 'tag-success' : 'tag-failed'),
-        item.result === 'success' ? '成功' : '失败')
-      const actions = el('div', 'row-actions')
-      const reveal = el('button', 'btn btn-sm', '定位')
-      reveal.type = 'button'
-      reveal.addEventListener('click', () => void revealPath(item.result === 'success' ? item.toPath : item.fromPath))
-      actions.append(reveal)
-      row.append(status, actions)
-      if (item.errorCode) row.append(el('div', 'reason-line', `${item.errorCode} ${item.message ?? ''}`))
-      group.append(row)
-    }
     if (batch.revert) {
-      const details = el('details')
-      const results = el('div')
-      details.append(el('summary', 'hint', '查看最近一次撤销结果'), results)
-      details.addEventListener('toggle', async () => {
-        if (!details.open || results.hasChildNodes()) return
-        try {
-          const report = await invoke(`GET /v1/tasks/${task.id}/reverts/${batch.revert.revertId}`)
-          renderRevertItems(results, report)
-        } catch (error) {
-          setRecordStatus(`读取撤销结果失败：${error.message}`)
-        }
-      })
-      group.append(details)
+      const results = el('section', 'undo-report')
+      group.append(results)
+      renderRevertItems(results, batch.revert, batch.items)
     }
+    renderRecordTree(group, batch, roots, filter)
     host.append(group)
   }
 }
@@ -2323,11 +2387,13 @@ async function revertFromHistory(task, batch) {
   if (!ok) return
   try {
     const report = await invoke(`POST /v1/tasks/${task.id}/reverts`, { executionId: batch.executionId, mode: 'all' })
+    notifyRevert(report)
+    if ($('recovery-review').open) void loadRecoveryReviews()
     await loadRecords()
     const reverted = report.items.filter((item) => item.result === 'reverted').length
     setRecordStatus(`${REVERT_LABEL[report.result]}：${reverted} 项已还原`)
-    const refreshed = state.records.find((item) => item.id === task.id)
-    await openTaskDetail(refreshed ?? task)
+    const refreshed = state.records?.find((item) => item.id === task.id)
+    await openTaskDetail(refreshed ?? task, batch.executionId)
   } catch (error) {
     setRecordStatus(`撤销失败：${error.message}`)
   }
@@ -2714,7 +2780,7 @@ async function exportChangeList() {
 $('record-item-tabs').addEventListener('click', (event) => {
   const target = event.target
   if (!(target instanceof HTMLElement) || !('itemStatus' in target.dataset)) return
-  state.recordItemFilter = target.dataset.itemStatus ?? 'all'
+  state.recordItemFilter = target.dataset.itemStatus || 'all'
   for (const tab of document.querySelectorAll('#record-item-tabs .view-tab')) {
     tab.classList.toggle('is-active', tab === target)
   }

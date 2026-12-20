@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; worker-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'" />
     <title>FolioMind</title>
+    <script src="./theme.js"></script>
     <link rel="icon" href="../../FolioMind-LOGO.ico">
     <style>
       :root {
@@ -32,8 +33,8 @@
         --font: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
         --mono: ui-monospace, Consolas, "Cascadia Mono", monospace;
       }
-      @media (prefers-color-scheme: dark) {
-        :root {
+      :root[data-theme="dark"] {
+          color-scheme: dark;
           --bg: #10141a;
           --surface: #181d26;
           --surface-2: #202631;
@@ -54,7 +55,6 @@
           --danger-weak: #2c1414;
           --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
           --shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
-        }
       }
       * { box-sizing: border-box; }
       [hidden] { display: none !important; }
@@ -130,6 +130,7 @@
 
       .btn { border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 7px 14px; font-size: 12px; color: var(--text); }
       .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-strong); }
+      :root[data-theme="dark"] .btn-primary { color:var(--bg); }
       .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
       .btn-primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
       .btn-soft { background: var(--accent-weak); border-color: transparent; color: var(--accent-strong); }
@@ -420,7 +421,18 @@
       #result-card .card-head { flex-wrap: wrap; }
       #result-card .result-row { overflow-wrap: anywhere; }
       #result-pages { margin-top: 14px; justify-content: center; }
-      #revert-details summary { cursor: pointer; }
+      #undo-notice { position:fixed; top:24px; right:24px; z-index:2000; padding:16px 22px; background:var(--surface); color:var(--text); border:1px solid var(--border); border-left:4px solid var(--accent); box-shadow:var(--shadow); border-radius:10px; }
+      .record-browser { display:grid; grid-template-columns:minmax(158px,22%) minmax(0,1fr); gap:12px; margin:12px 0 22px; }
+      .record-tree { max-height:62vh; overflow:auto; padding:6px; border-right:1px solid var(--border); }
+      .record-pane, .undo-list .result-row > div { min-width:0; }
+      .page-controls { justify-content:center; margin:12px 0; }
+      .undo-report { margin:12px 0; padding:14px; border:1px solid var(--border); border-radius:10px; }
+      .undo-report h3 { margin:0 0 10px; font-size:14px; }
+      .undo-report .view-tabs { flex-wrap:wrap; }
+      .undo-list .result-row { grid-template-columns:minmax(0,1fr) auto; overflow-wrap:anywhere; }
+      .undo-list .reason-line { color:var(--danger); }
+      .undo-list > div:first-child { max-height:36vh; overflow:auto; }
+      @media (max-width:1050px) { .record-browser { grid-template-columns:minmax(0,1fr); } .record-tree { max-height:190px; } }
       #explorer { display:flex; gap:14px; align-items:center; padding:9px 24px; background:var(--surface); border-bottom:1px solid var(--border); }
       :is(#breadcrumbs,#result-crumbs) { display:flex; align-items:center; flex:1; min-width:0; overflow:auto; gap:7px; color:var(--muted); }
       :is(#breadcrumbs,#result-crumbs) button { border:none; background:none; white-space:nowrap; padding:6px; color:var(--accent-strong); }
@@ -857,7 +869,7 @@
                 <button id="revert-recoverable" class="btn" type="button" disabled>仅撤销本批可恢复项</button>
               </div>
               <div id="revert-summary" class="hint" style="margin-top: 12px"></div>
-              <details id="revert-details" hidden><summary>查看撤销明细</summary><div id="revert-items"></div></details>
+              <section id="revert-details" class="undo-report" hidden><div id="revert-items"></div></section>
             </div>
           </section>
 
@@ -985,6 +997,13 @@
                 <button id="guide-replay" type="button" class="btn btn-sm">重新查看新手引导</button>
               </div>
               <div class="form-grid">
+                <label><span>外观</span>
+                  <select id="theme-choice">
+                    <option value="system">跟随系统</option>
+                    <option value="light">浅色</option>
+                    <option value="dark">深色</option>
+                  </select>
+                </label>
                 <label><span>模型来源</span>
                   <select id="set-modelProvider">
                     <option value="rules">本地规则（不联网，默认）</option>
@@ -1100,6 +1119,7 @@
       <div id="compare-files"></div>
     </dialog>
     <div id="virtual-tour" class="virtual-tour" hidden></div>
+    <div id="undo-notice" role="status" aria-live="polite" hidden></div>
     <script src="./directory-exclusions.js"></script>
     <script src="./selection-policy.js"></script>
     <script src="./preview-groups.js"></script>

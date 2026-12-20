@@ -551,7 +551,30 @@ async function exercise() {
   check($('record-items').querySelector('.movement-header.result-columns') &&
     $('record-items').querySelector('.proposal.result-columns .movement') &&
     $('record-items').querySelector('.proposal.result-columns .tag-success'), '记录变更清单未沿用整理列表样式')
+  check($('record-items').querySelector('.record-tree .folder-row'), '缺少记录目录树')
+  const historyBatch = state.recordDetail.page.items[0]
+  historyBatch.items = Array.from({ length: 251 }, (_, i) => ({
+    ...historyBatch.items[0], id: 'internal-id-' + i, fromPath: 'D:/示例/文件' + i + '.txt', toPath: 'D:/示例/分类/文件' + i + '.txt',
+  }))
+  historyBatch.revert = { result: 'partially_completed', items: historyBatch.items.map((item, i) => ({
+    executionItemId: item.id, result: i ? 'reverted' : 'notRecoverable', reason: i ? null : '文件内容已被修改',
+  })) }
+  renderRecordDetail()
+  const undo = $('record-items').querySelector('.undo-report')
+  check(undo.textContent.includes('文件0.txt') && undo.textContent.includes('文件内容已被修改') &&
+    !undo.textContent.includes('internal-id') && undo.querySelectorAll('.result-row').length === 25, '撤销列表未直接显示文件、原因或分页')
+  undo.querySelectorAll('.view-tab')[2].click()
+  check(undo.querySelectorAll('.result-row').length === 1, '撤销结果筛选错误')
+  notifyRevert(historyBatch.revert)
+  check(!$('undo-notice').hidden && $('undo-notice').textContent.includes('250 项已还原'), '撤销通知缺失')
+  $('undo-notice').hidden = true
   showPage('settings')
+  for (const [theme, color] of [['dark','#10141a'], ['light','#f5f6f8'], ['system',null]]) {
+    $('theme-choice').value = theme
+    $('theme-choice').dispatchEvent(new Event('change'))
+    check(localStorage.getItem('folio.theme') === theme && (!color ||
+      getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() === color), '外观切换失败')
+  }
   $('guide-replay').click()
   check(!$('virtual-tour').hidden && $('virtual-tour').textContent.includes('选择范围与隐私'),
     '新手引导未打开全屏虚拟整理页面')
