@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 /**
  * preload 桥：渲染层唯一的能力入口。
  *
@@ -12,7 +13,7 @@
  *   preload 只做低成本的格式拦截，`test/channels.spec.ts` 里用契约测试兜住通道名一致性。
  */
 
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 /** 与 `src/main/routes.ts` 的 `INVOKE_CHANNEL` 保持一致（契约测试会比对）。 */
 const INVOKE_CHANNEL = 'folio/invoke'
@@ -20,10 +21,28 @@ const INVOKE_CHANNEL = 'folio/invoke'
 /** 与 `routes.ts` 的 `parseAction` 同构：`METHOD /v1/...`。 */
 const ACTION_PATTERN = /^[A-Z]+\s+\/\S*$/
 
+// FR-01：拖入只为本次系统选择器定位。路径不交给网页，也不计入已授权目录。
+let pendingDirectory = ''
+window.addEventListener('drop', event => {
+  if (!event.isTrusted || !(event.target instanceof Element) || !event.target.closest('#folder-zone')) return
+  const items = event.dataTransfer?.items
+  if (!items || items.length !== 1 || !items[0]?.webkitGetAsEntry()?.isDirectory) return
+  const file = items[0].getAsFile()
+  if (!file) return
+  pendingDirectory = webUtils.getPathForFile(file)
+  setTimeout(() => { pendingDirectory = '' }, 0)
+}, true)
+
 const folioApi = {
   invoke(action: string, payload?: unknown): Promise<unknown> {
     if (typeof action !== 'string' || !ACTION_PATTERN.test(action.trim())) {
       return Promise.reject(new Error(`未允许的调用：${String(action)}`))
+    }
+    if (action.trim() === 'POST /v1/system/pick-directory') {
+      const { title, multi, listChildren } = (payload ?? {}) as Record<string, unknown>
+      const initialDirectory = multi && listChildren ? pendingDirectory : ''
+      pendingDirectory = ''
+      payload = { title, multi, listChildren, ...(initialDirectory ? { initialDirectory } : {}) }
     }
     return ipcRenderer.invoke(INVOKE_CHANNEL, action, payload)
   },

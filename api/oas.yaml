@@ -272,6 +272,9 @@ paths:
                 title:
                   type: string
                   description: 对话框标题（可选）
+                initialDirectory:
+                  type: string
+                  description: 仅由预加载层从用户拖入的本机文件夹取得，作为系统选择器的初始位置。仍须通过对话框选定目录（FR-01、IF-02）。
                 multi:
                   type: boolean
                   default: false

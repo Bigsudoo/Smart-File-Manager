@@ -116,3 +116,10 @@ it('FR-15、FR-17：任务返回执行历史标记，批次包含逐文件撤销
   assert.match(text, /    Task:[\s\S]*?hasExecutionHistory:\s+type: boolean/)
   assert.match(text.slice(text.indexOf('    ExecutionBatch:'), text.indexOf('    ExecutionBatchPage:')), /revert:[\s\S]*?schemas\/RevertItem/)
 })
+
+it('FR-01：目录拖放仅提供初始位置，选中与取消仍使用原选择器契约', async () => {
+  const text = await readFile(new URL('../api/oas.yaml', import.meta.url), 'utf8')
+  const picker = text.split('  /v1/system/pick-directory:')[1]!.split('\n  /v1/')[0]!
+  assert.match(picker, /initialDirectory:\s+type: string/)
+  assert.match(picker, /canceled=true, path=null, paths=\[\]/)
+})

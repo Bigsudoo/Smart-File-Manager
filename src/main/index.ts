@@ -82,6 +82,8 @@ async function bootstrap(): Promise<void> {
         title: options.title ?? '选择要整理的目录',
         properties: multi ? ['openDirectory', 'multiSelections'] : ['openDirectory'],
       }
+      const initial = options.initialDirectory
+      if (typeof initial === 'string' && /^[a-z]:[\\/]/i.test(initial)) dialogOptions.defaultPath = initial
       const result = mainWindow
         ? await dialog.showOpenDialog(mainWindow, dialogOptions)
         : await dialog.showOpenDialog(dialogOptions)
