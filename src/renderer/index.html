@@ -7,55 +7,6 @@
     <script src="./theme.js"></script>
     <link rel="icon" href="../../FolioMind-LOGO.ico">
     <style>
-      :root {
-        --bg: #f5f6f8;
-        --surface: #ffffff;
-        --surface-2: #f2f4f7;
-        --border: #e4e7ec;
-        --text: #1b2230;
-        --muted: #667085;
-        --faint: #98a2b3;
-        --accent: #2563eb;
-        --accent-weak: #eaf0ff;
-        --accent-strong: #1d4ed8;
-        --ok: #16a34a;
-        --ok-weak: #e8f7ee;
-        --warn: #d97706;
-        --warn-weak: #fdf3e3;
-        --orange: #ea580c;
-        --orange-weak: #fdeee4;
-        --danger: #dc2626;
-        --danger-weak: #fdeaea;
-        --radius-lg: 14px;
-        --radius: 10px;
-        --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
-        --shadow: 0 2px 10px rgba(16, 24, 40, 0.06);
-        --font: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-        --mono: ui-monospace, Consolas, "Cascadia Mono", monospace;
-      }
-      :root[data-theme="dark"] {
-          color-scheme: dark;
-          --bg: #10141a;
-          --surface: #181d26;
-          --surface-2: #202631;
-          --border: #2a313d;
-          --text: #e6eaf2;
-          --muted: #98a2b3;
-          --faint: #6b7484;
-          --accent: #7aa2ff;
-          --accent-weak: #1d2a44;
-          --accent-strong: #93b4ff;
-          --ok: #4ade80;
-          --ok-weak: #14291c;
-          --warn: #fbbf24;
-          --warn-weak: #2a2110;
-          --orange: #fb923c;
-          --orange-weak: #2c1a10;
-          --danger: #f87171;
-          --danger-weak: #2c1414;
-          --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-          --shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
-      }
       * { box-sizing: border-box; }
       [hidden] { display: none !important; }
       html, body { height: 100%; }
@@ -630,8 +581,11 @@
       mark { background:#ffec9c; color:#492e00; border-radius:3px; }
       .folder-link { margin-right:8px; }
     </style>
+    <link rel="stylesheet" href="./desktop.css">
   </head>
   <body>
+    <template id="history-symbol"><svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/></svg></template>
+    <template id="privacy-symbol"><svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3.5 5.5v6q0 6.3 8.5 10.5 8.5-4.2 8.5-10.5v-6z M8.5 12l2.5 2.5 4.5-5"/></svg></template>
     <div class="app">
       <header class="app-header">
         <div class="brand">
@@ -639,7 +593,7 @@
           <div class="brand-text"><strong>FolioMind</strong><small>本地文件整理</small></div>
         </div>
         <nav class="nav" id="nav">
-          <button class="nav-item is-active" data-page="organize" type="button">
+          <button class="nav-item is-active" aria-current="page" data-page="organize" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
             整理
           </button>
@@ -660,6 +614,10 @@
             设置
           </button>
         </nav>
+        <div class="header-actions">
+          <button id="quick-theme" type="button" aria-label="切换深浅色"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 10.5 11Z"/></svg><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+          <button id="quick-guide" type="button" aria-label="查看新手引导" title="查看新手引导"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2.2q-2 1.2-2 2.8M12 17h.01"/></svg></button>
+        </div>
       </header>
 
       <main class="main">
@@ -712,19 +670,25 @@
           </section>
           <section class="page" data-page="organize">
             <div class="card" id="auth-card">
-              <div class="card-head">
-                <h2><span class="step-chip">STEP 1</span> 选择范围与隐私</h2>
+              <div class="card-head home-heading">
+                <h2>整理文件</h2>
+                <ol class="progress-trail" aria-label="整理流程">
+                  <li aria-current="step">选择目录</li><li>分析</li><li>预览</li><li>执行</li>
+                </ol>
               </div>
-
-              <div class="row">
-                <button id="pick-dir" class="btn btn-primary" type="button">选择目录…</button>
-                <span class="hint">可选择多个目录，扫描和预览不会改动原文件。</span>
+              <div id="folder-zone">
+                <img src="./folder.svg" alt="" class="folder-art" />
+                <h3>选择要整理的文件夹</h3>
+                <p>扫描只生成整理建议，确认后才会移动文件。</p>
+                <button id="pick-dir" class="btn btn-primary" type="button"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V5a1 1 0 0 1 1-1h5l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 9h18"/></svg><span>选择文件夹</span></button>
+                <small>支持多选，也可拖入一个文件夹后确认</small>
               </div>
               <span id="status" class="hint" role="status"></span>
               <ul class="chip-list" id="dir-list"></ul>
 
+              <div class="scope-options">
               <details id="scan-options">
-                <summary>高级选项</summary>
+                <summary><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h4m4 0h10M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M3 17h10m4 0h4m-8 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></svg><strong>文件类型</strong><span id="type-summary"></span></summary>
                 <div class="type-row" id="type-row" role="group" aria-label="文件类型">
                   <span class="hint">文件类型</span>
                   <label class="type-toggle"><input type="checkbox" value="document" checked /> 文档</label>
@@ -734,26 +698,27 @@
                 </div>
               </details>
 
-              <div style="margin-top: 18px">
-                <div class="hint">本次排除项（长期排除请前往“规则”页）</div>
+              <details id="one-off">
+                <summary><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M8 12h8"/></svg><strong>本次排除</strong><span id="exclude-summary">未添加</span></summary>
+                <p class="hint">本次扫描会跳过这些内容。长期排除项可在「规则」中设置。</p>
                 <div class="row" style="margin-top: 8px">
                   <button id="pick-exclude-dir" class="btn" type="button">添加排除目录…</button>
-                  <input id="exclude-keyword" placeholder="关键词，例如：草稿" />
+                  <input id="exclude-keyword" aria-label="本次排除关键词" placeholder="关键词，例如：草稿" />
                   <button id="add-keyword" class="btn btn-sm" type="button">添加关键词</button>
-                  <input id="exclude-ext" placeholder="后缀，例如：.tmp" />
+                  <input id="exclude-ext" aria-label="本次排除后缀" placeholder="后缀，例如：.tmp" />
                   <button id="add-ext" class="btn btn-sm" type="button">添加后缀</button>
                 </div>
                 <div id="exclude-lists"></div>
+              </details>
               </div>
-
-              <div class="row" style="margin-top: 20px">
-                <button id="scan" class="btn btn-primary" type="button" disabled>开始扫描</button>
+              <div class="scan-action">
+                <button id="scan" class="btn btn-primary" type="button" disabled>开始扫描<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
               </div>
             </div>
 
             <div class="card" id="analysis-card" hidden>
               <div class="card-head">
-                <h2><span class="step-chip">STEP 2</span> 分析文件</h2>
+                <h2><span class="step-chip">第 2 步</span> 分析文件</h2>
               </div>
               <p id="analysis-summary" role="status"></p>
               <div class="progress" id="scan-progress" hidden><div id="scan-progress-bar"></div></div>
@@ -773,7 +738,7 @@
 
             <div class="card" id="preview-card" hidden>
               <div class="card-head">
-                <h2><span class="step-chip">STEP 3</span> 整理预览</h2>
+                <h2><span class="step-chip">第 3 步</span> 整理预览</h2>
                 <span id="preview-summary" class="hint"></span>
                 <button class="btn" id="restart-preview" type="button" title="保留本次整理记录，返回授权页选择新目录">重新选目录</button>
               </div>
@@ -834,7 +799,7 @@
             </aside>
             <div class="card" id="result-card" hidden>
               <div class="card-head">
-                <h2><span class="step-chip">STEP 4</span> 执行结果</h2>
+                <h2><span class="step-chip">第 4 步</span> 执行结果</h2>
                 <span id="result-summary" class="hint"></span>
                 <button class="btn btn-primary" type="button" id="continue-sources" hidden>继续整理</button>
                 <button class="btn" type="button" id="new-round">开始下一轮整理</button>
@@ -876,7 +841,7 @@
           <section class="page" data-page="search" hidden>
             <div class="card">
               <div class="card-head">
-                <h2>本地文件助手</h2>
+                <h2>查找文件</h2>
                 <button class="btn btn-sm" id="new-search" type="button">新对话</button>
               </div>
               <div class="row">
@@ -895,6 +860,7 @@
                 <div id="index-list"></div>
               </div>
 
+              <div class="search-welcome"><svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6"/></svg><h3>想找哪份文件？</h3><p>试着描述文件的内容、时间或类型，例如「上周的课程讲义」。</p></div>
               <div id="search-result" role="log" aria-label="文件查找对话"></div>
               <div class="row search-compose">
                 <input id="search-input" type="text" maxlength="200" aria-label="描述要查找的文件" placeholder="描述文件内容，或继续追问…" />
@@ -970,17 +936,19 @@
                 <button id="save-rules" class="btn btn-primary" type="button">保存规则</button>
                 <span id="rules-status" class="hint"></span>
               </div>
-              <div class="card-head" style="margin: 20px 0 4px">
+            </div>
+            <div class="card">
+              <div class="card-head">
                 <h2>长期排除名单</h2>
                 <span class="hint">每次整理都会跳过已启用的排除项。</span>
               </div>
               <div class="row">
-                <select id="exclusion-rule-type">
+                <select id="exclusion-rule-type" aria-label="排除类型">
                   <option value="dir">目录</option>
                   <option value="keyword">关键词</option>
                   <option value="extension">后缀</option>
                 </select>
-                <input id="exclusion-rule-value" placeholder="输入关键词或后缀后按回车，或选择目录" style="flex: 1; min-width: 220px" />
+                <input id="exclusion-rule-value" aria-label="长期排除内容" placeholder="输入关键词或后缀后按回车，或选择目录" style="flex: 1; min-width: 220px" />
                 <button id="pick-rule-dir" class="btn btn-sm" type="button">选择目录…</button>
               </div>
               <div id="exclusion-rule-list"></div>
@@ -997,14 +965,14 @@
                 <button id="guide-replay" type="button" class="btn btn-sm">重新查看新手引导</button>
               </div>
               <div class="form-grid">
-                <label><span>外观</span>
+                <label><span>界面外观</span>
                   <select id="theme-choice">
                     <option value="system">跟随系统</option>
                     <option value="light">浅色</option>
                     <option value="dark">深色</option>
                   </select>
                 </label>
-                <label><span>模型来源</span>
+                <label><span>分类方式</span>
                   <select id="set-modelProvider">
                     <option value="rules">本地规则（不联网，默认）</option>
                     <option value="local">本地模型（Ollama / LM Studio，本机）</option>
@@ -1018,42 +986,44 @@
                 </label>
               </div>
               <div class="row" style="margin-top: 12px">
-                <button id="save-model-config" class="btn btn-primary" type="button">保存模型配置</button>
                 <button id="discover-model" class="btn" type="button">检测本机模型</button>
                 <button id="test-model" class="btn" type="button">测试连接</button>
                 <button id="preview-model" class="btn" type="button">查看发送预览</button>
+                <button id="save-model-config" class="btn btn-primary" type="button">保存模型配置</button>
                 <span id="model-status" class="hint"></span>
               </div>
             </div>
 
             <div class="card">
               <div class="card-head">
-                <h2>本地数据</h2>
+                <h2>运行状态</h2>
               </div>
-              <button id="clear-application-data" class="btn btn-danger" type="button">清除全部整理数据…</button>
-              <p id="clear-application-status" class="hint" role="status"></p>
+              <div class="row">
+                <span class="hint">本机服务 <strong id="health">检测中…</strong></span>
+                <button id="refresh" class="btn btn-sm" type="button">重新检测</button>
+              </div>
+              <dl id="health-overview"></dl>
+              <details class="diagnostics"><summary>查看诊断数据</summary><pre id="log"></pre></details>
             </div>
 
             <div class="card">
               <div class="card-head">
-                <h2>运行状态</h2>
-                <span class="hint">数据库 / 模型 / 版本</span>
+                <h2>本地数据</h2>
               </div>
-              <div class="row">
-                <span class="hint">服务：<strong id="health">检测中…</strong></span>
-                <button id="refresh" class="btn btn-sm" type="button">重新检测</button>
-              </div>
-              <pre id="log"></pre>
+              <p class="hint">清除记录、索引和缓存后无法恢复，原文件会保留。</p>
+              <button id="clear-application-data" class="btn btn-danger" type="button">清除全部整理数据…</button>
+              <p id="clear-application-status" class="hint" role="status"></p>
             </div>
+
           </section>
         </div>
 
         <footer class="statusbar">
-          <span><span class="dot" id="health-dot"></span>服务 <strong id="health-bar">检测中…</strong></span>
-          <span>任务 <strong id="task-status">—</strong></span>
-          <span>模型 <strong id="model-bar">本地规则</strong></span>
+          <span><span class="dot" id="health-dot"></span>本机服务 <strong id="health-bar">检测中…</strong></span>
+          <span>任务 <strong id="task-status">空闲</strong></span>
+          <span>分类 <strong id="model-bar">本地规则</strong></span>
           <span class="spacer"></span>
-          <span>本地优先 · 不上传全文</span>
+          <span class="local-note"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3.5 5.5v6q0 6.3 8.5 10.5 8.5-4.2 8.5-10.5v-6z M8.5 12l2.5 2.5 4.5-5"/></svg>本地优先 · 文件留在本机</span>
         </footer>
       </main>
     </div>

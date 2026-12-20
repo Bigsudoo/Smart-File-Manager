@@ -26,7 +26,14 @@ async function exercise() {
     !$('add-exclusion-rule') && !$('save-exclusion-rules'), '应删除的页眉或规则控件仍在')
   await document.querySelector('.brand-mark').decode()
   check(!$('scan-options').open && selectedTypes().join() === 'document,archive,image,video', '高级选项初始状态错误')
+  check($('exclusion-rule-list').querySelector('.empty-guide'), '长期排除缺少引导')
+  state.records = []
+  renderRecords()
+  check($('record-list').querySelector('.empty-guide button'), '空记录缺少操作入口')
+  await document.querySelector('.folder-art').decode()
   state.dirs = ['D:/示例']
+  renderDirs()
+  check(!$('pick-dir').classList.contains('btn-primary'), '选择目录后应突出扫描')
   const types = [...$('type-row').querySelectorAll('input')]
   types.forEach(input => input.click())
   check($('scan').disabled, '全不选时仍可扫描')
@@ -569,12 +576,31 @@ async function exercise() {
   check(!$('undo-notice').hidden && $('undo-notice').textContent.includes('250 项已还原'), '撤销通知缺失')
   $('undo-notice').hidden = true
   showPage('settings')
-  for (const [theme, color] of [['dark','#10141a'], ['light','#f5f6f8'], ['system',null]]) {
+  function luminance(rgb) {
+    return rgb.match(/\d+/g).slice(0, 3).reduce((sum, n, i) => {
+      const value = Number(n) / 255
+      const linear = value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4
+      return sum + linear * [.2126, .7152, .0722][i]
+    }, 0)
+  }
+  for (const theme of ['dark','light','system']) {
     $('theme-choice').value = theme
     $('theme-choice').dispatchEvent(new Event('change'))
-    check(localStorage.getItem('folio.theme') === theme && (!color ||
-      getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() === color), '外观切换失败')
+    const expected = theme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme
+    check(localStorage.getItem('folio.theme') === theme && document.documentElement.dataset.theme === expected, '外观切换失败')
+    const style = getComputedStyle(document.body)
+    const bg = luminance(style.backgroundColor)
+    const fg = luminance(style.color)
+    check((bg < fg) === (expected === 'dark') && (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05) >= 4.5, '正文对比度不足')
   }
+  const beforeTheme = document.documentElement.dataset.theme
+  $('quick-theme').click()
+  check(document.documentElement.dataset.theme !== beforeTheme && $('theme-choice').value === document.documentElement.dataset.theme, '快捷外观未同步')
+  $('theme-choice').value = 'system'
+  $('theme-choice').dispatchEvent(new Event('change'))
+  renderHealth({ db: { ok: true }, model: { mode: 'rules', status: 'unavailable' }, version: '0.3.0' })
+  check(!$('log').closest('details').open && $('health-overview').textContent.includes('本地规则') &&
+    !$('health-overview').textContent.includes('不可用'), '运行状态未区分规则模式与模型故障')
   $('guide-replay').click()
   check(!$('virtual-tour').hidden && $('virtual-tour').textContent.includes('选择范围与隐私'),
     '新手引导未打开全屏虚拟整理页面')

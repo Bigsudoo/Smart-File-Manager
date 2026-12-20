@@ -148,7 +148,10 @@ function showPage(name) {
   window.scrollTo(0, 0)
   state.page = name
   for (const item of document.querySelectorAll('#nav .nav-item[data-page]')) {
-    item.classList.toggle('is-active', item.dataset.page === (name === 'collisions' ? 'organize' : name))
+    const current = item.dataset.page === (name === 'collisions' ? 'organize' : name)
+    item.classList.toggle('is-active', current)
+    if (current) item.setAttribute('aria-current', 'page')
+    else item.removeAttribute('aria-current')
   }
   for (const page of document.querySelectorAll('.page')) {
     page.hidden = page.dataset.page !== name
@@ -160,6 +163,7 @@ function showPage(name) {
     if ($('recovery-review').open) void loadRecoveryReviews()
   }
   if (name === 'search') void loadIndexes()
+  if (name === 'settings') void checkHealth()
 }
 
 const stepCards = ['auth-card', 'analysis-card', 'preview-card', 'result-card']
@@ -189,12 +193,16 @@ function updateStepbar() {
   if (step !== 2 && $('status').parentElement !== card) card.querySelector('.card-head').after($('status'))
   stepCards.forEach((id, index) => { $(id).hidden = index + 1 !== step })
   updateExplorer()
-  $('task-status').textContent = state.taskStatus ? TASK_LABEL[state.taskStatus] ?? state.taskStatus : '—'
+  $('task-status').textContent = state.taskStatus ? TASK_LABEL[state.taskStatus] ?? state.taskStatus : '空闲'
 }
 
 /* ---------------- 授权页：目录 / 类型 / 排除项 ---------------- */
 
 function renderDirs() {
+  const selected = state.dirs.length > 0
+  $('pick-dir').classList.toggle('btn-primary', !selected)
+  $('pick-dir').querySelector('span').textContent = selected ? '继续添加' : '选择文件夹'
+  $('folder-zone').querySelector('h3').textContent = selected ? '已选 ' + state.dirs.length + ' 个文件夹' : '选择要整理的文件夹'
   const list = $('dir-list')
   list.replaceChildren()
   for (const path of state.dirs) {
@@ -211,6 +219,8 @@ function renderDirs() {
 }
 
 function renderExclusions() {
+  const count = ['dirs', 'keywords', 'extensions'].reduce((sum, key) => sum + state.exclusions[key].length, 0)
+  $('exclude-summary').textContent = count ? count + ' 项' : '未添加'
   const host = $('exclude-lists')
   host.replaceChildren()
   const groups = [
@@ -243,6 +253,8 @@ function selectedTypes() {
 }
 
 function updateScanButton() {
+  $('type-summary').textContent = [...document.querySelectorAll('#type-row input:checked')]
+    .map(input => input.parentElement.textContent.trim()).join('、') || '请至少选择一种'
   $('pick-exclude-dir').disabled = !state.dirs.length || state.scanning
   $('scan').disabled = state.dirs.length === 0 || selectedTypes().length === 0 || state.scanning
 }
@@ -432,6 +444,7 @@ function newRound() {
   exclusionChildren.clear()
   state.dirs = []
   $('scan-options').open = false
+  $('one-off').open = false
   for (const input of document.querySelectorAll('#type-row input')) input.checked = true
   state.exclusions = { dirs: [], keywords: [], extensions: [] }
   $('exclude-keyword').value = ''
@@ -1913,7 +1926,7 @@ function renderExclusionRules() {
   const host = $('exclusion-rule-list')
   host.replaceChildren()
   if (state.exclusionRules.length === 0) {
-    host.append(el('div', 'empty', '还没有长期排除项。'))
+    host.append(emptyGuide('privacy-symbol', '尚未设置长期排除项', '添加私人目录、关键词或文件后缀，以后的扫描会自动跳过匹配的内容。'))
     return
   }
   state.exclusionRules.forEach((rule, index) => {
@@ -2012,8 +2025,8 @@ async function loadModelConfig() {
   try {
     const config = await invoke('GET /v1/model/config')
     $('set-modelProvider').value = config.mode
-    $('set-modelBaseUrl').value = config.baseUrl
-    $('set-modelName').value = config.model
+    $('set-modelBaseUrl').value = config.baseUrl ?? ''
+    $('set-modelName').value = config.model ?? ''
     $('model-bar').textContent =
       config.mode === 'local'
         ? '本地模型'
@@ -2033,6 +2046,7 @@ async function saveModelConfig() {
       model: $('set-modelName').value,
     })
     await loadModelConfig()
+    void checkHealth()
     const modeLabel = mode === 'local' ? '本地模型' : '本地规则'
     setModelStatus('已保存：' + modeLabel)
   } catch (error) {
@@ -2172,7 +2186,9 @@ function renderRecords() {
   const host = $('record-list')
   host.replaceChildren()
   if (!state.records || state.records.length === 0) {
-    host.append(el('div', 'empty', '暂无记录：先完成一次整理，或切换筛选。'))
+    host.append(recordFilter
+      ? emptyGuide('history-symbol', '没有符合条件的记录', '尝试切换到其他状态，或查看所有整理记录。', '查看全部', () => $('record-tabs').firstElementChild.click())
+      : emptyGuide('history-symbol', '还没有整理记录', '从选择文件夹开始。整理后，你可以在这里查看每次变更，或撤销已完成的移动。', '前往整理', () => showPage('organize')))
     return
   }
   for (const task of state.records) {
@@ -2634,25 +2650,85 @@ async function clearApplicationData() {
 
 /* ---------------- 健康检查 ---------------- */
 
+function emptyGuide(icon, title, description, action, onClick) {
+  const panel = el('div', 'empty-guide')
+  panel.append($(icon).content.cloneNode(true), el('h3', '', title), el('p', '', description))
+  if (action) {
+    const button = el('button', 'btn btn-primary', action)
+    button.onclick = onClick
+    panel.append(button)
+  }
+  return panel
+}
+
+function renderHealth(data) {
+  const host = $('health-overview')
+  host.replaceChildren()
+  function line(label, value, tone = '') {
+    const row = el('div')
+    const text = el('dd', '', value)
+    text.dataset.tone = tone
+    row.append(el('dt', '', label), text)
+    host.append(row)
+  }
+  const model = data?.model
+  const mode = { rules: '本地规则', local: '本地模型', cloud: '云端模型' }
+  const status = { ready: '已配置', loading: '加载中', unavailable: '暂不可用' }
+  line('本地数据库', data?.db?.ok ? '正常' : data?.db ? '需要检查' : '未获取', data?.db?.ok ? 'ok' : 'warn')
+  line('分类方式', mode[model?.mode] ?? '未获取')
+  if (model && model.mode !== 'rules') line('模型配置', status[model.status] ?? '未知', model.status === 'ready' ? 'ok' : 'warn')
+  line('应用版本', data?.version || '未获取')
+}
+
 async function checkHealth() {
   try {
     const result = await window.folio.invoke('GET /v1/health')
-    const ok = result.status === 200
-    const label = ok ? '正常' : `异常（HTTP ${result.status}）`
+    const ok = result.status === 200 && result.body?.db?.ok === true
+    renderHealth(result.body)
+    const label = ok ? '正常' : '需要检查'
     $('health').textContent = label
     $('health-bar').textContent = label
-    $('health-dot').style.background = ok ? 'var(--ok)' : 'var(--danger)'
+    $('health-dot').dataset.state = ok ? 'ok' : 'error'
     $('log').textContent = JSON.stringify(result.body, null, 2)
   } catch (error) {
+    renderHealth(null)
     $('health').textContent = '不可用'
     $('health-bar').textContent = '不可用'
-    $('health-dot').style.background = 'var(--danger)'
+    $('health-dot').dataset.state = 'error'
     $('log').textContent = String(error)
   }
 }
 
 /* ---------------- 事件绑定 ---------------- */
 
+// 拖放只打开系统选择器。目录以主进程返回的选择结果为准。
+const folderZone = $('folder-zone')
+for (const kind of ['dragover', 'drop']) {
+  window.addEventListener(kind, event => {
+    if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+  })
+}
+folderZone.ondragover = event => {
+  if (!event.dataTransfer.types.includes('Files') || state.scanning) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'copy'
+  folderZone.classList.add('drag-over')
+}
+folderZone.ondragleave = event => {
+  if (!folderZone.contains(event.relatedTarget)) folderZone.classList.remove('drag-over')
+}
+folderZone.ondrop = event => {
+  event.preventDefault()
+  folderZone.classList.remove('drag-over')
+  if (state.scanning || state.busy) return
+  const { items } = event.dataTransfer
+  if (items.length !== 1 || !items[0].webkitGetAsEntry()?.isDirectory) {
+    setStatus('请一次拖入一个文件夹，或点击「选择文件夹」进行多选。')
+    return
+  }
+  void addDirectory()
+}
+$('quick-guide').onclick = () => $('guide-replay').click()
 $('pick-dir').addEventListener('click', addDirectory)
 $('pick-exclude-dir').addEventListener('click', showExclusionChoices)
 $('add-keyword').addEventListener('click', () => addExclusion('keywords'))
