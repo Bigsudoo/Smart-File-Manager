@@ -158,7 +158,7 @@ describe('歧义判定：analyzeRuleMatches', () => {
 
   it('仅正文一项关键词不得定类，重复出现仍按一次命中处理', () => {
     const notice = file('内部通道封闭.md')
-    for (const snippet of ['此处因吊装作业封闭。', '吊装作业结束后撤除作业围挡。']) {
+    for (const snippet of ['补交作业。', '作业完成后把作业放在桌上。']) {
       const result = analyzeRuleMatches(notice, snippet)
       assert.equal(result.classification.subdir, '未归类')
       assert.equal(result.classification.confidenceTier, 'medium')
@@ -441,6 +441,40 @@ describe('FR-06：跨场景用途白名单', () => {
       assert.equal(result.classification.subdir, leaf)
       assert.equal(result.classification.confidenceTier, 'medium')
       assert.equal(result.isAmbiguous, false)
+    }
+  })
+})
+
+describe('FR-06：本地用途关键词与字段', () => {
+  it('名称和正文都排除非教学作业，普通提交要求交给模型', () => {
+    for (const term of ['施工作业', '高空作业', '有限空间作业']) {
+      const result = analyzeRuleMatches(file(term + '安全须知.pdf'), term + '开始前必须检查设备。')
+      assert.ok(!result.matchedSubdirs.includes('作业'))
+      assert.equal(result.isAmbiguous, true)
+    }
+    assert.equal(uniqueBodyPurpose('报备要求：请于周三之前提交申请。'), undefined)
+    assert.equal(uniqueBodyPurpose('课程要求：请于周三之前提交习题。'), '作业')
+    assert.equal(uniqueBodyPurpose('附有资产负债表供查阅。'), undefined)
+  })
+
+  it('具体标题和不同组的正文线索可以独立确定用途', () => {
+    for (const [name, body, leaf] of [
+      ['部门周会纪要', '与会者：张三、李四。决议事项：下周开展评审。', '会议纪要'],
+      ['高数期中试题', '多选题共五道，论述题共两道。', '考试资料'],
+      ['采购订货单', '供货单位：华东商行，到货日期：2026-12-20。', '采购订单'],
+      ['课程成绩登记表', '学号\t课程成绩\nS01\t91', '成绩单'],
+    ] as const) {
+      assert.equal(analyzeRuleMatches(file(name + '.pdf')).classification.subdir, leaf)
+      assert.equal(uniqueBodyPurpose(body), leaf)
+    }
+    assert.equal(uniqueBodyPurpose('交付日期与到货日期以实际签收为准。'), undefined)
+  })
+
+  it('成绩栏目仅在填有有效分数时支持高档', () => {
+    for (const score of ['', '101', '86']) {
+      const result = assessBodyConfidence({ leaf: '成绩单', fileType: 'document', spreadsheet: true,
+        titleMatch: { leaf: '成绩单', clue: '成绩登记表' }, snapshot: '学号\t综合成绩\nS01\t' + score })
+      assert.equal(result.tier, score === '86' ? 'high' : 'medium')
     }
   })
 })

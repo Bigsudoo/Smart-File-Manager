@@ -57,7 +57,7 @@ const RULES: Rule[] = [
     subdir: '课件', documentOnly: false, fileNameOnly: true, weakEvidence: true, source: 'common' },
   { keyword: 'ppt', subdir: '课件', documentOnly: false, source: 'common' },
   { keyword: '笔记', subdir: '笔记', documentOnly: true, source: 'common' },
-  { keyword: ['会议纪要', '会议记录', '碰头记录', '讨论记录'],
+  { keyword: ['会议纪要', '会议记录', '碰头记录', '讨论记录', '例会纪要', '周会纪要', '会谈纪要'],
     subdir: '会议纪要', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'common' },
   { keyword: ['采购合同', '租赁合同', '劳动合同', '合同协议', '合同', '协议', '合约'],
     subdir: '合同协议', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'mixed' },
@@ -67,6 +67,7 @@ const RULES: Rule[] = [
   { keyword: '通知公告', subdir: '通知公告', documentOnly: true, fileNameOnly: true, source: 'corpus' },
   { keyword: '读书摘录', subdir: '笔记', documentOnly: true, fileNameOnly: true, source: 'common' },
   { keyword: '题解', subdir: '作业', documentOnly: true, fileNameOnly: true, weakEvidence: true, source: 'common' },
+  { keyword: ['期末试题', '期中试题', '模拟试题', '历年真题', '考试真题'], subdir: '考试资料', documentOnly: true, fileNameOnly: true, source: 'common' },
   { keyword: '试卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true, source: 'common' },
   { keyword: '考卷', subdir: '考试资料', documentOnly: true, fileNameOnly: true, source: 'common' },
   { keyword: '考试大纲', subdir: '考试资料', documentOnly: true, fileNameOnly: true, source: 'common' },
@@ -142,7 +143,9 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
   const loweredName = baseName.toLowerCase()
   const title = loweredName.replace(/\.[^.]+$/, '').replace(/\s*[（(]\d+[）)]\s*$/u, '').trim()
   const loweredSnippet = snippet.toLowerCase()
-  const educationSnippet = loweredSnippet.replace(/(?:吊装|施工|动火|高空|高处|焊接|带电|爆破|起重|装卸|检修|现场)作业/gu, '')
+  const industrialWork = /(?:吊装|施工|动火|高空|高处|焊接|带电|爆破|起重|装卸|检修|现场|有限空间|特种|叉车|生产)作业/gu
+  const educationSnippet = loweredSnippet.replace(industrialWork, '')
+  const educationName = loweredName.replace(industrialWork, '')
   const isDocument = file.fileType === 'document'
 
   const matched: MatchedRule[] = []
@@ -152,9 +155,9 @@ function matchRules(file: ScannedFile, snippet: string, snippetNote: string | nu
     // 演示文稿的格式不能盖过明确的用途，如「项目计划.pptx」。
     if (purposes.size && rule.keyword === 'ppt' && !title.includes('ppt')) continue
     const grouped = Array.isArray(rule.keyword)
-    const inName = matchKeyword(rule.keyword, loweredName)
+    const inName = matchKeyword(rule.keyword, rule.subdir === '作业' ? educationName : loweredName)
     const inSnippet = (!rule.fileNameOnly || grouped && rule.subdir !== '书籍') &&
-      matchKeyword(rule.keyword, rule.subdir === '作业' && inName ? educationSnippet : loweredSnippet)
+      matchKeyword(rule.keyword, rule.subdir === '作业' ? educationSnippet : loweredSnippet)
     const keyword = inName || inSnippet
     if (!keyword) continue
     // 章节和分册标记是书籍的兜底线索。已有明确用途的标题（如「第8章复习题」）沿用其用途。
